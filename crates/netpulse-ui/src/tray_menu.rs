@@ -1,6 +1,7 @@
 //! Custom Windows 11 Fluent Acrylic tray context menu.
-//! Replaces the legacy Win32 `TrackPopupMenu` with a rounded, theme-aware GPUI
-//! popup window supporting inline submenus, Esc/blur dismissal, and DPI clamping.
+//! Compact 28-DIP row height matching native Win11 context menus, uniform monochrome
+//! glyphs (zero emoji fallback), exact height calculation (never clips bottom items),
+//! inline expandable submenus, Esc/blur dismissal, and DPI-safe screen clamping.
 
 #![cfg(windows)]
 
@@ -18,10 +19,11 @@ use crate::runtime::AppRuntime;
 use crate::system_integration::{apply_window_backdrop, position_popup_window};
 use crate::tray::TrayCommand;
 
-pub const TRAY_MENU_WIDTH_DIP: f32 = 224.0;
-const BASE_MENU_HEIGHT_DIP: f32 = 344.0;
-const SUBMENU_EXTRA_GUARD_DIP: f32 = 96.0;
-const SUBMENU_EXTRA_DOCK_DIP: f32 = 66.0;
+pub const TRAY_MENU_WIDTH_DIP: f32 = 218.0;
+// Exact height: 9 rows * 28 + 2 dividers * 9 + 12 padding + 10 gaps + 14 safety = 306 DIP
+const BASE_MENU_HEIGHT_DIP: f32 = 306.0;
+const SUBMENU_EXTRA_GUARD_DIP: f32 = 90.0;
+const SUBMENU_EXTRA_DOCK_DIP: f32 = 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExpandedSubmenu {
@@ -116,10 +118,11 @@ impl TrayMenuView {
         trailing: Option<String>,
         accent_glyph: Option<u32>,
         danger: bool,
+        compact: bool,
         tokens: &DesignTokens,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let hover_bg = if tokens.dark { 0x303B4A } else { 0xE6EEF6 };
+        let hover_bg = if tokens.dark { 0x2F3B4A } else { 0xE6EEF6 };
         let fg = if danger {
             tokens.danger
         } else {
@@ -130,13 +133,14 @@ impl TrayMenuView {
         } else {
             tokens.text_secondary
         });
+        let row_h = if compact { 25.0 } else { 28.0 };
 
         div()
             .id(id)
             .w_full()
+            .h(px(row_h))
             .px(px(10.0))
-            .py(px(7.0))
-            .rounded(px(7.0))
+            .rounded(px(6.0))
             .flex()
             .items_center()
             .justify_between()
@@ -148,18 +152,19 @@ impl TrayMenuView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.0))
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .w(px(16.0))
+                            .w(px(14.0))
                             .text_center()
-                            .text_size(px(12.5))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(g_color))
                             .child(glyph),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(fg))
                             .child(label.to_string()),
@@ -168,9 +173,9 @@ impl TrayMenuView {
             .when_some(trailing, |d, t| {
                 d.child(
                     div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(tokens.accent))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tokens.text_secondary))
                         .child(t),
                 )
             })
@@ -190,26 +195,24 @@ impl Render for TrayMenuView {
         let settings = self.runtime.settings_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
         let surface_bg = if tokens.dark {
-            rgba(0x1E2631EC)
+            rgba(0x1F2732F2)
         } else {
-            rgba(0xF8FAFCF0)
+            rgba(0xF8FAFCF5)
         };
-        let sub_bg = if tokens.dark { 0x161D26 } else { 0xEDF2F7 };
+        let sub_bg = if tokens.dark { 0x171E28 } else { 0xEDF2F7 };
 
         let locked = settings.taskbar.lock_position;
         let enabled = settings.taskbar.enabled;
         let guard_mode = settings.taskbar.touch_guard;
         let anchor = settings.taskbar.anchor;
 
+        // Full-bleed surface so DWM DWMWCP_ROUND provides crisp native Win11 corners without double borders.
         let mut list = div()
             .id("tray-menu-root")
             .track_focus(&self.focus_handle)
             .size_full()
             .p(px(6.0))
-            .rounded(px(12.0))
             .bg(surface_bg)
-            .border_1()
-            .border_color(rgb(tokens.border_subtle))
             .flex()
             .flex_col()
             .gap(px(1.0))
@@ -220,10 +223,11 @@ impl Render for TrayMenuView {
             }))
             .child(Self::menu_item(
                 "tm-open-main",
-                "⊞",
+                "□",
                 "打开主窗口",
                 None,
                 Some(tokens.accent),
+                false,
                 false,
                 &tokens,
                 cx.listener(|this, _, window, _cx| {
@@ -233,10 +237,11 @@ impl Render for TrayMenuView {
             ))
             .child(Self::menu_item(
                 "tm-open-hist",
-                "◫",
+                "≡",
                 "历史流量",
                 None,
                 Some(tokens.download),
+                false,
                 false,
                 &tokens,
                 cx.listener(|this, _, window, _cx| {
@@ -246,10 +251,11 @@ impl Render for TrayMenuView {
             ))
             .child(Self::menu_item(
                 "tm-open-set",
-                "⚙",
+                "⋯",
                 "偏好设置",
                 None,
                 None,
+                false,
                 false,
                 &tokens,
                 cx.listener(|this, _, window, _cx| {
@@ -260,14 +266,15 @@ impl Render for TrayMenuView {
             .child(Self::divider(&tokens))
             .child(Self::menu_item(
                 "tm-sub-guard",
-                "◎",
+                "◦",
                 "防误触",
                 Some(if self.expanded == ExpandedSubmenu::TouchGuard {
                     "▾".into()
                 } else {
-                    format!("{} ▸", touch_guard_label_zh(guard_mode))
+                    format!("{} ›", touch_guard_label_zh(guard_mode))
                 }),
                 None,
+                false,
                 false,
                 &tokens,
                 cx.listener(|this, _, _, cx| {
@@ -285,8 +292,8 @@ impl Render for TrayMenuView {
             let mut sub = div()
                 .mx(px(4.0))
                 .my(px(2.0))
-                .p(px(4.0))
-                .rounded(px(8.0))
+                .p(px(3.0))
+                .rounded(px(6.0))
                 .bg(rgb(sub_bg))
                 .flex()
                 .flex_col()
@@ -304,6 +311,7 @@ impl Render for TrayMenuView {
                     None,
                     if checked { Some(tokens.accent) } else { None },
                     false,
+                    true,
                     &tokens,
                     cx.listener(move |this, _, window, _cx| {
                         this.runtime.update_settings(|s| {
@@ -325,6 +333,7 @@ impl Render for TrayMenuView {
                 None,
                 if locked { Some(tokens.accent) } else { None },
                 false,
+                false,
                 &tokens,
                 cx.listener(|this, _, window, _cx| {
                     this.runtime.update_settings(|s| {
@@ -340,6 +349,7 @@ impl Render for TrayMenuView {
                 None,
                 if enabled { Some(tokens.upload) } else { None },
                 false,
+                false,
                 &tokens,
                 cx.listener(|this, _, window, _cx| {
                     this.runtime.update_settings(|s| {
@@ -350,14 +360,15 @@ impl Render for TrayMenuView {
             ))
             .child(Self::menu_item(
                 "tm-sub-dock",
-                "◧",
+                "↔",
                 "停靠位置",
                 Some(if self.expanded == ExpandedSubmenu::DockPosition {
                     "▾".into()
                 } else {
-                    format!("{} ▸", anchor_label_zh(anchor))
+                    format!("{} ›", anchor_label_zh(anchor))
                 }),
                 None,
+                false,
                 false,
                 &tokens,
                 cx.listener(|this, _, _, cx| {
@@ -375,8 +386,8 @@ impl Render for TrayMenuView {
             let mut sub = div()
                 .mx(px(4.0))
                 .my(px(2.0))
-                .p(px(4.0))
-                .rounded(px(8.0))
+                .p(px(3.0))
+                .rounded(px(6.0))
                 .bg(rgb(sub_bg))
                 .flex()
                 .flex_col()
@@ -390,6 +401,7 @@ impl Render for TrayMenuView {
                     None,
                     if checked { Some(tokens.accent) } else { None },
                     false,
+                    true,
                     &tokens,
                     cx.listener(move |this, _, window, _cx| {
                         this.runtime.update_settings(|s| {
@@ -412,6 +424,7 @@ impl Render for TrayMenuView {
                 None,
                 None,
                 false,
+                false,
                 &tokens,
                 cx.listener(|this, _, window, _cx| {
                     this.runtime.flush_history();
@@ -420,11 +433,12 @@ impl Render for TrayMenuView {
             ))
             .child(Self::menu_item(
                 "tm-exit",
-                "✕",
+                "×",
                 "退出",
                 None,
                 None,
                 true,
+                false,
                 &tokens,
                 cx.listener(|this, _, window, _cx| {
                     let _ = this.tray_tx.send(TrayCommand::ExitApp);

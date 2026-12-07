@@ -88,8 +88,8 @@ pub fn build_taskbar_layout(
     };
     let font_dip = settings.display.font_size_dip.clamp(9.0, 14.0);
     // Compact minimum module width derived from font size so text never wraps or clips.
-    let min_hw = (font_dip * 3.35).clamp(34.0, 48.0);
-    let hw_width = settings.display.module_width_dip.max(min_hw).clamp(34.0, 64.0);
+    let min_hw = (font_dip * 3.0).clamp(30.0, 44.0);
+    let hw_width = settings.display.module_width_dip.max(min_hw).clamp(30.0, 64.0);
     let hw_bar_w = settings
         .display
         .hw_bar_width_dip
@@ -98,9 +98,9 @@ pub fn build_taskbar_layout(
         .max(18.0);
     let net_bar_w = settings.display.net_bar_width_dip.clamp(36.0, 64.0);
     // Compact network module width: 16 DIP arrow badge + 4 DIP gap + max(net_bar_w, speed text width)
-    let net_content_min = (font_dip * 5.6).max(net_bar_w);
-    let net_width = (16.0 + 4.5 + net_content_min).clamp(78.0, 98.0);
-    let gap = settings.display.module_gap_dip.clamp(4.0, 16.0);
+    let net_content_min = (font_dip * 4.35).max(net_bar_w);
+    let net_width = (16.0 + 4.0 + net_content_min).clamp(62.0, 88.0);
+    let gap = settings.display.module_gap_dip.clamp(0.0, 16.0);
     let pad_x = 4.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
 

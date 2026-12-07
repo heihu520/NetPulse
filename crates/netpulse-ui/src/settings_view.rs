@@ -622,23 +622,23 @@ fn render_tab_appearance(
         ))
         .child(setting_row(
             "模块宽度",
-            "硬件监控模块基准宽度（建议 42 ~ 48 DIP）",
+            "硬件监控模块基准宽度（30 ~ 60 DIP）",
             fluent_slider(
                 "sl-modw",
-                (settings.display.module_width_dip - 32.0) / 28.0,
+                (settings.display.module_width_dip - 30.0) / 30.0,
                 format!("{:.0} DIP", settings.display.module_width_dip),
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.runtime.update_settings(|s| {
                         s.display.module_width_dip =
-                            (s.display.module_width_dip - 2.0).clamp(32.0, 60.0);
+                            (s.display.module_width_dip - 2.0).clamp(30.0, 60.0);
                     });
                     cx.notify();
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.runtime.update_settings(|s| {
                         s.display.module_width_dip =
-                            (s.display.module_width_dip + 2.0).clamp(32.0, 60.0);
+                            (s.display.module_width_dip + 2.0).clamp(30.0, 60.0);
                     });
                     cx.notify();
                 }),
@@ -647,21 +647,21 @@ fn render_tab_appearance(
         ))
         .child(setting_row(
             "模块间距",
-            "相邻监控模块之间的留白宽度（2 ~ 16 DIP）",
+            "相邻监控模块之间的留白宽度（0 ~ 16 DIP，支持 1 DIP 步进）",
             fluent_slider(
                 "sl-gap",
-                (settings.display.module_gap_dip - 2.0) / 14.0,
+                settings.display.module_gap_dip / 16.0,
                 format!("{:.0} DIP", settings.display.module_gap_dip),
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.runtime.update_settings(|s| {
-                        s.display.module_gap_dip = (s.display.module_gap_dip - 2.0).clamp(2.0, 16.0);
+                        s.display.module_gap_dip = (s.display.module_gap_dip - 1.0).clamp(0.0, 16.0);
                     });
                     cx.notify();
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.runtime.update_settings(|s| {
-                        s.display.module_gap_dip = (s.display.module_gap_dip + 2.0).clamp(2.0, 16.0);
+                        s.display.module_gap_dip = (s.display.module_gap_dip + 1.0).clamp(0.0, 16.0);
                     });
                     cx.notify();
                 }),

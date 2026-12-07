@@ -18,6 +18,7 @@ use netpulse_core::{format_bytes, format_speed};
 use netpulse_history::HistoryRange;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
 use crate::design::{DesignTokens, HeatmapMetric, progress_bar};
 use crate::runtime::AppRuntime;
@@ -30,6 +31,8 @@ pub const FLYOUT_HEIGHT_DIP: f32 = 486.0;
 pub struct TrafficFlyoutView {
     runtime: Arc<AppRuntime>,
     tray_tx: Sender<TrayCommand>,
+    hwnd: Option<isize>,
+    visible: bool,
     range: HistoryRange,
     pinned: bool,
     selected_date: Option<String>,
@@ -47,10 +50,12 @@ impl TrafficFlyoutView {
     ) -> Self {
         let settings = runtime.settings_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
+        let mut raw_hwnd = None;
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(h) = handle.as_raw()
         {
             let hwnd = HWND(h.hwnd.get() as _);
+            raw_hwnd = Some(hwnd.0 as isize);
             apply_window_backdrop(hwnd, tokens.dark, true);
             position_popup_window(
                 hwnd,
@@ -65,10 +70,10 @@ impl TrafficFlyoutView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        // Close on click-outside unless pinned.
+        // Hide on click-outside unless pinned (reusing HWND for instant <5ms reopen).
         cx.observe_window_activation(window, |this, window, _cx| {
-            if !window.is_window_active() && !this.pinned {
-                window.remove_window();
+            if !window.is_window_active() && !this.pinned && this.visible {
+                this.hide();
             }
         })
         .detach();
@@ -76,7 +81,7 @@ impl TrafficFlyoutView {
         // Trigger async non-blocking SQLite query for Today + recent 28-day heatmap.
         runtime.request_flyout_query(HistoryRange::Today);
 
-        // Lightweight 300ms refresh loop while flyout is alive; exits automatically when closed.
+        // Lightweight 300ms refresh loop; skips work completely when hidden (0% CPU/GPU).
         cx.spawn(async move |this, cx| {
             let mut last_live = 0u64;
             let mut last_db = 0u64;
@@ -88,6 +93,9 @@ impl TrafficFlyoutView {
                 let alive = this.update(cx, |this, cx| {
                     if this.runtime.shutdown.load(Ordering::Relaxed) {
                         return false;
+                    }
+                    if !this.visible {
+                        return true;
                     }
                     let lg = this.runtime.live_gen.load(Ordering::Acquire);
                     let dg = this.runtime.db_result_gen.load(Ordering::Acquire);
@@ -110,11 +118,53 @@ impl TrafficFlyoutView {
         Self {
             runtime,
             tray_tx,
+            hwnd: raw_hwnd,
+            visible: true,
             range: HistoryRange::Today,
             pinned: false,
             selected_date: None,
             focus_handle,
         }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn hide(&mut self) {
+        self.visible = false;
+        if let Some(raw) = self.hwnd {
+            unsafe {
+                let _ = ShowWindow(HWND(raw as *mut _), SW_HIDE);
+            }
+        }
+    }
+
+    pub fn show_at(
+        &mut self,
+        anchor_x: i32,
+        anchor_y: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self.runtime.settings_snapshot();
+        let tokens = DesignTokens::from_settings(&settings);
+        self.visible = true;
+        self.runtime.request_flyout_query(self.range.clone());
+        if let Some(raw) = self.hwnd {
+            let hwnd = HWND(raw as *mut _);
+            apply_window_backdrop(hwnd, tokens.dark, true);
+            position_popup_window(
+                hwnd,
+                anchor_x,
+                anchor_y,
+                FLYOUT_WIDTH_DIP,
+                FLYOUT_HEIGHT_DIP,
+                true,
+            );
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
     }
 }
 
@@ -296,17 +346,14 @@ impl Render for TrafficFlyoutView {
             .track_focus(&self.focus_handle)
             .size_full()
             .p(px(14.0))
-            .rounded(px(12.0))
             .bg(surface_bg)
-            .border_1()
-            .border_color(rgb(tokens.border_subtle))
             .flex()
             .flex_col()
             .justify_between()
             .gap(px(10.0))
-            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, _cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, _cx| {
                 if ev.keystroke.key == "escape" {
-                    window.remove_window();
+                    this.hide();
                 }
             }))
             // 1. Header with NIC badge, Pin toggle & Close button
@@ -381,8 +428,8 @@ impl Render for TrafficFlyoutView {
                                     .text_size(px(12.0))
                                     .text_color(rgb(tokens.text_secondary))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|_this, _, window, _cx| {
-                                        window.remove_window();
+                                    .on_click(cx.listener(|this, _, _window, _cx| {
+                                        this.hide();
                                     }))
                                     .child("✕"),
                             ),
@@ -640,10 +687,10 @@ impl Render for TrafficFlyoutView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tokens.accent))
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, _cx| {
+                    .on_click(cx.listener(|this, _, _window, _cx| {
                         let _ = this.tray_tx.send(TrayCommand::OpenHistory);
                         if !this.pinned {
-                            window.remove_window();
+                            this.hide();
                         }
                     }))
                     .child("查看完整历史统计 →"),
@@ -686,7 +733,7 @@ pub fn open_traffic_flyout(
     anchor_x: i32,
     anchor_y: i32,
     cx: &mut App,
-) -> Option<AnyWindowHandle> {
+) -> Option<(AnyWindowHandle, Entity<TrafficFlyoutView>)> {
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.0), px(0.0)),
@@ -706,5 +753,4 @@ pub fn open_traffic_flyout(
         cx.new(|cx| TrafficFlyoutView::new(runtime, tray_tx, anchor_x, anchor_y, window, cx))
     })
     .ok()
-    .map(|(h, _)| h)
 }

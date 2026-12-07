@@ -32,7 +32,7 @@ use crate::settings_view::{SettingsTab, render_settings_page};
 use crate::system_integration::{
     apply_window_backdrop, apply_window_icon_once, resolve_dark_mode,
 };
-use crate::traffic_flyout::open_traffic_flyout;
+use crate::traffic_flyout::{TrafficFlyoutView, open_traffic_flyout};
 use crate::tray::TrayCommand;
 use crate::tray_menu::open_tray_menu_popup;
 
@@ -94,9 +94,8 @@ pub struct NetPulseWindow {
     pub confirm_reset_defaults: bool,
     pub status_toast: Option<String>,
     tray_tx: Sender<TrayCommand>,
-    tray_rx: Option<Receiver<TrayCommand>>,
     tray_menu_handle: Option<AnyWindowHandle>,
-    traffic_flyout_handle: Option<AnyWindowHandle>,
+    traffic_flyout: Option<(AnyWindowHandle, Entity<TrafficFlyoutView>)>,
 }
 
 impl NetPulseWindow {
@@ -160,38 +159,28 @@ impl NetPulseWindow {
             confirm_reset_defaults: false,
             status_toast: None,
             tray_tx,
-            tray_rx: Some(tray_rx),
             tray_menu_handle: None,
-            traffic_flyout_handle: None,
+            traffic_flyout: None,
         };
         view.request_history_refresh();
         view.request_heatmap_refresh();
 
-        // Coalesced UI refresh loop (300ms): zero blocking DB calls on UI thread!
+        // Low-latency (16ms) command dispatcher for tray right-click & taskbar double-click
+        // so popups appear instantaneously instead of waiting for the 300ms telemetry refresh tick.
         cx.spawn(async move |this, cx| {
-            let mut last_live_gen = 0u64;
-            let mut last_settings_gen = 0u64;
-            let mut last_db_gen = 0u64;
-            let mut tick_count: u32 = 0;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(300))
+                    .timer(Duration::from_millis(16))
                     .await;
-                tick_count = tick_count.wrapping_add(1);
+                let mut cmds = Vec::new();
+                while let Ok(cmd) = tray_rx.try_recv() {
+                    cmds.push(cmd);
+                }
+                if cmds.is_empty() {
+                    continue;
+                }
                 let keep_going = this.update(cx, |this, cx| {
-                    if this.runtime.shutdown.load(Ordering::Relaxed) {
-                        cx.quit();
-                        return false;
-                    }
-                    let mut need_notify = false;
-                    let mut cmds = Vec::new();
-                    if let Some(rx) = &this.tray_rx {
-                        while let Ok(cmd) = rx.try_recv() {
-                            cmds.push(cmd);
-                        }
-                    }
                     for cmd in cmds {
-                        need_notify = true;
                         match cmd {
                             TrayCommand::OpenOverview => {
                                 this.page = NavPage::Overview;
@@ -220,15 +209,24 @@ impl NetPulseWindow {
                                 );
                             }
                             TrayCommand::ToggleTrafficFlyout { anchor_x, anchor_y } => {
-                                let closed_existing = this
-                                    .traffic_flyout_handle
-                                    .take()
-                                    .and_then(|h| {
-                                        h.update(cx, |_, window, _| window.remove_window()).ok()
-                                    })
-                                    .is_some();
-                                if !closed_existing {
-                                    this.traffic_flyout_handle = open_traffic_flyout(
+                                let toggled = if let Some((handle, entity)) = &this.traffic_flyout {
+                                    let ent = entity.clone();
+                                    handle
+                                        .update(cx, |_, window, cx| {
+                                            ent.update(cx, |view, cx| {
+                                                if view.is_visible() {
+                                                    view.hide();
+                                                } else {
+                                                    view.show_at(anchor_x, anchor_y, window, cx);
+                                                }
+                                            });
+                                        })
+                                        .is_ok()
+                                } else {
+                                    false
+                                };
+                                if !toggled {
+                                    this.traffic_flyout = open_traffic_flyout(
                                         Arc::clone(&this.runtime),
                                         this.tray_tx.clone(),
                                         anchor_x,
@@ -241,7 +239,7 @@ impl NetPulseWindow {
                                 if let Some(h) = this.tray_menu_handle.take() {
                                     let _ = h.update(cx, |_, window, _| window.remove_window());
                                 }
-                                if let Some(h) = this.traffic_flyout_handle.take() {
+                                if let Some((h, _)) = this.traffic_flyout.take() {
                                     let _ = h.update(cx, |_, window, _| window.remove_window());
                                 }
                                 this.runtime.flush_history();
@@ -252,6 +250,33 @@ impl NetPulseWindow {
                             }
                         }
                     }
+                    cx.notify();
+                    true
+                });
+                if !keep_going.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Coalesced UI refresh loop (300ms): zero blocking DB calls on UI thread!
+        cx.spawn(async move |this, cx| {
+            let mut last_live_gen = 0u64;
+            let mut last_settings_gen = 0u64;
+            let mut last_db_gen = 0u64;
+            let mut tick_count: u32 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                tick_count = tick_count.wrapping_add(1);
+                let keep_going = this.update(cx, |this, cx| {
+                    if this.runtime.shutdown.load(Ordering::Relaxed) {
+                        cx.quit();
+                        return false;
+                    }
+                    let mut need_notify = false;
 
                     if let Some(toast) = this.runtime.take_db_toast() {
                         this.status_toast = Some(toast);

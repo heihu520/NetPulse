@@ -14,8 +14,9 @@ use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BOLD, FW_EXTRABOLD, FW_SEMIBOLD,
-    GetTextExtentPoint32W, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BLACK, FW_BOLD, FW_EXTRABOLD,
+    FW_SEMIBOLD, GetTextExtentPoint32W, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -153,14 +154,21 @@ fn has_non_ascii(s: &str) -> bool {
     !s.is_ascii()
 }
 
-/// Creates a genuine Windows sans-serif GDI font (`Segoe UI` for Latin/digits,
-/// `Microsoft YaHei UI` for CJK) with explicit `FF_SWISS` so Windows never falls back
-/// to a serif font like SimSun or Times New Roman.
+/// Creates a genuine Windows sans-serif GDI font with distinct visual weights:
+/// - `>= 800`: `Segoe UI Black` (distinct heavier Black/ExtraBold face on Windows 10/11)
+/// - `700`: `Segoe UI` Bold
+/// - `600`: `Segoe UI Semibold`
+/// - CJK: `Microsoft YaHei UI`
+/// Explicit `FF_SWISS` guarantees Windows never falls back to a serif font.
 unsafe fn create_sans_font(size_px: f32, weight: i32, cjk: bool) -> HFONT {
-    let face: PCWSTR = if cjk {
-        w!("Microsoft YaHei UI")
+    let (face, actual_weight): (PCWSTR, i32) = if cjk {
+        (w!("Microsoft YaHei UI"), weight)
+    } else if weight >= FW_EXTRABOLD.0 as i32 {
+        (w!("Segoe UI Black"), FW_BLACK.0 as i32)
+    } else if weight >= FW_BOLD.0 as i32 {
+        (w!("Segoe UI"), FW_BOLD.0 as i32)
     } else {
-        w!("Segoe UI")
+        (w!("Segoe UI Semibold"), FW_SEMIBOLD.0 as i32)
     };
     unsafe {
         CreateFontW(
@@ -168,7 +176,7 @@ unsafe fn create_sans_font(size_px: f32, weight: i32, cjk: bool) -> HFONT {
             0,
             0,
             0,
-            weight,
+            actual_weight,
             0,
             0,
             0,
@@ -448,7 +456,8 @@ impl TaskbarPainter {
                         self.down_smooth.value()
                     };
 
-                    // Compact vertical centering: 2 equal rows, 16-17 DIP soft rounded arrow badges
+                    // Compact vertical centering: 2 equal rows, 16 DIP soft rounded arrow badges
+                    // snugly placed 4 DIP left of the speed text & progress bar (zero wasted dead gap).
                     let pad_v = 3.5 * scale;
                     let row_h = ((height as f32) - pad_v * 2.0) * 0.5;
                     let badge_sz = (16.0 * scale).min(row_h * 0.82);
@@ -457,8 +466,7 @@ impl TaskbarPainter {
                     let text_left = sx + badge_sz + 4.0 * scale;
                     let text_w = (sw - badge_sz - 4.0 * scale).max(36.0 * scale);
                     let bar_w = net_bar_px.min(text_w).max(32.0 * scale);
-                    // Right-align the short network bar directly under the right-aligned speed numbers
-                    let bar_x = sx + sw - bar_w;
+                    let bar_x = text_left;
 
                     let rows = [
                         (pad_v, true, upload_value, *upload_unit, up_r, up_c),
