@@ -169,6 +169,9 @@ impl AppRuntime {
                 let mut sys_tracker = SystemTracker::new();
                 let mut hw_tracker = HardwareTracker::new();
                 let mut net_proc = NetworkRateProcessor::new();
+                let thermal_probe = crate::system_integration::PdhThermalProbe::new();
+                let mut last_thermal_at = Instant::now() - Duration::from_secs(10);
+                let mut cached_thermal_c: Option<f32> = None;
                 let mut last_tick = Instant::now();
                 let mut last_prune = Instant::now();
 
@@ -279,13 +282,22 @@ impl AppRuntime {
                         0.0
                     };
 
-                    // CPU temperature from Argus kernel sensors (if privileged service is active);
-                    // otherwise strictly None (displayed as N/A, never fabricated).
-                    let cpu_temp_c = hw
+                    // CPU temperature: prefer Argus kernel sensors; fall back to Windows PDH thermal zone
+                    // when no privileged sensor service is installed.
+                    let mut cpu_temp_c = hw
                         .cpu_sensors
                         .as_ref()
                         .and_then(|s| s.package_celsius)
                         .filter(|v| v.is_finite() && *v > 0.0 && *v < 150.0);
+                    if cpu_temp_c.is_none() && active.cpu_temp {
+                        if last_thermal_at.elapsed() >= Duration::from_secs(2) {
+                            cached_thermal_c = thermal_probe
+                                .as_ref()
+                                .and_then(|p| p.sample_celsius());
+                            last_thermal_at = Instant::now();
+                        }
+                        cpu_temp_c = cached_thermal_c;
+                    }
 
                     let cpu_power_w = hw.power.package.or(hw.power.cores);
 

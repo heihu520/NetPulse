@@ -304,32 +304,25 @@ impl NetworkRateProcessor {
     }
 }
 
-/// AutoActive mode: strictly selects ONE physical internet-facing adapter so
-/// Clash TUN / VPN / Hyper-V / WSL virtual interfaces never double-count traffic
-/// alongside the underlying physical NIC.
+/// AutoActive mode: aggregates all active physical adapters (e.g. WLAN + Ethernet)
+/// while strictly excluding virtual/tunnel adapters (Clash TUN / VPN / Tailscale /
+/// Hyper-V / WSL) so traffic is never missed on dual-homed hosts AND never double-counted.
 fn select_auto_active(
     adapters: &[ComputedAdapterRate],
-    preferred_route_id: Option<&str>,
+    _preferred_route_id: Option<&str>,
 ) -> Vec<ComputedAdapterRate> {
-    let physical: Vec<&ComputedAdapterRate> = adapters.iter().filter(|a| !a.is_virtual).collect();
+    let mut physical: Vec<ComputedAdapterRate> = adapters
+        .iter()
+        .filter(|a| !a.is_virtual)
+        .cloned()
+        .collect();
 
     if !physical.is_empty() {
-        // 1. If OS default route points directly to a physical NIC, use it.
-        if let Some(route_id) = preferred_route_id
-            && let Some(found) = physical.iter().find(|a| a.id == route_id)
-        {
-            return vec![(*found).clone()];
-        }
-        // 2. Otherwise (e.g. default route is Clash TUN), pick the most active physical NIC
-        //    (tie-broken by highest link speed) to avoid double counting TUN + Physical.
-        if let Some(best) = physical.iter().max_by_key(|a| {
-            (
-                a.rx_bps.saturating_add(a.tx_bps),
-                a.link_speed_bps,
-            )
-        }) {
-            return vec![(*best).clone()];
-        }
+        // Put the currently busiest physical NIC first so its name leads the display label
+        physical.sort_by_key(|a| {
+            std::cmp::Reverse((a.rx_bps.saturating_add(a.tx_bps), a.link_speed_bps))
+        });
+        return physical;
     }
 
     // Fallback when only virtual adapters exist (e.g. pure VM environment).

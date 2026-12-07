@@ -4714,6 +4714,7 @@ dependencies = [
  "anyhow",
  "argus-core",
  "chrono",
+ "embed-resource",
  "gpui-kit",
  "log",
  "netpulse-core",

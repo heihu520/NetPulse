@@ -1446,7 +1446,8 @@ impl NetPulseWindow {
                         div()
                             .flex()
                             .gap_2()
-                            .child(self.action_btn(
+                            .child(self.action_btn_id(
+                                ("mod-toggle", idx),
                                 if enabled { "显示中" } else { "已隐藏" },
                                 theme,
                                 cx.listener(move |this, _, _, cx| {
@@ -1460,22 +1461,32 @@ impl NetPulseWindow {
                                     cx.notify();
                                 }),
                             ))
-                            .child(self.action_btn("上移", theme, cx.listener(move |this, _, _, cx| {
-                                if idx > 0 {
-                                    this.runtime.update_settings(|s| {
-                                        s.display.modules.swap(idx, idx - 1);
-                                    });
-                                    cx.notify();
-                                }
-                            })))
-                            .child(self.action_btn("下移", theme, cx.listener(move |this, _, _, cx| {
-                                if idx + 1 < mod_count {
-                                    this.runtime.update_settings(|s| {
-                                        s.display.modules.swap(idx, idx + 1);
-                                    });
-                                    cx.notify();
-                                }
-                            }))),
+                            .child(self.action_btn_id(
+                                ("mod-up", idx),
+                                "上移",
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    if idx > 0 {
+                                        this.runtime.update_settings(|s| {
+                                            s.display.modules.swap(idx, idx - 1);
+                                        });
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                            .child(self.action_btn_id(
+                                ("mod-down", idx),
+                                "下移",
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    if idx + 1 < mod_count {
+                                        this.runtime.update_settings(|s| {
+                                            s.display.modules.swap(idx, idx + 1);
+                                        });
+                                        cx.notify();
+                                    }
+                                }),
+                            )),
                     ),
             );
         }
@@ -1869,7 +1880,16 @@ impl NetPulseWindow {
         theme: &UiTheme,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
-        let id = SharedString::from(label.to_string());
+        self.action_btn_id(SharedString::from(label.to_string()), label, theme, on_click)
+    }
+
+    fn action_btn_id(
+        &self,
+        id: impl Into<ElementId>,
+        label: &str,
+        theme: &UiTheme,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
         div()
             .id(id)
             .px_3()

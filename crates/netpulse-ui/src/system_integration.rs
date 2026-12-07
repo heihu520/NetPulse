@@ -11,11 +11,19 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
     DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Performance::{
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
+    PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SendMessageW, WM_SETICON,
+};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use netpulse_core::ThemeMode;
@@ -161,6 +169,152 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
             (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         );
+
+        // Apply embedded NetPulse Fluent icon (resource ID 1) to window titlebar & taskbar
+        if let Ok(hinst) = GetModuleHandleW(None) {
+            if let Ok(big) = LoadImageW(
+                Some(hinst.into()),
+                PCWSTR(1usize as *const u16),
+                IMAGE_ICON,
+                32,
+                32,
+                LR_DEFAULTCOLOR,
+            ) {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(windows::Win32::Foundation::WPARAM(ICON_BIG as usize)),
+                    Some(windows::Win32::Foundation::LPARAM(big.0 as isize)),
+                );
+            }
+            if let Ok(small) = LoadImageW(
+                Some(hinst.into()),
+                PCWSTR(1usize as *const u16),
+                IMAGE_ICON,
+                16,
+                16,
+                LR_DEFAULTCOLOR,
+            ) {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(windows::Win32::Foundation::WPARAM(ICON_SMALL as usize)),
+                    Some(windows::Win32::Foundation::LPARAM(small.0 as isize)),
+                );
+            }
+        }
+    }
+}
+
+/// Lightweight PDH thermal zone sensor reader (no admin required) used as fallback
+/// when Argus privileged kernel sensors are not installed.
+pub struct PdhThermalProbe {
+    query: PDH_HQUERY,
+    counter: PDH_HCOUNTER,
+    high_precision: bool,
+}
+
+impl PdhThermalProbe {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let mut query = PDH_HQUERY::default();
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
+                return None;
+            }
+            let mut counter = PDH_HCOUNTER::default();
+            if PdhAddEnglishCounterW(
+                query,
+                w!("\\Thermal Zone Information(*)\\High Precision Temperature"),
+                0,
+                &mut counter,
+            ) == 0
+            {
+                let _ = PdhCollectQueryData(query);
+                return Some(Self {
+                    query,
+                    counter,
+                    high_precision: true,
+                });
+            }
+            if PdhAddEnglishCounterW(
+                query,
+                w!("\\Thermal Zone Information(*)\\Temperature"),
+                0,
+                &mut counter,
+            ) == 0
+            {
+                let _ = PdhCollectQueryData(query);
+                return Some(Self {
+                    query,
+                    counter,
+                    high_precision: false,
+                });
+            }
+            let _ = PdhCloseQuery(query);
+            None
+        }
+    }
+
+    /// Reads the maximum plausible CPU/system thermal zone temperature in Celsius.
+    pub fn sample_celsius(&self) -> Option<f32> {
+        unsafe {
+            if PdhCollectQueryData(self.query) != 0 {
+                return None;
+            }
+            let mut buf_size: u32 = 0;
+            let mut item_count: u32 = 0;
+            let _ = PdhGetFormattedCounterArrayW(
+                self.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                None,
+            );
+            if buf_size == 0 || item_count == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; buf_size as usize];
+            let status = PdhGetFormattedCounterArrayW(
+                self.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                Some(buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>()),
+            );
+            if status != 0 {
+                return None;
+            }
+            let items = std::slice::from_raw_parts(
+                buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
+                item_count as usize,
+            );
+            let mut best: Option<f32> = None;
+            for item in items {
+                if item.FmtValue.CStatus != 0 {
+                    continue;
+                }
+                let raw = item.FmtValue.Anonymous.doubleValue;
+                let celsius = if self.high_precision && raw > 1000.0 {
+                    (raw / 10.0 - 273.15) as f32
+                } else if raw > 200.0 {
+                    (raw - 273.15) as f32
+                } else {
+                    raw as f32
+                };
+                if celsius.is_finite() && (15.0..=115.0).contains(&celsius) {
+                    best = Some(best.map_or(celsius, |b| b.max(celsius)));
+                }
+            }
+            best
+        }
+    }
+}
+
+impl Drop for PdhThermalProbe {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PdhCloseQuery(self.query);
+        }
     }
 }
 

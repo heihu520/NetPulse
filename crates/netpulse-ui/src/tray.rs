@@ -112,7 +112,18 @@ unsafe fn run_tray_loop(runtime: Arc<AppRuntime>, tx: Sender<TrayCommand>) {
 }
 
 unsafe fn add_tray_icon(hwnd: HWND) {
-    let icon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    let icon = LoadImageW(
+        Some(hinst.into()),
+        PCWSTR(1usize as *const u16),
+        IMAGE_ICON,
+        16,
+        16,
+        LR_DEFAULTCOLOR,
+    )
+    .ok()
+    .map(|h| HICON(h.0))
+    .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,

@@ -85,7 +85,7 @@ pub fn build_taskbar_layout(
         &settings.display.light_palette
     };
     let hw_width = settings.display.module_width_dip.clamp(28.0, 72.0);
-    let net_width = (hw_width * 2.05).clamp(72.0, 118.0);
+    let net_width = (hw_width * 2.25).clamp(78.0, 120.0);
     let gap = settings.display.module_gap_dip.clamp(2.0, 18.0);
     let pad_x = 4.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
