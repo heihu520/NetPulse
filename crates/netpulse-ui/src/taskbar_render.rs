@@ -271,7 +271,7 @@ impl TaskbarPainter {
                         .map_or(*ratio, SmoothValue::value);
 
                     // Row 1 (Top): colored metric name
-                    let title_y = 4.0 * scale;
+                    let title_y = 6.0 * scale;
                     self.draw_text(
                         title,
                         sx,
@@ -288,7 +288,7 @@ impl TaskbarPainter {
                     );
 
                     // Row 2 (Middle): tabular value + smaller clear unit
-                    let val_y = title_y + title_px * 1.12;
+                    let val_y = title_y + title_px * 1.18;
                     let val_w = self.measure_text(value, value_px, DWRITE_FONT_WEIGHT_SEMI_BOLD);
                     self.draw_text(
                         value,
@@ -324,7 +324,7 @@ impl TaskbarPainter {
                     }
 
                     // Row 3 (Bottom): 2-3 DIP thin rounded progress bar
-                    let bar_y = (height as f32) - bar_h - 5.0 * scale;
+                    let bar_y = (height as f32) - bar_h - 7.0 * scale;
                     let bar_rect = [sx, bar_y, sx + sw, bar_y + bar_h];
                     fill_rounded_rect(
                         &mut self.pixels,

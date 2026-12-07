@@ -105,13 +105,13 @@ impl RateScaler {
         Self {
             smoothed_peak_bps: floor_bps as f64,
             floor_bps: floor_bps.max(1024) as f64,
-            decay_per_sec: 0.96,
+            decay_per_sec: 0.90,
         }
     }
 
     pub fn compute_ratio(&mut self, current_bps: u64, dt_secs: f64, mode: ScaleMode, fixed_max_bps: u64) -> f32 {
         if current_bps == 0 {
-            // Decay auto ceiling slowly while idle, and strictly return 0.0 for zero traffic.
+            // Decay auto ceiling while idle, and strictly return 0.0 for zero traffic.
             let decay = self.decay_per_sec.powf(dt_secs.clamp(0.1, 10.0));
             self.smoothed_peak_bps = (self.smoothed_peak_bps * decay).max(self.floor_bps);
             return 0.0;
@@ -128,7 +128,11 @@ impl RateScaler {
             }
         };
 
-        ((current_bps as f64) / ceiling).clamp(0.0, 1.0) as f32
+        // Smooth logarithmic scaling gives vivid, responsive motion across both KB/s
+        // background traffic and MB/s bursts while still reaching 1.0 at ceiling.
+        let num = (1.0 + current_bps as f64).ln();
+        let den = (1.0 + ceiling).ln().max(1.0);
+        (num / den).clamp(0.0, 1.0) as f32
     }
 }
 
@@ -152,8 +156,8 @@ impl NetworkRateProcessor {
     pub fn new() -> Self {
         Self {
             prev_counters: HashMap::new(),
-            upload_scaler: RateScaler::new(128 * 1024),   // 128 KB/s auto floor
-            download_scaler: RateScaler::new(256 * 1024), // 256 KB/s auto floor
+            upload_scaler: RateScaler::new(32 * 1024),   // 32 KB/s responsive auto floor
+            download_scaler: RateScaler::new(64 * 1024), // 64 KB/s responsive auto floor
             rebaseline_next: false,
         }
     }

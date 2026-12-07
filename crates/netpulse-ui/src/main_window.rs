@@ -1364,6 +1364,216 @@ impl NetPulseWindow {
                 root = root.child(nic_panel);
             }
 
+            // Fluent vertical bar charts (no line charts): Network Traffic + Hardware Load
+            if !summary.periods.is_empty() {
+                let mut chart_rows: Vec<_> = summary.periods.iter().take(14).collect();
+                chart_rows.reverse(); // chronological left-to-right
+
+                let max_bytes = chart_rows
+                    .iter()
+                    .map(|r| r.tx_bytes.max(r.rx_bytes))
+                    .max()
+                    .unwrap_or(1)
+                    .max(1) as f32;
+
+                let mut net_bars = div()
+                    .w_full()
+                    .h(px(148.0))
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .pt_2();
+
+                for row in &chart_rows {
+                    let up_h = ((row.tx_bytes as f32 / max_bytes) * 108.0).clamp(3.0, 108.0);
+                    let dn_h = ((row.rx_bytes as f32 / max_bytes) * 108.0).clamp(3.0, 108.0);
+                    let short_label = if row.period.len() >= 10 {
+                        row.period[5..10].to_string()
+                    } else {
+                        row.period.clone()
+                    };
+                    net_bars = net_bars.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(32.0))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(10.0))
+                                            .h(px(up_h))
+                                            .rounded_t_sm()
+                                            .bg(rgb(theme.upload)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(10.0))
+                                            .h(px(dn_h))
+                                            .rounded_t_sm()
+                                            .bg(rgb(theme.download)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme.text_secondary))
+                                    .child(short_label),
+                            ),
+                    );
+                }
+
+                root = root.child(
+                    div()
+                        .p_4()
+                        .rounded_lg()
+                        .bg(rgb(theme.card_bg))
+                        .border_1()
+                        .border_color(rgb(theme.card_border))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.text_primary))
+                                        .child("流量趋势柱状图"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .text_xs()
+                                        .child(
+                                            div()
+                                                .text_color(rgb(theme.upload))
+                                                .child("■ 上传"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(rgb(theme.download))
+                                                .child("■ 下载"),
+                                        ),
+                                ),
+                        )
+                        .child(net_bars),
+                );
+
+                // Hardware CPU / Memory bar chart
+                let mut hw_bars = div()
+                    .w_full()
+                    .h(px(136.0))
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .pt_2();
+
+                for row in &chart_rows {
+                    let cpu_h = (row.cpu_avg.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0 * 96.0)
+                        .clamp(3.0, 96.0);
+                    let mem_h = (row.mem_avg.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0 * 96.0)
+                        .clamp(3.0, 96.0);
+                    let short_label = if row.period.len() >= 10 {
+                        row.period[5..10].to_string()
+                    } else {
+                        row.period.clone()
+                    };
+                    hw_bars = hw_bars.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(32.0))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(10.0))
+                                            .h(px(cpu_h))
+                                            .rounded_t_sm()
+                                            .bg(rgb(theme.cpu)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(10.0))
+                                            .h(px(mem_h))
+                                            .rounded_t_sm()
+                                            .bg(rgb(theme.mem)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme.text_secondary))
+                                    .child(short_label),
+                            ),
+                    );
+                }
+
+                root = root.child(
+                    div()
+                        .p_4()
+                        .rounded_lg()
+                        .bg(rgb(theme.card_bg))
+                        .border_1()
+                        .border_color(rgb(theme.card_border))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.text_primary))
+                                        .child("硬件均值趋势柱状图"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .text_xs()
+                                        .child(
+                                            div()
+                                                .text_color(rgb(theme.cpu))
+                                                .child("■ CPU均值"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(rgb(theme.mem))
+                                                .child("■ 内存均值"),
+                                        ),
+                                ),
+                        )
+                        .child(hw_bars),
+                );
+            }
+
             // Period list table
             if !summary.periods.is_empty() {
                 let mut list = div()
