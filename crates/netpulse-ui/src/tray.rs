@@ -30,6 +30,8 @@ const ID_TOGGLE_PASSTHROUGH: usize = 1004;
 const ID_TOGGLE_LOCK: usize = 1005;
 const ID_TOGGLE_TASKBAR: usize = 1006;
 const ID_FLUSH_HISTORY: usize = 1007;
+const ID_ANCHOR_LEFT: usize = 1008;
+const ID_ANCHOR_RIGHT: usize = 1009;
 const ID_EXIT: usize = 1099;
 
 /// Commands emitted from the Win32 tray thread to the GPUI main window.
@@ -210,9 +212,23 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayState) {
         MF_STRING
     };
 
+    let left_flags = if settings.taskbar.anchor == netpulse_core::TaskbarAnchor::StartLeft {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    let right_flags = if settings.taskbar.anchor == netpulse_core::TaskbarAnchor::TrayLeft {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+
     let _ = AppendMenuW(menu, pt_flags, ID_TOGGLE_PASSTHROUGH, w!("鼠标穿透（防误触）"));
     let _ = AppendMenuW(menu, lock_flags, ID_TOGGLE_LOCK, w!("锁定任务栏位置"));
     let _ = AppendMenuW(menu, show_flags, ID_TOGGLE_TASKBAR, w!("显示任务栏组件"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, left_flags, ID_ANCHOR_LEFT, w!("停靠到任务栏左侧"));
+    let _ = AppendMenuW(menu, right_flags, ID_ANCHOR_RIGHT, w!("停靠到托盘区域左侧（右侧）"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_FLUSH_HISTORY, w!("立即保存历史数据"));
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("退出 NetPulse"));
@@ -254,6 +270,18 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayState) {
         ID_TOGGLE_TASKBAR => {
             state.runtime.update_settings(|s| {
                 s.taskbar.enabled = !s.taskbar.enabled;
+            });
+        }
+        ID_ANCHOR_LEFT => {
+            state.runtime.update_settings(|s| {
+                s.taskbar.anchor = netpulse_core::TaskbarAnchor::StartLeft;
+                s.taskbar.offset_x_dip = 0;
+            });
+        }
+        ID_ANCHOR_RIGHT => {
+            state.runtime.update_settings(|s| {
+                s.taskbar.anchor = netpulse_core::TaskbarAnchor::TrayLeft;
+                s.taskbar.offset_x_dip = 0;
             });
         }
         ID_FLUSH_HISTORY => {

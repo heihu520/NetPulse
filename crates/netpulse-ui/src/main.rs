@@ -34,9 +34,9 @@ fn main() {
     taskbar::spawn_taskbar_monitor(std::sync::Arc::clone(&runtime));
     tray::spawn_tray(std::sync::Arc::clone(&runtime), tray_tx);
 
-    let should_minimize =
-        start_minimized || runtime.settings.read().unwrap().system.start_minimized;
-    main_window::run_gpui_app(std::sync::Arc::clone(&runtime), tray_rx, should_minimize);
+    // Manual launch shows the main window immediately; only explicit --minimized/--hidden
+    // (such as Windows autostart) starts silently in the taskbar & tray.
+    main_window::run_gpui_app(std::sync::Arc::clone(&runtime), tray_rx, start_minimized);
 
     runtime.flush_history();
     runtime

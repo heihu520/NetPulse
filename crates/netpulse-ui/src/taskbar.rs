@@ -51,6 +51,9 @@ struct TaskbarState {
     last_pos: (i32, i32),
     last_refresh_hz: u32,
     animating: bool,
+    dragging: bool,
+    drag_start_x: i32,
+    drag_start_offset_dip: i32,
     taskbar_created_msg: u32,
 }
 
@@ -113,6 +116,9 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>) {
         last_pos: (0, 0),
         last_refresh_hz: 120,
         animating: true,
+        dragging: false,
+        drag_start_x: 0,
+        drag_start_offset_dip: 0,
         taskbar_created_msg,
     });
 
@@ -265,6 +271,40 @@ unsafe extern "system" fn wnd_proc(
             } else {
                 LRESULT(HTCLIENT as isize)
             }
+        }
+        WM_LBUTTONDOWN => {
+            let s = state.runtime.settings.read().unwrap().taskbar.clone();
+            if !s.mouse_passthrough && !s.lock_position {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                state.dragging = true;
+                state.drag_start_x = pt.x;
+                state.drag_start_offset_dip = s.offset_x_dip;
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if state.dragging {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let dpi = GetDpiForWindow(state.parent_tray).max(96) as f32;
+                let scale = dpi / 96.0;
+                let delta_dip = ((pt.x - state.drag_start_x) as f32 / scale).round() as i32;
+                let new_offset = state.drag_start_offset_dip + delta_dip;
+                state.runtime.update_settings(|s| {
+                    s.taskbar.offset_x_dip = new_offset;
+                });
+                update_and_paint(state);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            if state.dragging {
+                state.dragging = false;
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            }
+            LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => LRESULT(0),

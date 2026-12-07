@@ -23,6 +23,9 @@ use netpulse_core::{
 use netpulse_history::{HistoryRange, HistorySummary, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+};
 
 use crate::runtime::{AppRuntime, LiveTelemetry};
 use crate::system_integration::{apply_window_backdrop, resolve_dark_mode, set_autostart};
@@ -134,6 +137,7 @@ impl UiTheme {
 
 pub struct NetPulseWindow {
     runtime: Arc<AppRuntime>,
+    hwnd: Option<isize>,
     page: NavPage,
     history_range: HistoryRange,
     history_granularity: PeriodGranularity,
@@ -153,15 +157,19 @@ impl NetPulseWindow {
             let s = runtime.settings.read().unwrap();
             resolve_dark_mode(s.display.theme, false)
         };
+        let mut raw_hwnd = None;
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(h) = handle.as_raw()
         {
-            apply_window_backdrop(HWND(h.hwnd.get() as _), initial_dark, false);
+            let hwnd = HWND(h.hwnd.get() as _);
+            raw_hwnd = Some(hwnd.0 as isize);
+            apply_window_backdrop(hwnd, initial_dark, false);
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
 
         let mut view = Self {
             runtime,
+            hwnd: raw_hwnd,
             page: NavPage::Overview,
             history_range: HistoryRange::Today,
             history_granularity: PeriodGranularity::Day,
@@ -171,11 +179,11 @@ impl NetPulseWindow {
         };
         view.refresh_history_cache();
 
-        // Periodic UI refresh + tray command polling (500ms)
+        // Periodic UI refresh + tray command polling (250ms for snappy tray reveal)
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(500))
+                    .timer(Duration::from_millis(250))
                     .await;
                 let keep_going = this.update(cx, |this, cx| {
                     if this.runtime.shutdown.load(Ordering::Relaxed) {
@@ -192,16 +200,16 @@ impl NetPulseWindow {
                         match cmd {
                             TrayCommand::OpenOverview => {
                                 this.page = NavPage::Overview;
-                                cx.activate(true);
+                                this.reveal_window(cx);
                             }
                             TrayCommand::OpenHistory => {
                                 this.page = NavPage::History;
                                 this.refresh_history_cache();
-                                cx.activate(true);
+                                this.reveal_window(cx);
                             }
                             TrayCommand::OpenSettings => {
                                 this.page = NavPage::Settings;
-                                cx.activate(true);
+                                this.reveal_window(cx);
                             }
                             TrayCommand::ExitApp => {
                                 this.runtime.flush_history();
@@ -225,6 +233,18 @@ impl NetPulseWindow {
         .detach();
 
         view
+    }
+
+    fn reveal_window(&self, cx: &mut Context<Self>) {
+        if let Some(raw) = self.hwnd {
+            let hwnd = HWND(raw as *mut _);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        cx.activate(true);
     }
 
     fn refresh_history_cache(&mut self) {
@@ -1594,8 +1614,8 @@ impl NetPulseWindow {
                             ))
                             .child(self.action_btn(
                                 match settings.taskbar.anchor {
-                                    TaskbarAnchor::TrayLeft => "停靠位置：系统托盘左侧",
-                                    TaskbarAnchor::StartLeft => "停靠位置：任务栏左侧",
+                                    TaskbarAnchor::TrayLeft => "停靠位置：系统托盘左侧（点击切到任务栏左侧）",
+                                    TaskbarAnchor::StartLeft => "停靠位置：任务栏左侧（点击切到托盘左侧）",
                                 },
                                 theme,
                                 cx.listener(|this, _, _, cx| {
@@ -1604,6 +1624,37 @@ impl NetPulseWindow {
                                             TaskbarAnchor::TrayLeft => TaskbarAnchor::StartLeft,
                                             TaskbarAnchor::StartLeft => TaskbarAnchor::TrayLeft,
                                         };
+                                        s.taskbar.offset_x_dip = 0;
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.action_btn(
+                                &format!("水平微调 ← (当前 {} DIP)", settings.taskbar.offset_x_dip),
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.runtime.update_settings(|s| {
+                                        s.taskbar.offset_x_dip -= 20;
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.action_btn(
+                                "水平微调 →",
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.runtime.update_settings(|s| {
+                                        s.taskbar.offset_x_dip += 20;
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.action_btn(
+                                "重置偏移",
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.runtime.update_settings(|s| {
+                                        s.taskbar.offset_x_dip = 0;
                                     });
                                     cx.notify();
                                 }),
