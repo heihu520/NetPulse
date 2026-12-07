@@ -1,0 +1,116 @@
+{
+  "deselect": "Отменить выбор",
+  "resize": "Изменить размер панели сведений",
+  "overview": {
+    "title": "Этот компьютер",
+    "hide": "Скрыть характеристики ПК",
+    "show": "Показать характеристики ПК",
+    "copy": "Копировать характеристики компьютера как текст",
+    "copyWhat": "Характеристики компьютера",
+    "copyPart": "{kind}: {name}",
+    "selectTip": "Щёлкните приложение или процесс, чтобы увидеть сведения. Повторный щелчок снимает выделение.",
+    "closeTip": "Кнопка {icon} на панели инструментов страницы сворачивает область сведений.",
+    "tips": "Подсказки",
+    "tipsCollapse": "Свернуть подсказки",
+    "tipsExpand": "Развернуть подсказки",
+    "cpu": "Процессор",
+    "cores": {
+      "one": "{count} ядро",
+      "few": "{count} ядра",
+      "many": "{count} ядер",
+      "other": "{count} ядра"
+    },
+    "hybrid": " (P-ядра: {performance}; E-ядра: {efficiency})",
+    "hybridLp": " (P-ядра: {performance}; E-ядра: {efficiency}; LP E-ядра: {lowPower})",
+    "hybridLpOnly": " (P-ядра: {performance}; LP E-ядра: {lowPower})",
+    "threads": {
+      "one": "{count} поток",
+      "few": "{count} потока",
+      "many": "{count} потоков",
+      "other": "{count} потока"
+    },
+    "base": "Базовая частота {speed}",
+    "slots": "Использовано разъёмов: {used} из {total}",
+    "disk": "Накопитель",
+    "gpu": "Видеокарта",
+    "vram": "Выделенная память: {size}",
+    "sharedMemory": "Используется общая память",
+    "battery": "Батарея",
+    "designed": "Паспортная ёмкость {capacity}",
+    "health": "Состояние {percent} %"
+  },
+  "exited": {
+    "title": "Процесс завершился"
+  },
+  "group": {
+    "count": {
+      "one": "{count} процесс",
+      "few": "{count} процесса",
+      "many": "{count} процессов",
+      "other": "{count} процесса"
+    },
+    "earliest": "Первый запуск",
+    "members": "Процессы ({count})",
+    "open": "Показать сведения о PID {pid}"
+  },
+  "services": "Работающие службы ({count})",
+  "section": {
+    "process": "Процесс",
+    "resources": "Ресурсы",
+    "totals": "Накопленные значения",
+    "location": "Расположение файла",
+    "commandLine": "Командная строка",
+    "version": "Версия файла"
+  },
+  "parent": "Родительский процесс",
+  "parentLink": "{name} ({pid})",
+  "noParent": "Нет (PID {pid})",
+  "started": "Запущен",
+  "cpuTime": "Время процессора",
+  "user": "Имя пользователя",
+  "integrity": "Уровень целостности",
+  "integrityLevel": {
+    "untrusted": "Недоверенный",
+    "low": "Низкий",
+    "medium": "Средний",
+    "mediumPlus": "Средний+",
+    "high": "Высокий (повышенный)",
+    "system": "Системный",
+    "protected": "Защищённый"
+  },
+  "architecture": "Архитектура",
+  "arch": {
+    "x64": "64-разрядная (x64)",
+    "x86": "32-разрядная (x86)",
+    "arm64": "ARM64",
+    "arm": "ARM"
+  },
+  "priority": "Приоритет",
+  "session": "Сеанс",
+  "privateWs": "Рабочий набор (личный)",
+  "workingSet": "Рабочий набор",
+  "commit": "Объём выделенной памяти",
+  "peak": " (пик {value})",
+  "contextSwitches": "Переключения контекста",
+  "pageFaults": "Ошибки страниц",
+  "eventRate": "{value}/с",
+  "hardFaultRate": " (жёстких: {value}/с)",
+  "hardFaults": " (жёстких: {value})",
+  "operationRate": " ({value} опер./с)",
+  "operations": " ({value} опер.)",
+  "gpuEngine": "({engine})",
+  "gpuDedicated": "Выделенная память GPU",
+  "gpuShared": "Общая память GPU",
+  "powerTrend": "{level} · тенденция: {trend}",
+  "netNeedsAdmin": "Для просмотра запустите Argus от имени администратора.",
+  "threads": "Потоки",
+  "handles": "Дескрипторы",
+  "noAccess": "Текущих прав недостаточно для чтения командной строки и сведений о пользователе. Попробуйте запустить Argus от имени администратора.",
+  "product": "Продукт",
+  "version": "Версия",
+  "copy": {
+    "action": "Копировать сведения (Ctrl+Shift+C)",
+    "heading": "[{name}]",
+    "field": "{name}: {value}"
+  }
+}
