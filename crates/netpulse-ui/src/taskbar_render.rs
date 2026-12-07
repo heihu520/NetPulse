@@ -321,10 +321,12 @@ impl TaskbarPainter {
         let net_px = (font_size_dip * 0.98 * scale).clamp(9.5, 24.0);
         let net_unit_px = (font_size_dip * 0.78 * scale).clamp(8.0, 19.0);
 
-        // Unified vertical baselines across all hardware modules
-        let hw_title_y = 5.0 * scale;
-        let hw_val_y = hw_title_y + title_px * 1.15;
-        let hw_bar_y = (height as f32) - bar_h - 6.0 * scale;
+        // Unified vertical baselines across all hardware & network modules
+        let hw_title_y = 4.5 * scale;
+        let hw_val_y = hw_title_y + title_px * 1.18;
+        let hw_bar_y = (height as f32) - bar_h - 4.5 * scale;
+
+        let mut net_hit_range: Option<(i32, i32)> = None;
 
         for slot in &plan.slots {
             let sx = slot.x_dip * scale;
@@ -344,7 +346,8 @@ impl TaskbarPainter {
                         .get(&slot.kind)
                         .map_or(*ratio, SmoothValue::value);
 
-                    // Row 1 (Top): colored sans-serif title (weight 600), centered in module
+                    // Row 1 (Top): colored sans-serif title — force Microsoft YaHei UI for BOTH
+                    // Chinese ("内存") and Latin ("CPU", "GPU") so optical height & baseline match 100%!
                     self.draw_gdi_text(
                         title,
                         sx,
@@ -355,13 +358,14 @@ impl TaskbarPainter {
                         title_w,
                         TextAlign::Center,
                         false,
+                        true,
                         accent,
                         0.96,
                         width,
                         height,
                     );
 
-                    // Row 2 (Middle): bold tabular value (weight 700) + tight same-baseline unit (weight 500),
+                    // Row 2 (Middle): bold tabular value + tight same-baseline unit,
                     // horizontally centered as a pair inside the module width.
                     let val_measured = self.measure_gdi_text(value, value_px, num_w, true);
                     let unit_measured = if unit.is_empty() {
@@ -383,6 +387,7 @@ impl TaskbarPainter {
                         num_w,
                         TextAlign::Left,
                         true,
+                        false,
                         ink,
                         0.99,
                         width,
@@ -400,6 +405,7 @@ impl TaskbarPainter {
                             unit_px,
                             unit_w_fw,
                             TextAlign::Left,
+                            false,
                             false,
                             ink,
                             unit_alpha,
@@ -456,6 +462,10 @@ impl TaskbarPainter {
                         self.down_smooth.value()
                     };
 
+                    net_hit_range = Some((
+                        (sx.floor() as i32).max(0),
+                        ((sx + sw).ceil() as i32).min(width),
+                    ));
                     // Compact vertical centering: 2 equal rows, 16 DIP soft rounded arrow badges
                     // snugly placed 4 DIP left of the speed text & progress bar (zero wasted dead gap).
                     let pad_v = 3.5 * scale;
@@ -509,6 +519,7 @@ impl TaskbarPainter {
                             unit_w_fw,
                             TextAlign::Right,
                             false,
+                            false,
                             ink,
                             unit_alpha,
                             width,
@@ -527,14 +538,15 @@ impl TaskbarPainter {
                             num_w,
                             TextAlign::Right,
                             true,
+                            false,
                             ink,
                             0.99,
                             width,
                             height,
                         );
 
-                        // Equal-width short 3 DIP progress bar directly below speed numbers
-                        let net_bar_y = ry + row_h - bar_h - 1.5 * scale;
+                        // Equal-width short 3 DIP progress bar aligned with hardware bar baseline
+                        let net_bar_y = ry + row_h - bar_h - 1.0 * scale;
                         fill_rounded_rect(
                             &mut self.pixels,
                             width,
@@ -561,14 +573,24 @@ impl TaskbarPainter {
             }
         }
 
-        // Convert premultiplied RGBA f32 -> premultiplied BGRA u8 for UpdateLayeredWindow
+        // Convert premultiplied RGBA f32 -> premultiplied BGRA u8 for UpdateLayeredWindow.
+        // Inside the network slot, clamp alpha >= 1 (0.39% invisible) so Windows per-pixel
+        // layered hit-testing catches 100% of double-clicks anywhere in the network slot!
         self.bgra.clear();
         self.bgra.resize(count * 4, 0);
         for (i, p) in self.pixels.iter().enumerate() {
             let b = (p[2].clamp(0.0, 1.0) * 255.0).round() as u8;
             let g = (p[1].clamp(0.0, 1.0) * 255.0).round() as u8;
             let r = (p[0].clamp(0.0, 1.0) * 255.0).round() as u8;
-            let a = (p[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let mut a = (p[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+            if a == 0
+                && let Some((nx0, nx1)) = net_hit_range
+            {
+                let px_x = (i as i32) % width;
+                if px_x >= nx0 && px_x < nx1 {
+                    a = 1;
+                }
+            }
             let o = i * 4;
             self.bgra[o] = b;
             self.bgra[o + 1] = g;
@@ -627,6 +649,7 @@ impl TaskbarPainter {
         weight: i32,
         align: TextAlign,
         tabular: bool,
+        force_yahei: bool,
         color: Rgb,
         alpha: f32,
         canvas_w: i32,
@@ -634,7 +657,7 @@ impl TaskbarPainter {
     ) {
         let rw = max_w.ceil().max(1.0) as i32;
         let rh = max_h.ceil().max(1.0) as i32;
-        let hfont = self.cached_font(font_size_px, weight, has_non_ascii(text));
+        let hfont = self.cached_font(font_size_px, weight, force_yahei || has_non_ascii(text));
         unsafe {
             let mem_dc = self.scratch_dc;
             let mut bi = BITMAPINFO::default();

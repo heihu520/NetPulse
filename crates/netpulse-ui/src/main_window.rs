@@ -216,7 +216,7 @@ impl NetPulseWindow {
                                             ent.update(cx, |view, cx| {
                                                 if view.is_visible() {
                                                     view.hide();
-                                                } else {
+                                                } else if !view.was_just_hidden_by_blur() {
                                                     view.show_at(anchor_x, anchor_y, window, cx);
                                                 }
                                             });

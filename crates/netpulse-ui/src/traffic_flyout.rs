@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Local};
 use gpui_kit::*;
@@ -33,6 +33,7 @@ pub struct TrafficFlyoutView {
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
     visible: bool,
+    last_blur_hide: Option<Instant>,
     range: HistoryRange,
     pinned: bool,
     selected_date: Option<String>,
@@ -73,6 +74,7 @@ impl TrafficFlyoutView {
         // Hide on click-outside unless pinned (reusing HWND for instant <5ms reopen).
         cx.observe_window_activation(window, |this, window, _cx| {
             if !window.is_window_active() && !this.pinned && this.visible {
+                this.last_blur_hide = Some(Instant::now());
                 this.hide();
             }
         })
@@ -120,6 +122,7 @@ impl TrafficFlyoutView {
             tray_tx,
             hwnd: raw_hwnd,
             visible: true,
+            last_blur_hide: None,
             range: HistoryRange::Today,
             pinned: false,
             selected_date: None,
@@ -129,6 +132,13 @@ impl TrafficFlyoutView {
 
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// True if the panel was just hidden by blur within the last 350ms (e.g., from the
+    /// first click of a double-click on the taskbar network slot intended to close it).
+    pub fn was_just_hidden_by_blur(&self) -> bool {
+        self.last_blur_hide
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(350))
     }
 
     pub fn hide(&mut self) {
@@ -150,6 +160,7 @@ impl TrafficFlyoutView {
         let settings = self.runtime.settings_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
         self.visible = true;
+        self.last_blur_hide = None;
         self.runtime.request_flyout_query(self.range.clone());
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);

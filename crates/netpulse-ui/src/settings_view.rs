@@ -1095,13 +1095,13 @@ fn render_tab_data(
     };
 
     let db_size_str = format_bytes(this.runtime.db_size_bytes.load(Ordering::Relaxed));
-    let storage_desc = format!(
-        "当前数据库占用 {} · 数据目录：{}（按天/月/年汇总永久保留，修改保留周期不会自动删除已有数据）",
+    let storage_dir_str = format!(
+        "当前数据库占用 {} · 目录：{}",
         db_size_str,
         this.runtime.data_dir.display()
     );
 
-    let mut ret_opts = div().flex().flex_wrap().gap_1();
+    let mut ret_opts = div().flex().flex_shrink_0().gap_1();
     for days in [30u32, 90, 180, 365, 0] {
         ret_opts = ret_opts.child(fluent_button(
             ("data-ret", days as usize),
@@ -1123,8 +1123,23 @@ fn render_tab_data(
         .flex_col()
         .child(setting_row(
             "历史明细保留周期",
-            &storage_desc,
+            "按天/月/年汇总永久保留，修改选项不会自动删除已有数据",
             ret_opts,
+            tokens,
+        ))
+        .child(setting_row(
+            "本地数据存储",
+            &storage_dir_str,
+            div()
+                .flex_shrink_0()
+                .px_2()
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(rgb(tokens.surface_subtle))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tokens.text_secondary))
+                .child(db_size_str),
             tokens,
         ))
         .child(setting_row(
