@@ -357,6 +357,159 @@ pub fn metric_card(
         )
 }
 
+/// Unified Hardware Monitoring card:
+/// 1) Soft icon + standardized category title ("处理器", "图形处理器", "磁盘 0", "电池")
+/// 2) Hardware model subtitle truncated cleanly inside card bounds (never overflows)
+/// 3) Bold 28 DIP main value + same-baseline unit
+/// 4) Thin 3 DIP rounded progress bar (zero value -> no colored fill)
+/// 5) Dedicated sub-columns for auxiliary metrics (label + bold value + unit)
+#[allow(clippy::too_many_arguments)]
+pub fn hardware_card(
+    glyph: &'static str,
+    title: &str,
+    model_subtitle: String,
+    value: String,
+    unit: &str,
+    ratio: f32,
+    accent: u32,
+    unavailable: bool,
+    aux_metrics: &[(&str, String, &str)],
+    tokens: &DesignTokens,
+) -> Div {
+    let val_color = if unavailable {
+        tokens.text_muted
+    } else {
+        tokens.text_primary
+    };
+    let mut aux_row = div()
+        .w_full()
+        .pt_2()
+        .border_t_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .gap_3();
+
+    for (label, val, u) in aux_metrics {
+        let is_na = val == "N/A";
+        aux_row = aux_row.child(
+            div()
+                .flex_1()
+                .min_w(px(64.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(rgb(tokens.text_secondary))
+                        .child((*label).to_string()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(2.0))
+                        .whitespace_nowrap()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if is_na {
+                                    tokens.text_muted
+                                } else {
+                                    tokens.text_primary
+                                }))
+                                .child(val.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_secondary))
+                                .child(if is_na { String::new() } else { (*u).to_string() }),
+                        ),
+                ),
+        );
+    }
+
+    section_card(tokens)
+        .flex_1()
+        .min_w(px(300.0))
+        .max_w(px(480.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap_3()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon_badge(glyph, accent, tokens))
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .whitespace_nowrap()
+                                .text_color(rgb(tokens.text_primary))
+                                .child(title.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(model_subtitle),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(3.0))
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .text_size(px(28.0))
+                        .line_height(px(32.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(val_color))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(unit.to_string()),
+                ),
+        )
+        .child(progress_bar(
+            if unavailable || ratio <= 0.002 {
+                0.0
+            } else {
+                ratio
+            },
+            accent,
+            3.0,
+            tokens,
+        ))
+        .child(aux_row)
+}
+
 /// Compact secondary statistic card (22 DIP bold figure) used in History & Overview.
 pub fn stat_card(
     title: &str,

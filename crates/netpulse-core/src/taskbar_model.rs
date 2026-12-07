@@ -84,9 +84,13 @@ pub fn build_taskbar_layout(
     } else {
         &settings.display.light_palette
     };
-    let hw_width = settings.display.module_width_dip.clamp(28.0, 72.0);
-    let net_width = (hw_width * 2.25).clamp(78.0, 120.0);
-    let gap = settings.display.module_gap_dip.clamp(2.0, 18.0);
+    let font_dip = settings.display.font_size_dip.clamp(9.0, 14.0);
+    // Minimum module width derives dynamically from font size so numbers & units never wrap or clip.
+    let min_hw = (font_dip * 3.55).clamp(36.0, 50.0);
+    let hw_width = settings.display.module_width_dip.max(min_hw).clamp(36.0, 68.0);
+    // Compact network module width: 92~110 DIP (16 DIP badge + 4 DIP gap + 64~78 DIP speed/bar).
+    let net_width = (hw_width * 2.18).clamp(92.0, 110.0);
+    let gap = settings.display.module_gap_dip.clamp(4.0, 18.0);
     let pad_x = 4.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
 

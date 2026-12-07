@@ -170,12 +170,15 @@ fn render_taskbar_preview(
                 strip = strip.child(
                     div()
                         .w(px(slot.width_dip))
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px((settings.display.font_size_dip * 0.8).clamp(8.5, 12.0)))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_size(px((settings.display.font_size_dip * 0.84).clamp(8.5, 12.0)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(*accent_rgb))
                                 .child(*title),
@@ -184,6 +187,7 @@ fn render_taskbar_preview(
                             div()
                                 .flex()
                                 .items_baseline()
+                                .whitespace_nowrap()
                                 .gap(px(1.0))
                                 .child(
                                     div()
@@ -195,6 +199,7 @@ fn render_taskbar_preview(
                                 .child(
                                     div()
                                         .text_size(px((settings.display.font_size_dip * 0.78).clamp(8.0, 11.0)))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(tokens.text_secondary))
                                         .child(*unit),
                                 ),
@@ -202,14 +207,14 @@ fn render_taskbar_preview(
                         .child(
                             div()
                                 .w_full()
-                                .h(px(settings.display.progress_height_dip.clamp(2.0, 3.0)))
+                                .h(px(settings.display.progress_height_dip.clamp(2.5, 3.0)))
                                 .rounded_full()
                                 .bg(rgb(track))
                                 .overflow_hidden()
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(relative(ratio.clamp(0.0, 1.0)))
+                                        .w(relative(if *ratio <= 0.002 { 0.0 } else { ratio.clamp(0.0, 1.0) }))
                                         .rounded_full()
                                         .bg(rgb(*accent_rgb)),
                                 ),
@@ -786,7 +791,7 @@ fn render_tab_monitoring(
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
     let mut interval_opts = div().flex().gap_1();
-    for (ms, label) in [(500u32, "0.5 秒"), (1000, "1 秒"), (2000, "2 秒"), (3000, "3 秒")] {
+    for (ms, label) in [(500u32, "0.5 秒"), (1000, "1 秒"), (2000, "2 秒"), (5000, "5 秒")] {
         interval_opts = interval_opts.child(fluent_button(
             ("mon-int", ms as usize),
             label,

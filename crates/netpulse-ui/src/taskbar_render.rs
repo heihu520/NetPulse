@@ -1,6 +1,7 @@
-//! Premultiplied-BGRA taskbar renderer with DirectWrite tabular figures,
-//! anti-aliased rounded 2-3 DIP progress bars, and soft translucent arrow badges.
-//! Strictly borderless: no outer stroke, no heavy shadow, no card borders, no line charts.
+//! Premultiplied-BGRA taskbar renderer with true sans-serif bold GDI/ClearType
+//! typography (Segoe UI / Microsoft YaHei UI + FF_SWISS), tabular digit spacing,
+//! unified baselines, anti-aliased 2.5-3 DIP rounded progress bars, and soft
+//! translucent borderless arrow badges.
 
 #![cfg(windows)]
 
@@ -9,14 +10,23 @@ use std::collections::HashMap;
 use netpulse_core::{
     SmoothValue, TaskbarLayoutPlan, TaskbarModuleKind, TaskbarSlotContent,
 };
-use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BOLD, FW_MEDIUM, FW_SEMIBOLD,
+    GetTextExtentPoint32W, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT, TextOutW,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 type Rgb = [f32; 3];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextAlign {
+    Left,
+    Right,
+}
 
 fn hex_rgb(rgb: u32) -> Rgb {
     [
@@ -76,7 +86,6 @@ fn fill_rounded_rect(
     }
 }
 
-/// Draws a crisp anti-aliased up or down arrow inside a square badge rect.
 fn draw_arrow_glyph(
     pixels: &mut [[f32; 4]],
     width: i32,
@@ -88,15 +97,14 @@ fn draw_arrow_glyph(
     let cx = (badge[0] + badge[2]) * 0.5;
     let cy = (badge[1] + badge[3]) * 0.5;
     let sz = (badge[2] - badge[0]).min(badge[3] - badge[1]);
-    let stroke = (sz * 0.13).max(1.2);
-    let half_h = sz * 0.28;
+    let stroke = (sz * 0.14).max(1.25);
+    let half_h = sz * 0.27;
     let half_w = sz * 0.24;
 
     let tip_y = if up { cy - half_h } else { cy + half_h };
     let tail_y = if up { cy + half_h } else { cy - half_h };
     let wing_y = if up { tip_y + half_w } else { tip_y - half_w };
 
-    // Vertical shaft + two diagonal chevron wings
     let segs: [([f32; 2], [f32; 2]); 3] = [
         ([cx, tip_y], [cx, tail_y]),
         ([cx, tip_y], [cx - half_w, wing_y]),
@@ -122,7 +130,7 @@ fn draw_arrow_glyph(
             }
             let cov = (r + 0.5 - min_d).clamp(0.0, 1.0);
             if cov > 0.0 {
-                blend_pixel(&mut pixels[(y * width + x) as usize], color, cov * 0.95);
+                blend_pixel(&mut pixels[(y * width + x) as usize], color, cov * 0.96);
             }
         }
     }
@@ -141,9 +149,39 @@ fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 
     ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
 }
 
-/// Stateful smooth-interpolated DirectWrite renderer for the NetPulse taskbar strip.
+fn has_non_ascii(s: &str) -> bool {
+    !s.is_ascii()
+}
+
+/// Creates a genuine Windows sans-serif GDI font (`Segoe UI` for Latin/digits,
+/// `Microsoft YaHei UI` for CJK) with explicit `FF_SWISS` so Windows never falls back
+/// to a serif font like SimSun or Times New Roman.
+unsafe fn create_sans_font(size_px: f32, weight: i32, cjk: bool) -> HFONT {
+    let face: PCWSTR = if cjk {
+        w!("Microsoft YaHei UI")
+    } else {
+        w!("Segoe UI")
+    };
+    CreateFontW(
+        -(size_px.round().max(8.0) as i32),
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+        face,
+    )
+}
+
+/// Stateful smooth-interpolated renderer for the NetPulse taskbar strip.
 pub struct TaskbarPainter {
-    dwrite: Option<IDWriteFactory>,
     hw_smooth: HashMap<TaskbarModuleKind, SmoothValue>,
     up_smooth: SmoothValue,
     down_smooth: SmoothValue,
@@ -153,11 +191,7 @@ pub struct TaskbarPainter {
 
 impl TaskbarPainter {
     pub fn new() -> Self {
-        let dwrite: Option<IDWriteFactory> = unsafe {
-            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()
-        };
         Self {
-            dwrite,
             hw_smooth: HashMap::new(),
             up_smooth: SmoothValue::new(0.0, 0.16),
             down_smooth: SmoothValue::new(0.0, 0.16),
@@ -166,8 +200,6 @@ impl TaskbarPainter {
         }
     }
 
-    /// Updates smooth interpolation targets and advances animation by `dt_secs`.
-    /// Returns true if another animation frame is needed.
     pub fn step_animations(&mut self, plan: &TaskbarLayoutPlan, dt_secs: f32) -> bool {
         let mut animating = false;
         for slot in &plan.slots {
@@ -205,13 +237,6 @@ impl TaskbarPainter {
         acrylic_opacity: f32,
         is_dark: bool,
     ) -> (i32, i32, &[u8]) {
-        let num_weight = if font_weight >= 700 {
-            DWRITE_FONT_WEIGHT_BOLD
-        } else if font_weight >= 600 {
-            DWRITE_FONT_WEIGHT_SEMI_BOLD
-        } else {
-            DWRITE_FONT_WEIGHT_MEDIUM
-        };
         let scale = dpi_scale.clamp(1.0, 3.0);
         let width = (plan.total_width_dip * scale).ceil().max(1.0) as i32;
         let height = (plan.height_dip * scale).ceil().max(1.0) as i32;
@@ -220,13 +245,11 @@ impl TaskbarPainter {
         self.pixels.clear();
         self.pixels.resize(count, [0.0; 4]);
 
-        // Optional translucent tint backdrop when user adjusts opacity > 0.
-        // At 0.0, the layered child window seamlessly shows Windows' native Acrylic taskbar.
         if acrylic_opacity > 0.01 {
             let bg_rgb = if is_dark {
-                hex_rgb(0x202020)
+                hex_rgb(0x1E2530)
             } else {
-                hex_rgb(0xF3F3F3)
+                hex_rgb(0xF0F4F8)
             };
             fill_rounded_rect(
                 &mut self.pixels,
@@ -240,25 +263,40 @@ impl TaskbarPainter {
         }
 
         let ink = if is_dark {
-            hex_rgb(0xF5F7FA)
+            hex_rgb(0xEDF2F7)
         } else {
-            hex_rgb(0x181B20)
+            hex_rgb(0x1E293B)
         };
-        let unit_alpha = if is_dark { 0.72 } else { 0.65 };
+        let unit_alpha = if is_dark { 0.74 } else { 0.68 };
         let track_rgb = if is_dark {
             hex_rgb(0xFFFFFF)
         } else {
             hex_rgb(0x000000)
         };
-        let track_alpha = if is_dark { 0.14 } else { 0.10 };
-        let bar_h = (plan.progress_height_dip * scale).clamp(2.0, 4.0 * scale);
+        let track_alpha = if is_dark { 0.14 } else { 0.11 };
+        let bar_h = (plan.progress_height_dip.clamp(2.5, 3.0) * scale).max(2.0);
         let bar_r = bar_h * 0.5;
 
-        let title_px = (font_size_dip * 0.78 * scale).clamp(8.0, 20.0);
-        let value_px = (font_size_dip * 1.05 * scale).clamp(9.5, 26.0);
-        let unit_px = (font_size_dip * 0.76 * scale).clamp(7.5, 18.0);
-        let net_px = (font_size_dip * 0.90 * scale).clamp(8.5, 24.0);
-        let net_unit_px = (font_size_dip * 0.72 * scale).clamp(7.5, 18.0);
+        let num_w = if font_weight >= 700 {
+            FW_BOLD.0 as i32
+        } else if font_weight >= 600 {
+            FW_SEMIBOLD.0 as i32
+        } else {
+            FW_MEDIUM.0 as i32
+        };
+        let title_w = FW_SEMIBOLD.0 as i32;
+        let unit_w_fw = FW_MEDIUM.0 as i32;
+
+        let title_px = (font_size_dip * 0.84 * scale).clamp(8.5, 22.0);
+        let value_px = (font_size_dip * 1.12 * scale).clamp(10.5, 28.0);
+        let unit_px = (font_size_dip * 0.82 * scale).clamp(8.5, 20.0);
+        let net_px = (font_size_dip * 0.98 * scale).clamp(9.5, 24.0);
+        let net_unit_px = (font_size_dip * 0.78 * scale).clamp(8.0, 19.0);
+
+        // Unified vertical baselines across all hardware modules
+        let hw_title_y = 5.0 * scale;
+        let hw_val_y = hw_title_y + title_px * 1.15;
+        let hw_bar_y = (height as f32) - bar_h - 6.0 * scale;
 
         for slot in &plan.slots {
             let sx = slot.x_dip * scale;
@@ -278,52 +316,53 @@ impl TaskbarPainter {
                         .get(&slot.kind)
                         .map_or(*ratio, SmoothValue::value);
 
-                    // Row 1 (Top): colored metric name
-                    let title_y = 6.0 * scale;
-                    self.draw_text(
+                    // Row 1 (Top): colored sans-serif title (weight 600)
+                    self.draw_gdi_text(
                         title,
                         sx,
-                        title_y,
+                        hw_title_y,
                         sw,
-                        title_px * 1.3,
+                        title_px * 1.35,
                         title_px,
-                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                        title_w,
+                        TextAlign::Left,
+                        false,
                         accent,
                         0.96,
                         width,
                         height,
                     );
 
-                    // Row 2 (Middle): bold tabular value + smaller clear unit on unified baseline
-                    let val_y = title_y + title_px * 1.16;
-                    let val_w = self.measure_text(value, value_px, num_weight);
-                    self.draw_text(
+                    // Row 2 (Middle): bold tabular value (weight 700) + tight same-baseline unit (weight 500)
+                    let val_measured = self.measure_gdi_text(value, value_px, num_w, true);
+                    self.draw_gdi_text(
                         value,
                         sx,
-                        val_y,
+                        hw_val_y,
                         sw,
-                        value_px * 1.25,
+                        value_px * 1.3,
                         value_px,
-                        num_weight,
-                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                        num_w,
+                        TextAlign::Left,
+                        true,
                         ink,
-                        0.98,
+                        0.99,
                         width,
                         height,
                     );
                     if !unit.is_empty() {
-                        let unit_x = sx + val_w + 1.5 * scale;
-                        let unit_y = val_y + (value_px - unit_px) * 0.65;
-                        self.draw_text(
+                        let unit_x = sx + val_measured + 1.0 * scale;
+                        let unit_y = hw_val_y + (value_px - unit_px) * 0.78;
+                        self.draw_gdi_text(
                             unit,
                             unit_x,
                             unit_y,
                             (sw - (unit_x - sx)).max(4.0),
-                            unit_px * 1.3,
+                            unit_px * 1.35,
                             unit_px,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                            unit_w_fw,
+                            TextAlign::Left,
+                            false,
                             ink,
                             unit_alpha,
                             width,
@@ -331,25 +370,23 @@ impl TaskbarPainter {
                         );
                     }
 
-                    // Row 3 (Bottom): 2-3 DIP thin rounded progress bar
-                    let bar_y = (height as f32) - bar_h - 7.0 * scale;
-                    let bar_rect = [sx, bar_y, sx + sw, bar_y + bar_h];
+                    // Row 3 (Bottom): 2.5-3 DIP rounded progress bar (zero value -> no colored fill)
                     fill_rounded_rect(
                         &mut self.pixels,
                         width,
                         height,
-                        bar_rect,
+                        [sx, hw_bar_y, sx + sw, hw_bar_y + bar_h],
                         bar_r,
                         track_rgb,
                         track_alpha,
                     );
-                    if smooth_ratio > 0.005 {
-                        let fill_w = (sw * smooth_ratio).max(bar_h);
+                    if smooth_ratio > 0.002 {
+                        let fill_w = (sw * smooth_ratio).clamp(bar_h * 0.5, sw);
                         fill_rounded_rect(
                             &mut self.pixels,
                             width,
                             height,
-                            [sx, bar_y, (sx + fill_w).min(sx + sw), bar_y + bar_h],
+                            [sx, hw_bar_y, sx + fill_w, hw_bar_y + bar_h],
                             bar_r,
                             accent,
                             0.95,
@@ -368,26 +405,30 @@ impl TaskbarPainter {
                 } => {
                     let up_c = hex_rgb(*upload_rgb);
                     let dn_c = hex_rgb(*download_rgb);
-                    let up_r = if *upload_ratio == 0.0 {
+                    let up_r = if *upload_ratio <= 0.001 {
                         0.0
                     } else {
                         self.up_smooth.value()
                     };
-                    let dn_r = if *download_ratio == 0.0 {
+                    let dn_r = if *download_ratio <= 0.001 {
                         0.0
                     } else {
                         self.down_smooth.value()
                     };
 
-                    let row_h = ((height as f32) - 6.0 * scale) * 0.5;
-                    let badge_sz = (row_h * 0.72).clamp(11.0 * scale, 18.0 * scale);
+                    // Compact vertical centering: 2 equal rows, 16-17 DIP soft rounded arrow badges
+                    let pad_v = 3.5 * scale;
+                    let row_h = ((height as f32) - pad_v * 2.0) * 0.5;
+                    let badge_sz = (16.0 * scale).min(row_h * 0.82);
                     let badge_r = 4.0 * scale;
                     let badge_alpha = if is_dark { 0.20 } else { 0.15 };
+                    let text_left = sx + badge_sz + 4.5 * scale;
+                    let bar_w = (sw - badge_sz - 4.5 * scale).max(40.0 * scale);
 
                     let rows = [
-                        (3.0 * scale, true, upload_value, *upload_unit, up_r, up_c),
+                        (pad_v, true, upload_value, *upload_unit, up_r, up_c),
                         (
-                            3.0 * scale + row_h,
+                            pad_v + row_h,
                             false,
                             download_value,
                             *download_unit,
@@ -397,7 +438,6 @@ impl TaskbarPainter {
                     ];
 
                     for (ry, is_up, val_str, unit_str, ratio_val, accent) in rows {
-                        // Left-aligned soft rounded translucent arrow badge (no border)
                         let by = ry + (row_h - badge_sz) * 0.5;
                         let badge_rect = [sx, by, sx + badge_sz, by + badge_sz];
                         fill_rounded_rect(
@@ -411,64 +451,66 @@ impl TaskbarPainter {
                         );
                         draw_arrow_glyph(&mut self.pixels, width, height, badge_rect, is_up, accent);
 
-                        // Right-aligned speed + unit
-                        let text_left = sx + badge_sz + 5.0 * scale;
-                        let text_w = (sw - badge_sz - 5.0 * scale).max(16.0);
-                        let unit_w = self.measure_text(unit_str, net_unit_px, DWRITE_FONT_WEIGHT_MEDIUM);
+                        let unit_measured =
+                            self.measure_gdi_text(unit_str, net_unit_px, unit_w_fw, false);
                         let text_y = ry + 0.5 * scale;
 
-                        self.draw_text(
+                        // Right-aligned unit
+                        self.draw_gdi_text(
                             unit_str,
                             text_left,
-                            text_y + (net_px - net_unit_px) * 0.55,
-                            text_w,
-                            net_unit_px * 1.25,
+                            text_y + (net_px - net_unit_px) * 0.72,
+                            bar_w,
+                            net_unit_px * 1.35,
                             net_unit_px,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            DWRITE_TEXT_ALIGNMENT_TRAILING,
+                            unit_w_fw,
+                            TextAlign::Right,
+                            false,
                             ink,
                             unit_alpha,
                             width,
                             height,
                         );
-                        self.draw_text(
+
+                        // Right-aligned bold tabular speed right next to unit
+                        let val_avail = (bar_w - unit_measured - 2.0 * scale).max(8.0);
+                        self.draw_gdi_text(
                             val_str,
                             text_left,
                             text_y,
-                            (text_w - unit_w - 2.5 * scale).max(8.0),
-                            net_px * 1.25,
+                            val_avail,
+                            net_px * 1.35,
                             net_px,
-                            num_weight,
-                            DWRITE_TEXT_ALIGNMENT_TRAILING,
+                            num_w,
+                            TextAlign::Right,
+                            true,
                             ink,
-                            0.98,
+                            0.99,
                             width,
                             height,
                         );
 
-                        // Thin 2-3 DIP dynamic progress bar directly under speed numbers (same width for both rows)
-                        let net_bar_h = (plan.progress_height_dip * scale).clamp(2.0, 3.0 * scale);
-                        let net_bar_y = ry + row_h - net_bar_h - 1.5 * scale;
-                        let track_rect = [text_left, net_bar_y, sx + sw, net_bar_y + net_bar_h];
+                        // Equal-width 2.5 DIP progress bar directly below numbers
+                        let net_bar_y = ry + row_h - bar_h - 1.5 * scale;
                         fill_rounded_rect(
                             &mut self.pixels,
                             width,
                             height,
-                            track_rect,
-                            net_bar_h * 0.5,
+                            [text_left, net_bar_y, text_left + bar_w, net_bar_y + bar_h],
+                            bar_r,
                             track_rgb,
                             track_alpha,
                         );
-                        if ratio_val > 0.005 {
-                            let fw = (text_w * ratio_val).max(net_bar_h);
+                        if ratio_val > 0.002 {
+                            let fw = (bar_w * ratio_val).clamp(bar_h * 0.5, bar_w);
                             fill_rounded_rect(
                                 &mut self.pixels,
                                 width,
                                 height,
-                                [text_left, net_bar_y, (text_left + fw).min(sx + sw), net_bar_y + net_bar_h],
-                                net_bar_h * 0.5,
+                                [text_left, net_bar_y, text_left + fw, net_bar_y + bar_h],
+                                bar_r,
                                 accent,
-                                0.92,
+                                0.94,
                             );
                         }
                     }
@@ -476,7 +518,7 @@ impl TaskbarPainter {
             }
         }
 
-        // Convert linear premultiplied RGBA f32 -> premultiplied BGRA u8 for UpdateLayeredWindow
+        // Convert premultiplied RGBA f32 -> premultiplied BGRA u8 for UpdateLayeredWindow
         self.bgra.clear();
         self.bgra.resize(count * 4, 0);
         for (i, p) in self.pixels.iter().enumerate() {
@@ -494,83 +536,46 @@ impl TaskbarPainter {
         (width, height, &self.bgra)
     }
 
-    fn create_layout(
-        &self,
-        text: &str,
-        font_size_px: f32,
-        weight: DWRITE_FONT_WEIGHT,
-        max_w: f32,
-        max_h: f32,
-        align: DWRITE_TEXT_ALIGNMENT,
-    ) -> Option<IDWriteTextLayout> {
-        let factory = self.dwrite.as_ref()?;
-        let wide: Vec<u16> = text.encode_utf16().collect();
+    fn measure_gdi_text(&self, text: &str, font_size_px: f32, weight: i32, tabular: bool) -> f32 {
         unsafe {
-            let format: IDWriteTextFormat = factory
-                .CreateTextFormat(
-                    w!("Segoe UI Variable"),
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    font_size_px,
-                    w!("zh-CN"),
-                )
-                .or_else(|_| {
-                    factory.CreateTextFormat(
-                        w!("Segoe UI"),
-                        None,
-                        weight,
-                        DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        font_size_px,
-                        w!("zh-CN"),
-                    )
-                })
-                .ok()?;
-            let _ = format.SetTextAlignment(align);
-            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            let layout = factory
-                .CreateTextLayout(&wide, &format, max_w.max(1.0), max_h.max(1.0))
-                .ok()?;
+            let mem_dc = CreateCompatibleDC(None);
+            let hfont = create_sans_font(font_size_px, weight, has_non_ascii(text));
+            let old = SelectObject(mem_dc, hfont.into());
 
-            // Enforce tabular numerals (tnum) so live values never jitter horizontally
-            if let Ok(typo) = factory.CreateTypography() {
-                let _ = typo.AddFontFeature(DWRITE_FONT_FEATURE {
-                    nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-                    parameter: 1,
-                });
-                let range = DWRITE_TEXT_RANGE {
-                    startPosition: 0,
-                    length: wide.len() as u32,
-                };
-                let _ = layout.SetTypography(&typo, range);
-            }
-            Some(layout)
-        }
-    }
+            let total = if tabular {
+                let mut digit_sz = SIZE::default();
+                let zero = [b'0' as u16];
+                let _ = GetTextExtentPoint32W(mem_dc, &zero, &mut digit_sz);
+                let digit_w = digit_sz.cx.max(1) as f32;
+                let mut sum = 0.0f32;
+                for ch in text.chars() {
+                    if ch.is_ascii_digit() {
+                        sum += digit_w;
+                    } else {
+                        let mut buf = [0u16; 2];
+                        let enc = ch.encode_utf16(&mut buf);
+                        let mut sz = SIZE::default();
+                        let _ = GetTextExtentPoint32W(mem_dc, enc, &mut sz);
+                        sum += sz.cx as f32;
+                    }
+                }
+                sum
+            } else {
+                let wide: Vec<u16> = text.encode_utf16().collect();
+                let mut sz = SIZE::default();
+                let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut sz);
+                sz.cx as f32
+            };
 
-    fn measure_text(&self, text: &str, font_size_px: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
-        let Some(layout) = self.create_layout(
-            text,
-            font_size_px,
-            weight,
-            1000.0,
-            font_size_px * 2.0,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        ) else {
-            return text.len() as f32 * font_size_px * 0.55;
-        };
-        let mut metrics = DWRITE_TEXT_METRICS::default();
-        if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
-            metrics.widthIncludingTrailingWhitespace
-        } else {
-            text.len() as f32 * font_size_px * 0.55
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(hfont.into());
+            let _ = DeleteDC(mem_dc);
+            total
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_text(
+    fn draw_gdi_text(
         &mut self,
         text: &str,
         x: f32,
@@ -578,35 +583,18 @@ impl TaskbarPainter {
         max_w: f32,
         max_h: f32,
         font_size_px: f32,
-        weight: DWRITE_FONT_WEIGHT,
-        align: DWRITE_TEXT_ALIGNMENT,
+        weight: i32,
+        align: TextAlign,
+        tabular: bool,
         color: Rgb,
         alpha: f32,
         canvas_w: i32,
         canvas_h: i32,
     ) {
-        let Some(factory) = self.dwrite.as_ref() else {
-            return;
-        };
-        let Some(layout) = self.create_layout(text, font_size_px, weight, max_w, max_h, align)
-        else {
-            return;
-        };
-
         let rw = max_w.ceil().max(1.0) as i32;
         let rh = max_h.ceil().max(1.0) as i32;
         unsafe {
-            let Ok(gdi_interop) = factory.GetGdiInterop() else {
-                return;
-            };
-            let Ok(target) = gdi_interop.CreateBitmapRenderTarget(None, rw as u32, rh as u32)
-            else {
-                return;
-            };
-            let _ = target.SetPixelsPerDip(1.0);
-            let hdc = target.GetMemoryDC();
-
-            // Clear bitmap to pure black, render white text, use luminance as alpha mask
+            let mem_dc = CreateCompatibleDC(None);
             let mut bi = BITMAPINFO::default();
             bi.bmiHeader = BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -618,68 +606,63 @@ impl TaskbarPainter {
                 ..Default::default()
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let Ok(dib) = CreateDIBSection(Some(hdc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)
+            let Ok(dib) = CreateDIBSection(Some(mem_dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)
             else {
+                let _ = DeleteDC(mem_dc);
                 return;
             };
             if bits.is_null() {
                 let _ = DeleteObject(dib.into());
+                let _ = DeleteDC(mem_dc);
                 return;
             }
-            let mem_dc = CreateCompatibleDC(Some(hdc));
-            let old = SelectObject(mem_dc, dib.into());
+            let old_bmp = SelectObject(mem_dc, dib.into());
             std::ptr::write_bytes(bits.cast::<u8>(), 0, (rw * rh * 4) as usize);
 
-            // Use IDWriteBitmapRenderTarget directly via GDI text rendering helper
-            let Ok(params) = factory.CreateRenderingParams() else {
-                SelectObject(mem_dc, old);
-                let _ = DeleteDC(mem_dc);
-                let _ = DeleteObject(dib.into());
-                return;
-            };
-            let _ = target.SetCurrentTransform(None);
-
-            // Draw via GDI-compatible ClearType/greyscale into mem_dc with DirectWrite font metrics
-            use windows::Win32::Graphics::Gdi::{
-                CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
-                DEFAULT_PITCH, FW_BOLD, FW_MEDIUM, FW_SEMIBOLD, GetTextExtentPoint32W,
-                OUT_DEFAULT_PRECIS, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
-            };
-            let gdi_weight = if weight == DWRITE_FONT_WEIGHT_BOLD {
-                FW_BOLD.0
-            } else if weight == DWRITE_FONT_WEIGHT_SEMI_BOLD {
-                FW_SEMIBOLD.0
-            } else {
-                FW_MEDIUM.0
-            };
-            let hfont = CreateFontW(
-                -(font_size_px.round() as i32),
-                0,
-                0,
-                0,
-                gdi_weight as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH.0 as u32,
-                w!("Segoe UI Variable"),
-            );
+            let hfont = create_sans_font(font_size_px, weight, has_non_ascii(text));
             let old_font = SelectObject(mem_dc, hfont.into());
             let _ = SetBkMode(mem_dc, TRANSPARENT);
-            let _ = SetTextColor(mem_dc, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let mut sz = windows::Win32::Foundation::SIZE::default();
-            let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut sz);
-            let draw_x = match align {
-                DWRITE_TEXT_ALIGNMENT_TRAILING => (rw - sz.cx).max(0),
-                DWRITE_TEXT_ALIGNMENT_CENTER => ((rw - sz.cx) / 2).max(0),
-                _ => 0,
-            };
-            let _ = TextOutW(mem_dc, draw_x, 0, &wide);
+            let _ = SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
+
+            if tabular {
+                let mut digit_sz = SIZE::default();
+                let zero = [b'0' as u16];
+                let _ = GetTextExtentPoint32W(mem_dc, &zero, &mut digit_sz);
+                let digit_w = digit_sz.cx.max(1);
+
+                let mut total_w = 0i32;
+                let mut glyph_widths = Vec::with_capacity(text.len());
+                for ch in text.chars() {
+                    let mut buf = [0u16; 2];
+                    let enc = ch.encode_utf16(&mut buf);
+                    let mut sz = SIZE::default();
+                    let _ = GetTextExtentPoint32W(mem_dc, enc, &mut sz);
+                    let slot_w = if ch.is_ascii_digit() { digit_w } else { sz.cx };
+                    total_w += slot_w;
+                    glyph_widths.push((ch, sz.cx, slot_w));
+                }
+
+                let mut cursor_x = match align {
+                    TextAlign::Right => (rw - total_w).max(0),
+                    TextAlign::Left => 0,
+                };
+                for (ch, actual_w, slot_w) in glyph_widths {
+                    let mut buf = [0u16; 2];
+                    let enc = ch.encode_utf16(&mut buf);
+                    let pad = (slot_w - actual_w) / 2;
+                    let _ = TextOutW(mem_dc, cursor_x + pad, 0, enc);
+                    cursor_x += slot_w;
+                }
+            } else {
+                let wide: Vec<u16> = text.encode_utf16().collect();
+                let mut sz = SIZE::default();
+                let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut sz);
+                let draw_x = match align {
+                    TextAlign::Right => (rw - sz.cx).max(0),
+                    TextAlign::Left => 0,
+                };
+                let _ = TextOutW(mem_dc, draw_x, 0, &wide);
+            }
 
             let src = std::slice::from_raw_parts(bits.cast::<u8>(), (rw * rh * 4) as usize);
             let ox = x.round() as i32;
@@ -695,12 +678,11 @@ impl TaskbarPainter {
                         continue;
                     }
                     let idx = ((py * rw + px) * 4) as usize;
-                    // Average RGB subpixel coverage into smooth greyscale alpha
                     let cov = (src[idx] as f32 + src[idx + 1] as f32 + src[idx + 2] as f32)
                         / (3.0 * 255.0);
                     if cov > 0.01 {
-                        // Gentle gamma boost for crisp light-on-dark and dark-on-light legibility
-                        let corrected = cov.powf(0.85);
+                        // Crisp contrast curve for bold sans-serif text on translucent taskbar
+                        let corrected = cov.powf(0.78);
                         blend_pixel(
                             &mut self.pixels[(dy * canvas_w + dx) as usize],
                             color,
@@ -710,13 +692,11 @@ impl TaskbarPainter {
                 }
             }
 
-            let _ = params;
-            let _ = layout;
             SelectObject(mem_dc, old_font);
             let _ = DeleteObject(hfont.into());
-            SelectObject(mem_dc, old);
-            let _ = DeleteDC(mem_dc);
+            SelectObject(mem_dc, old_bmp);
             let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(mem_dc);
         }
     }
 }

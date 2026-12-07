@@ -182,11 +182,14 @@ impl NetworkRateProcessor {
         upload_fixed_max_bps: u64,
         download_fixed_max_bps: u64,
     ) -> AggregatedNetworkRate {
-        // Reject abnormal intervals (clock jump, sleep/resume, or near-zero dt).
+        // Reject abnormal intervals (power resume, clock glitch, or real >30s suspend).
+        // Never use `expected_interval_secs` as an upper bound so switching from 5000ms
+        // down to 500ms computes accurate real-dt rates without dropping/freezing samples.
+        let _ = expected_interval_secs;
         let abnormal_dt = self.rebaseline_next
             || !dt_secs.is_finite()
-            || dt_secs < 0.1
-            || dt_secs > (expected_interval_secs.max(1.0) * 5.0);
+            || dt_secs < 0.05
+            || dt_secs > 30.0;
         self.rebaseline_next = false;
 
         let mut next_counters = HashMap::with_capacity(raw.len());

@@ -208,4 +208,25 @@ mod tests {
         assert_eq!(compact.slots.len(), 5);
         assert!(compact.total_width_dip < full.total_width_dip - 70.0);
     }
+
+    #[test]
+    fn switching_intervals_500_1000_2000_5000_500_keeps_accurate_rates() {
+        let mut proc = NetworkRateProcessor::new();
+        let mut in_b = 1_000_000u64;
+        let mut out_b = 500_000u64;
+        let base = vec![nic("phys-1", "WLAN", "Intel AX211", true, in_b, out_b)];
+        proc.process(&base, 1.0, 1.0, NicSelectionMode::AutoActive, &[], None, ScaleMode::Auto, ScaleMode::Auto, 0, 0);
+
+        // Simulate continuous interval switches: 0.5s -> 1.0s -> 2.0s -> 5.0s -> 0.5s
+        // Each step transfers 100 KB/s download and 20 KB/s upload over the real elapsed dt.
+        let transitions = [(0.5, 0.5), (1.0, 1.0), (2.0, 2.0), (5.0, 5.0), (5.0, 0.5), (0.5, 0.5)];
+        for (real_dt, cfg_interval) in transitions {
+            in_b += (100_000.0 * real_dt) as u64;
+            out_b += (20_000.0 * real_dt) as u64;
+            let s = vec![nic("phys-1", "WLAN", "Intel AX211", true, in_b, out_b)];
+            let r = proc.process(&s, real_dt, cfg_interval, NicSelectionMode::AutoActive, &[], None, ScaleMode::Auto, ScaleMode::Auto, 0, 0);
+            assert!((r.rx_bps as i64 - 100_000).abs() <= 5, "real_dt={real_dt}, rx_bps={}", r.rx_bps);
+            assert!((r.tx_bps as i64 - 20_000).abs() <= 5, "real_dt={real_dt}, tx_bps={}", r.tx_bps);
+        }
+    }
 }

@@ -3,10 +3,12 @@
 
 #![cfg(windows)]
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -94,6 +96,11 @@ pub struct AppRuntime {
     pub live_gen: AtomicU64,
     /// Monotonic counter incremented on every settings change so taskbar repaints immediately.
     pub settings_gen: AtomicU64,
+    /// Last successful sample UTC timestamp (seconds) for diagnostics.
+    pub last_sample_utc: AtomicU64,
+    /// Condition variable used to wake the single sampler thread immediately when
+    /// sampling interval changes or shutdown is requested (no stale sleeps, no duplicate threads).
+    sampler_wake: (Mutex<u64>, Condvar),
     power_resumed: AtomicBool,
     latency: Mutex<LatencyStats>,
     thermal_c: Mutex<Option<f32>>,
@@ -132,6 +139,8 @@ impl AppRuntime {
             shutdown: AtomicBool::new(false),
             live_gen: AtomicU64::new(1),
             settings_gen: AtomicU64::new(1),
+            last_sample_utc: AtomicU64::new(0),
+            sampler_wake: (Mutex::new(0), Condvar::new()),
             power_resumed: AtomicBool::new(false),
             latency: Mutex::new(LatencyStats::default()),
             thermal_c: Mutex::new(None),
@@ -145,18 +154,42 @@ impl AppRuntime {
         runtime
     }
 
+    pub fn log_sampler_event(&self, msg: &str) {
+        let log_path = self.data_dir.join("sampler.log");
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+            let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+            let _ = writeln!(f, "[{ts}] {msg}");
+        }
+    }
+
+    pub fn wake_sampler(&self) {
+        let (lock, cvar) = &self.sampler_wake;
+        let mut seq = lock.lock().unwrap();
+        *seq = seq.wrapping_add(1);
+        cvar.notify_all();
+    }
+
     pub fn notify_power_resume(&self) {
         self.power_resumed.store(true, Ordering::SeqCst);
+        self.wake_sampler();
     }
 
     pub fn update_settings(&self, mutate: impl FnOnce(&mut NetPulseSettings)) {
-        let snapshot = {
+        let (old_interval, snapshot) = {
             let mut s = self.settings.write().unwrap();
+            let old_int = s.monitoring.interval_ms;
             mutate(&mut s);
-            s.clone()
+            (old_int, s.clone())
         };
         self.settings_gen.fetch_add(1, Ordering::Release);
         let _ = snapshot.save(&self.settings_path);
+        if snapshot.monitoring.interval_ms != old_interval {
+            self.log_sampler_event(&format!(
+                "interval changed: {}ms -> {}ms (waking sampler immediately)",
+                old_interval, snapshot.monitoring.interval_ms
+            ));
+            self.wake_sampler();
+        }
         if let Ok(mut hist) = self.history.try_lock() {
             hist.set_policy(RetentionPolicy {
                 minute_retention_days: snapshot.history.minute_retention_days,
@@ -253,17 +286,41 @@ impl AppRuntime {
 
                 // Prime system CPU counter baseline
                 let _ = sys_tracker.sample();
+                rt.log_sampler_event("sampler thread started");
+                let mut seen_wake_seq = *rt.sampler_wake.0.lock().unwrap();
 
                 while !rt.shutdown.load(Ordering::Relaxed) {
-                    let settings = rt.settings.read().unwrap().clone();
-                    let interval_ms = settings.monitoring.interval_ms.clamp(500, 5000);
+                    let interval_ms = rt
+                        .settings
+                        .read()
+                        .unwrap()
+                        .monitoring
+                        .interval_ms
+                        .clamp(500, 5000);
                     let interval = Duration::from_millis(interval_ms as u64);
 
-                    thread::sleep(interval);
+                    // Interruptible wait: immediately wakes up when interval changes or on shutdown.
+                    {
+                        let (lock, cvar) = &rt.sampler_wake;
+                        let guard = lock.lock().unwrap();
+                        if *guard == seen_wake_seq {
+                            let (guard, _) = cvar.wait_timeout(guard, interval).unwrap();
+                            seen_wake_seq = *guard;
+                        } else {
+                            seen_wake_seq = *guard;
+                        }
+                    }
                     if rt.shutdown.load(Ordering::Relaxed) {
                         break;
                     }
 
+                    let settings = rt.settings.read().unwrap().clone();
+                    let now_inst = Instant::now();
+                    let dt = now_inst.duration_since(last_tick).as_secs_f64();
+                    // Guard against back-to-back <60ms wakeups from rapid clicks
+                    if dt < 0.06 {
+                        thread::sleep(Duration::from_millis(60));
+                    }
                     let now_inst = Instant::now();
                     let dt = now_inst.duration_since(last_tick).as_secs_f64();
                     last_tick = now_inst;
@@ -448,8 +505,10 @@ impl AppRuntime {
                     };
 
                     *rt.live.write().unwrap() = snapshot;
+                    rt.last_sample_utc.store(now_utc as u64, Ordering::Release);
                     rt.live_gen.fetch_add(1, Ordering::Release);
                 }
+                rt.log_sampler_event("sampler thread stopped cleanly");
             })
             .expect("spawn netpulse-sampler thread");
     }

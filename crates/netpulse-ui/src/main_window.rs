@@ -23,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::design::{
-    CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, PAGE_PAD, fluent_button, icon_badge,
-    metric_card, nic_mode_label_zh, progress_bar, section_card,
+    CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, PAGE_PAD, fluent_button, hardware_card,
+    icon_badge, metric_card, nic_mode_label_zh, progress_bar, section_card,
 };
 use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry};
@@ -685,165 +685,196 @@ impl NetPulseWindow {
         settings: &NetPulseSettings,
         tokens: &DesignTokens,
     ) -> impl IntoElement {
-        let mut root = div().flex().flex_col().gap(px(CARD_GAP)).child(
-            div()
-                .text_size(px(24.0))
-                .line_height(px(30.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(tokens.text_primary))
-                .child("硬件监控"),
-        );
+        let mut grid = div().w_full().flex().flex_wrap().gap(px(CARD_GAP));
 
-        // CPU & Memory pair
-        root = root.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(CARD_GAP))
-                .child(metric_card(
-                    "▣",
-                    if live.cpu_name.is_empty() {
-                        "处理器"
-                    } else {
-                        &live.cpu_name
-                    },
-                    format!("{:.1}", live.cpu_usage),
-                    "%",
-                    live.cpu_usage / 100.0,
-                    tokens.cpu,
-                    format!(
-                        "频率 {} · 温度 {} · 功耗 {}",
-                        live.cpu_mhz
-                            .map(|m| format!("{m} MHz"))
-                            .unwrap_or_else(|| "N/A".into()),
-                        fmt_temp(live.cpu_temp_c, settings.monitoring.temperature_unit),
-                        live.cpu_power_w
-                            .map(|w| format!("{w:.1} W"))
-                            .unwrap_or_else(|| "N/A".into()),
-                    ),
-                    false,
-                    tokens,
-                ))
-                .child(metric_card(
-                    "▤",
-                    "物理内存",
-                    format!("{:.1}", live.mem_usage_pct),
-                    "%",
-                    live.mem_usage_pct / 100.0,
-                    tokens.mem,
-                    format!(
-                        "已用 {} · 可用 {} · 总计 {}",
-                        format_bytes(live.mem_used_bytes),
-                        format_bytes(live.mem_avail_bytes),
-                        format_bytes(live.mem_total_bytes),
-                    ),
-                    false,
-                    tokens,
-                )),
-        );
+        // 1. Processor card
+        let cpu_model = if live.cpu_name.trim().is_empty() {
+            "中央处理器".into()
+        } else {
+            live.cpu_name.trim().to_string()
+        };
+        let (cpu_temp_v, cpu_temp_u) = fmt_temp_parts(live.cpu_temp_c, settings.monitoring.temperature_unit);
+        grid = grid.child(hardware_card(
+            "▣",
+            "处理器",
+            cpu_model,
+            format!("{:.1}", live.cpu_usage),
+            "%",
+            live.cpu_usage / 100.0,
+            tokens.cpu,
+            false,
+            &[
+                (
+                    "当前频率",
+                    live.cpu_mhz
+                        .map(|m| format!("{:.2}", m as f32 / 1000.0))
+                        .unwrap_or_else(|| "N/A".into()),
+                    "GHz",
+                ),
+                ("温度", cpu_temp_v, cpu_temp_u),
+                (
+                    "封装功耗",
+                    live.cpu_power_w
+                        .map(|w| format!("{w:.1}"))
+                        .unwrap_or_else(|| "N/A".into()),
+                    "W",
+                ),
+            ],
+            tokens,
+        ));
 
-        // Multi-GPU cards
-        if !live.gpus.is_empty() {
-            let mut gpu_row = div().flex().flex_wrap().gap(px(CARD_GAP));
-            for gpu in &live.gpus {
-                let vram_pct = if gpu.info.dedicated_total > 0 {
-                    (gpu.dedicated_used as f32 / gpu.info.dedicated_total as f32) * 100.0
-                } else {
-                    0.0
-                };
-                gpu_row = gpu_row.child(metric_card(
-                    "◇",
-                    &gpu.info.name,
-                    format!("{:.0}", gpu.util),
-                    "%",
-                    gpu.util / 100.0,
-                    tokens.gpu,
-                    format!(
-                        "温度 {} · 频率 {} · 显存 {} / {} ({:.0}%)",
-                        fmt_temp(gpu.temperature, settings.monitoring.temperature_unit),
-                        gpu.clock_mhz
-                            .map(|m| format!("{m:.0} MHz"))
-                            .unwrap_or_else(|| "N/A".into()),
-                        format_bytes(gpu.dedicated_used),
-                        format_bytes(gpu.info.dedicated_total),
-                        vram_pct,
+        // 2. Memory card
+        grid = grid.child(hardware_card(
+            "▤",
+            "内存",
+            format!("总容量 {}", format_bytes(live.mem_total_bytes)),
+            format!("{:.1}", live.mem_usage_pct),
+            "%",
+            live.mem_usage_pct / 100.0,
+            tokens.mem,
+            false,
+            &[
+                ("已用", format_bytes(live.mem_used_bytes), ""),
+                ("可用", format_bytes(live.mem_avail_bytes), ""),
+                ("总计", format_bytes(live.mem_total_bytes), ""),
+            ],
+            tokens,
+        ));
+
+        // 3. GPU cards (uniformly inside the same responsive grid)
+        for gpu in &live.gpus {
+            let vram_pct = if gpu.info.dedicated_total > 0 {
+                (gpu.dedicated_used as f32 / gpu.info.dedicated_total as f32) * 100.0
+            } else {
+                0.0
+            };
+            let (gt_v, gt_u) = fmt_temp_parts(gpu.temperature, settings.monitoring.temperature_unit);
+            grid = grid.child(hardware_card(
+                "◇",
+                "图形处理器",
+                gpu.info.name.clone(),
+                format!("{:.0}", gpu.util),
+                "%",
+                gpu.util / 100.0,
+                tokens.gpu,
+                false,
+                &[
+                    ("温度", gt_v, gt_u),
+                    (
+                        "显存",
+                        if gpu.info.dedicated_total > 0 {
+                            format!("{vram_pct:.0}")
+                        } else {
+                            "N/A".into()
+                        },
+                        "%",
                     ),
-                    false,
-                    tokens,
-                ));
-            }
-            root = root.child(gpu_row);
+                    (
+                        "功耗",
+                        gpu.board_power
+                            .map(|w| format!("{w:.1}"))
+                            .unwrap_or_else(|| "N/A".into()),
+                        "W",
+                    ),
+                ],
+                tokens,
+            ));
         }
 
-        // Multi-Disk cards
-        if !live.disks.is_empty() {
-            let mut disk_row = div().flex().flex_wrap().gap(px(CARD_GAP));
-            for disk in &live.disks {
-                let (val, na) = match disk.active {
-                    Some(v) => (format!("{v:.0}"), false),
-                    None => ("N/A".into(), true),
-                };
-                disk_row = disk_row.child(metric_card(
-                    "◫",
-                    &format!("磁盘 {} · {}", disk.info.index, disk.info.model),
-                    val,
-                    if na { "" } else { "%" },
-                    disk.active.unwrap_or(0.0) / 100.0,
-                    tokens.disk,
-                    format!(
-                        "温度 {} · 读取 {} · 写入 {}",
-                        fmt_temp(disk.temperature, settings.monitoring.temperature_unit),
+        // 4. Disk cards ("磁盘 0", "磁盘 1", ...)
+        for disk in &live.disks {
+            let (val, na) = match disk.active {
+                Some(v) => (format!("{v:.0}"), false),
+                None => ("N/A".into(), true),
+            };
+            let (dt_v, dt_u) = fmt_temp_parts(disk.temperature, settings.monitoring.temperature_unit);
+            grid = grid.child(hardware_card(
+                "◫",
+                &format!("磁盘 {}", disk.info.index),
+                disk.info.model.clone(),
+                val,
+                if na { "" } else { "%" },
+                disk.active.unwrap_or(0.0) / 100.0,
+                tokens.disk,
+                na,
+                &[
+                    ("温度", dt_v, dt_u),
+                    (
+                        "读取",
                         disk.read
                             .map(|b| format!("{}/s", format_bytes(b)))
                             .unwrap_or_else(|| "N/A".into()),
+                        "",
+                    ),
+                    (
+                        "写入",
                         disk.write
                             .map(|b| format!("{}/s", format_bytes(b)))
                             .unwrap_or_else(|| "N/A".into()),
+                        "",
                     ),
-                    na,
-                    tokens,
-                ));
-            }
-            root = root.child(disk_row);
+                ],
+                tokens,
+            ));
         }
 
-        // Optional Battery cards
-        if !live.batteries.is_empty() {
-            let mut bat_row = div().flex().flex_wrap().gap(px(CARD_GAP));
-            for bat in &live.batteries {
-                let state_zh = match bat.state {
-                    "charging" => "充电中",
-                    "discharging" => "放电中",
-                    "full" => "已充满",
-                    "idle" => "已接通电源",
-                    _ => "未知状态",
-                };
-                bat_row = bat_row.child(metric_card(
-                    "⚡",
-                    if bat.info.name.is_empty() {
-                        "电池"
-                    } else {
-                        &bat.info.name
-                    },
-                    format!("{:.0}", bat.percent),
-                    "%",
-                    bat.percent / 100.0,
-                    tokens.battery,
-                    format!(
-                        "状态 {} · 功率 {}",
-                        state_zh,
+        // 5. Battery cards (never expose internal "standard" name)
+        for bat in &live.batteries {
+            let state_zh = match bat.state {
+                "charging" => "充电中",
+                "discharging" => "放电中",
+                "full" => "已充满",
+                "idle" => "电源供电",
+                _ => "未知",
+            };
+            let bat_sub = if !bat.info.manufacturer.trim().is_empty() {
+                format!("{} · 内置电池", bat.info.manufacturer.trim())
+            } else {
+                "系统内置电池".into()
+            };
+            grid = grid.child(hardware_card(
+                "⚡",
+                "电池",
+                bat_sub,
+                format!("{:.0}", bat.percent),
+                "%",
+                bat.percent / 100.0,
+                tokens.battery,
+                false,
+                &[
+                    ("状态", state_zh.into(), ""),
+                    (
+                        "功率",
                         bat.rate
-                            .map(|mw| format!("{:.1} W", (mw as f32).abs() / 1000.0))
+                            .map(|mw| format!("{:.1}", (mw as f32).abs() / 1000.0))
                             .unwrap_or_else(|| "N/A".into()),
+                        "W",
                     ),
-                    false,
-                    tokens,
-                ));
-            }
-            root = root.child(bat_row);
+                    (
+                        "电压",
+                        bat.voltage
+                            .map(|mv| format!("{:.2}", mv as f32 / 1000.0))
+                            .unwrap_or_else(|| "N/A".into()),
+                        "V",
+                    ),
+                ],
+                tokens,
+            ));
         }
 
-        root
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(CARD_GAP))
+            .child(
+                div()
+                    .text_size(px(24.0))
+                    .line_height(px(30.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(tokens.text_primary))
+                    .child("硬件监控"),
+            )
+            .child(grid)
     }
 
     fn render_network(
@@ -1064,6 +1095,16 @@ fn fmt_temp(c: Option<f32>, unit: TemperatureUnit) -> String {
             TemperatureUnit::Fahrenheit => format!("{:.0}°F", v * 1.8 + 32.0),
         },
         None => "N/A".into(),
+    }
+}
+
+fn fmt_temp_parts(c: Option<f32>, unit: TemperatureUnit) -> (String, &'static str) {
+    match c.filter(|v| v.is_finite()) {
+        Some(v) => match unit {
+            TemperatureUnit::Celsius => (format!("{v:.0}"), "°C"),
+            TemperatureUnit::Fahrenheit => (format!("{:.0}", v * 1.8 + 32.0), "°F"),
+        },
+        None => ("N/A".into(), ""),
     }
 }
 
