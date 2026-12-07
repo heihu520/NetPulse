@@ -14,7 +14,6 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use netpulse_core::{
     NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TemperatureUnit,
@@ -24,7 +23,7 @@ use netpulse_history::{HistoryRange, HistorySummary, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
 };
 
 use crate::runtime::{AppRuntime, LiveTelemetry};
@@ -167,6 +166,22 @@ impl NetPulseWindow {
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
 
+        // Clicking the native close button hides the main window to the system tray
+        // instead of terminating the taskbar monitor.
+        let rt_close = Arc::clone(&runtime);
+        window.on_window_should_close(cx, move |_window, _cx| {
+            if rt_close.shutdown.load(Ordering::Relaxed) {
+                return true;
+            }
+            if let Some(raw) = raw_hwnd {
+                unsafe {
+                    let _ = ShowWindow(HWND(raw as *mut _), SW_HIDE);
+                }
+            }
+            rt_close.main_window_open.store(false, Ordering::Relaxed);
+            false
+        });
+
         let mut view = Self {
             runtime,
             hwnd: raw_hwnd,
@@ -236,6 +251,7 @@ impl NetPulseWindow {
     }
 
     fn reveal_window(&self, cx: &mut Context<Self>) {
+        self.runtime.main_window_open.store(true, Ordering::Relaxed);
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);
             unsafe {
@@ -1528,15 +1544,45 @@ impl NetPulseWindow {
                                 }),
                             ))
                             .child(self.action_btn(
+                                &format!("模块宽度：{:.0} DIP", settings.display.module_width_dip),
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.runtime.update_settings(|s| {
+                                        s.display.module_width_dip =
+                                            if s.display.module_width_dip >= 52.0 {
+                                                30.0
+                                            } else {
+                                                s.display.module_width_dip + 4.0
+                                            };
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.action_btn(
                                 &format!("模块间距：{:.0} DIP", settings.display.module_gap_dip),
                                 theme,
                                 cx.listener(|this, _, _, cx| {
                                     this.runtime.update_settings(|s| {
-                                        s.display.module_gap_dip = if s.display.module_gap_dip >= 20.0 {
-                                            6.0
+                                        s.display.module_gap_dip = if s.display.module_gap_dip >= 14.0 {
+                                            2.0
                                         } else {
                                             s.display.module_gap_dip + 2.0
                                         };
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.action_btn(
+                                if settings.monitoring.hide_unavailable_sensors {
+                                    "隐藏 N/A 项：已开启"
+                                } else {
+                                    "隐藏 N/A 项：已关闭"
+                                },
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.runtime.update_settings(|s| {
+                                        s.monitoring.hide_unavailable_sensors =
+                                            !s.monitoring.hide_unavailable_sensors;
                                     });
                                     cx.notify();
                                 }),
@@ -1856,35 +1902,25 @@ impl Render for NetPulseWindow {
             NavPage::Settings => self.render_settings(&settings, &theme, cx).into_any_element(),
         };
 
+        // Keep native Win11 immersive titlebar theme synchronized when user toggles Light/Dark
+        if let Some(raw) = self.hwnd {
+            apply_window_backdrop(HWND(raw as *mut _), theme.dark, false);
+        }
+
         div()
             .size_full()
             .flex()
-            .flex_col()
             .bg(rgb(theme.surface))
             .text_color(rgb(theme.text_primary))
-            .child(TitleBar::new().child(
-                div()
-                    .px_3()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.text_primary))
-                    .child("NetPulse"),
-            ))
+            .child(self.render_sidebar(&theme, cx))
             .child(
                 div()
+                    .id("main-scroll-content")
                     .flex_1()
-                    .flex()
-                    .min_h_0()
-                    .child(self.render_sidebar(&theme, cx))
-                    .child(
-                        div()
-                            .id("main-scroll-content")
-                            .flex_1()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .p_5()
-                            .child(content),
-                    ),
+                    .h_full()
+                    .overflow_y_scroll()
+                    .p_5()
+                    .child(content),
             )
     }
 }
@@ -1920,14 +1956,14 @@ pub fn run_gpui_app(runtime: Arc<AppRuntime>, tray_rx: Receiver<TrayCommand>, st
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
                 None,
-                size(px(960.0), px(640.0)),
+                size(px(940.0), px(620.0)),
                 cx,
             )),
             focus: !start_minimized,
             show: !start_minimized,
-            window_min_size: Some(size(px(760.0), px(520.0))),
+            window_min_size: Some(size(px(740.0), px(500.0))),
             window_background: WindowBackgroundAppearance::MicaBackdrop,
-            ..TitleBar::window_options()
+            ..Default::default()
         };
 
         let rt = Arc::clone(&runtime);

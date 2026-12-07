@@ -198,10 +198,10 @@ impl Default for DisplaySettings {
         });
         Self {
             modules,
-            font_size_dip: 11.5,
-            module_width_dip: 52.0,
-            module_gap_dip: 10.0,
-            progress_height_dip: 2.5,
+            font_size_dip: 10.0,
+            module_width_dip: 36.0,
+            module_gap_dip: 6.0,
+            progress_height_dip: 2.0,
             acrylic_opacity: 0.0, // 0.0 = seamlessly inherits native Win11 taskbar Acrylic
             theme: ThemeMode::System,
             light_palette: ColorPalette::light_default(),

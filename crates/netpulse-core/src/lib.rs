@@ -206,6 +206,6 @@ mod tests {
         }
         let compact = build_taskbar_layout(&settings, &data, true, 48.0);
         assert_eq!(compact.slots.len(), 5);
-        assert!(compact.total_width_dip < full.total_width_dip - 100.0);
+        assert!(compact.total_width_dip < full.total_width_dip - 70.0);
     }
 }

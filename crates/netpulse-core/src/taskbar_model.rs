@@ -84,10 +84,10 @@ pub fn build_taskbar_layout(
     } else {
         &settings.display.light_palette
     };
-    let hw_width = settings.display.module_width_dip.clamp(38.0, 96.0);
-    let net_width = (hw_width * 1.95).clamp(96.0, 152.0);
-    let gap = settings.display.module_gap_dip.clamp(4.0, 28.0);
-    let pad_x = 8.0f32;
+    let hw_width = settings.display.module_width_dip.clamp(28.0, 72.0);
+    let net_width = (hw_width * 2.05).clamp(72.0, 118.0);
+    let gap = settings.display.module_gap_dip.clamp(2.0, 18.0);
+    let pad_x = 4.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
 
     let mut slots = Vec::new();
@@ -108,12 +108,12 @@ pub fn build_taskbar_layout(
             ),
             TaskbarModuleKind::CpuTemp => build_temp_slot(
                 item.kind,
-                "CPU温度",
+                "温度",
                 data.cpu_temp_c,
                 settings.monitoring.temperature_unit,
                 palette.cpu_temp,
                 hide_na,
-                hw_width + 4.0,
+                hw_width + 2.0,
             ),
             TaskbarModuleKind::Memory => build_pct_slot(
                 item.kind,

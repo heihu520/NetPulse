@@ -246,11 +246,11 @@ impl TaskbarPainter {
         let bar_h = (plan.progress_height_dip * scale).clamp(2.0, 4.0 * scale);
         let bar_r = bar_h * 0.5;
 
-        let title_px = (font_size_dip * 0.76 * scale).clamp(8.5, 24.0);
-        let value_px = (font_size_dip * 1.05 * scale).clamp(10.0, 32.0);
-        let unit_px = (font_size_dip * 0.78 * scale).clamp(8.0, 22.0);
-        let net_px = (font_size_dip * 0.92 * scale).clamp(9.0, 28.0);
-        let net_unit_px = (font_size_dip * 0.74 * scale).clamp(8.0, 20.0);
+        let title_px = (font_size_dip * 0.78 * scale).clamp(8.0, 20.0);
+        let value_px = (font_size_dip * 1.05 * scale).clamp(9.5, 26.0);
+        let unit_px = (font_size_dip * 0.76 * scale).clamp(7.5, 18.0);
+        let net_px = (font_size_dip * 0.90 * scale).clamp(8.5, 24.0);
+        let net_unit_px = (font_size_dip * 0.72 * scale).clamp(7.5, 18.0);
 
         for slot in &plan.slots {
             let sx = slot.x_dip * scale;
