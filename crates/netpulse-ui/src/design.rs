@@ -5,7 +5,10 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use netpulse_core::{NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TemperatureUnit, ThemeMode};
+use netpulse_core::{
+    NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TemperatureUnit,
+    ThemeMode, TouchGuardMode,
+};
 use netpulse_history::HistoryRange;
 
 use crate::system_integration::resolve_dark_mode;
@@ -169,6 +172,25 @@ pub const fn anchor_label_zh(a: TaskbarAnchor) -> &'static str {
     match a {
         TaskbarAnchor::TrayLeft => "系统托盘左侧",
         TaskbarAnchor::StartLeft => "任务栏左侧",
+    }
+}
+
+pub const fn touch_guard_label_zh(m: TouchGuardMode) -> &'static str {
+    match m {
+        TouchGuardMode::SmartGuard => "智能防误触",
+        TouchGuardMode::FullPassthrough => "完全穿透",
+        TouchGuardMode::FreeInteract => "自由交互",
+    }
+}
+
+pub const fn retention_label_zh(days: u32) -> &'static str {
+    match days {
+        0 => "永久保留",
+        30 => "30 天",
+        90 => "90 天",
+        180 => "180 天",
+        365 => "365 天",
+        _ => "自定义",
     }
 }
 

@@ -68,6 +68,8 @@ pub struct TaskbarLayoutPlan {
     pub total_width_dip: f32,
     pub height_dip: f32,
     pub progress_height_dip: f32,
+    pub hw_bar_width_dip: f32,
+    pub net_bar_width_dip: f32,
     pub slots: Vec<TaskbarSlot>,
 }
 
@@ -85,12 +87,20 @@ pub fn build_taskbar_layout(
         &settings.display.light_palette
     };
     let font_dip = settings.display.font_size_dip.clamp(9.0, 14.0);
-    // Minimum module width derives dynamically from font size so numbers & units never wrap or clip.
-    let min_hw = (font_dip * 3.55).clamp(36.0, 50.0);
-    let hw_width = settings.display.module_width_dip.max(min_hw).clamp(36.0, 68.0);
-    // Compact network module width: 90~100 DIP (16 DIP badge + 4 DIP gap + 58~68 DIP speed/bar).
-    let net_width = (hw_width * 2.12).clamp(90.0, 100.0);
-    let gap = settings.display.module_gap_dip.clamp(4.0, 18.0);
+    // Compact minimum module width derived from font size so text never wraps or clips.
+    let min_hw = (font_dip * 3.35).clamp(34.0, 48.0);
+    let hw_width = settings.display.module_width_dip.max(min_hw).clamp(34.0, 64.0);
+    let hw_bar_w = settings
+        .display
+        .hw_bar_width_dip
+        .clamp(20.0, 40.0)
+        .min(hw_width - 4.0)
+        .max(18.0);
+    let net_bar_w = settings.display.net_bar_width_dip.clamp(36.0, 64.0);
+    // Compact network module width: 16 DIP arrow badge + 4 DIP gap + max(net_bar_w, speed text width)
+    let net_content_min = (font_dip * 5.6).max(net_bar_w);
+    let net_width = (16.0 + 4.5 + net_content_min).clamp(78.0, 98.0);
+    let gap = settings.display.module_gap_dip.clamp(4.0, 16.0);
     let pad_x = 4.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
 
@@ -209,7 +219,9 @@ pub fn build_taskbar_layout(
     TaskbarLayoutPlan {
         total_width_dip: total_width,
         height_dip: bar_height_dip.clamp(32.0, 64.0),
-        progress_height_dip: settings.display.progress_height_dip.clamp(2.0, 3.0),
+        progress_height_dip: 3.0,
+        hw_bar_width_dip: hw_bar_w,
+        net_bar_width_dip: net_bar_w.min(net_width - 20.5).max(36.0),
         slots,
     }
 }

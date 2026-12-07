@@ -6,13 +6,14 @@
 use gpui_kit::*;
 use netpulse_core::{
     LayoutDensity, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor,
-    TaskbarModuleKind, TemperatureUnit, ThemeMode, build_taskbar_layout,
+    TaskbarModuleKind, TemperatureUnit, ThemeMode, TouchGuardMode, build_taskbar_layout,
+    format_bytes,
 };
 
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, anchor_label_zh, fluent_button, fluent_slider,
-    nic_mode_label_zh, scale_mode_label_zh, section_card, setting_row, speed_unit_label_zh,
-    temp_unit_label_zh, theme_label_zh, toggle_switch,
+    nic_mode_label_zh, retention_label_zh, scale_mode_label_zh, section_card, setting_row,
+    speed_unit_label_zh, temp_unit_label_zh, theme_label_zh, toggle_switch, touch_guard_label_zh,
 };
 use crate::main_window::NetPulseWindow;
 use crate::runtime::LiveTelemetry;
@@ -150,13 +151,15 @@ fn render_taskbar_preview(
         .gap(px(settings.display.module_gap_dip.clamp(4.0, 18.0)))
         .overflow_hidden();
 
-    let weight = if settings.display.font_weight >= 700 {
+    let weight = if settings.display.font_weight >= 800 {
+        FontWeight::EXTRA_BOLD
+    } else if settings.display.font_weight >= 700 {
         FontWeight::BOLD
-    } else if settings.display.font_weight >= 600 {
-        FontWeight::SEMIBOLD
     } else {
-        FontWeight::MEDIUM
+        FontWeight::SEMIBOLD
     };
+    let hw_bar_w = plan.hw_bar_width_dip;
+    let net_bar_w = plan.net_bar_width_dip;
 
     for slot in &plan.slots {
         match &slot.content {
@@ -209,8 +212,8 @@ fn render_taskbar_preview(
                         )
                         .child(
                             div()
-                                .w_full()
-                                .h(px(settings.display.progress_height_dip.clamp(2.5, 3.0)))
+                                .w(px(hw_bar_w.min(slot.width_dip)))
+                                .h(px(3.0))
                                 .rounded_full()
                                 .bg(rgb(track))
                                 .overflow_hidden()
@@ -248,6 +251,7 @@ fn render_taskbar_preview(
                             *upload_rgb,
                             ink,
                             track,
+                            net_bar_w,
                             weight,
                         ))
                         .child(preview_net_row(
@@ -258,6 +262,7 @@ fn render_taskbar_preview(
                             *download_rgb,
                             ink,
                             track,
+                            net_bar_w,
                             weight,
                         )),
                 );
@@ -303,6 +308,7 @@ fn preview_net_row(
     accent: u32,
     ink: u32,
     track: u32,
+    bar_width_dip: f32,
     weight: FontWeight,
 ) -> Div {
     div()
@@ -328,7 +334,8 @@ fn preview_net_row(
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap(px(1.0))
+                .items_end()
+                .gap(px(1.5))
                 .child(
                     div()
                         .flex()
@@ -345,21 +352,26 @@ fn preview_net_row(
                         .child(
                             div()
                                 .text_size(px(8.5))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(0x94A3B8))
                                 .child(unit.to_string()),
                         ),
                 )
                 .child(
                     div()
-                        .w_full()
-                        .h(px(2.0))
+                        .w(px(bar_width_dip))
+                        .h(px(3.0))
                         .rounded_full()
                         .bg(rgb(track))
                         .overflow_hidden()
                         .child(
                             div()
                                 .h_full()
-                                .w(relative(ratio.clamp(0.0, 1.0)))
+                                .w(relative(if ratio <= 0.002 {
+                                    0.0
+                                } else {
+                                    ratio.clamp(0.0, 1.0)
+                                }))
                                 .rounded_full()
                                 .bg(rgb(accent)),
                         ),
@@ -527,7 +539,7 @@ fn render_tab_appearance(
     }
 
     let mut weight_opts = div().flex().gap_1();
-    for (w, label) in [(500u16, "中等"), (600, "半粗"), (700, "加粗")] {
+    for (w, label) in [(600u16, "半粗"), (700, "加粗"), (800, "特粗")] {
         weight_opts = weight_opts.child(fluent_button(
             ("app-fw", w as usize),
             label,
@@ -581,7 +593,7 @@ fn render_tab_appearance(
         ))
         .child(setting_row(
             "任务栏数字字重",
-            "建议 600（半粗）或 700（加粗）提升高分屏可读性",
+            "推荐 700（加粗）或 800（特粗），确保无衬线等宽数字清晰醒目",
             weight_opts,
             tokens,
         ))
@@ -657,6 +669,56 @@ fn render_tab_appearance(
             tokens,
         ))
         .child(setting_row(
+            "硬件进度条长度",
+            "居中短进度条长度（建议 24 ~ 32 DIP，高度统一 3 DIP）",
+            fluent_slider(
+                "sl-hwbar",
+                (settings.display.hw_bar_width_dip - 20.0) / 20.0,
+                format!("{:.0} DIP", settings.display.hw_bar_width_dip),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.hw_bar_width_dip =
+                            (s.display.hw_bar_width_dip - 2.0).clamp(20.0, 40.0);
+                    });
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.hw_bar_width_dip =
+                            (s.display.hw_bar_width_dip + 2.0).clamp(20.0, 40.0);
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "网络进度条长度",
+            "上传与下载进度条等宽长度（建议 40 ~ 55 DIP）",
+            fluent_slider(
+                "sl-netbar",
+                (settings.display.net_bar_width_dip - 36.0) / 28.0,
+                format!("{:.0} DIP", settings.display.net_bar_width_dip),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.net_bar_width_dip =
+                            (s.display.net_bar_width_dip - 2.0).clamp(36.0, 64.0);
+                    });
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.net_bar_width_dip =
+                            (s.display.net_bar_width_dip + 2.0).clamp(36.0, 64.0);
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
             "独立底板透明度",
             "0% 为完全透明融入原生任务栏毛玻璃（推荐）",
             fluent_slider(
@@ -688,6 +750,28 @@ fn render_tab_taskbar(
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
+    let mut guard_opts = div().flex().gap_1();
+    for m in [
+        TouchGuardMode::SmartGuard,
+        TouchGuardMode::FullPassthrough,
+        TouchGuardMode::FreeInteract,
+    ] {
+        guard_opts = guard_opts.child(fluent_button(
+            ("tb-guard", m as usize),
+            touch_guard_label_zh(m),
+            settings.taskbar.touch_guard == m,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.taskbar.touch_guard = m;
+                    s.taskbar.mouse_passthrough = m == TouchGuardMode::FullPassthrough;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
     let mut anchor_opts = div().flex().gap_1();
     for a in [TaskbarAnchor::TrayLeft, TaskbarAnchor::StartLeft] {
         anchor_opts = anchor_opts.child(fluent_button(
@@ -742,19 +826,9 @@ fn render_tab_taskbar(
             tokens,
         ))
         .child(setting_row(
-            "鼠标穿透（防误触）",
-            "鼠标点击直接穿透至任务栏；开启后通过托盘图标管理程序",
-            toggle_switch(
-                "sw-tb-pt",
-                settings.taskbar.mouse_passthrough,
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.taskbar.mouse_passthrough = !s.taskbar.mouse_passthrough;
-                    });
-                    cx.notify();
-                }),
-            ),
+            "防误触模式",
+            "智能防误触（默认）：硬件区穿透、仅双击网速弹出流量面板；完全穿透：全区穿透任务栏；自由交互：可拖动与双击",
+            guard_opts,
             tokens,
         ))
         .child(setting_row("停靠位置", "选择停靠在任务栏左侧或系统托盘左侧", anchor_opts, tokens))
@@ -1020,32 +1094,37 @@ fn render_tab_data(
         ))
     };
 
+    let db_size_str = format_bytes(this.runtime.db_size_bytes.load(Ordering::Relaxed));
+    let storage_desc = format!(
+        "当前数据库占用 {} · 数据目录：{}（按天/月/年汇总永久保留，修改保留周期不会自动删除已有数据）",
+        db_size_str,
+        this.runtime.data_dir.display()
+    );
+
+    let mut ret_opts = div().flex().flex_wrap().gap_1();
+    for days in [30u32, 90, 180, 365, 0] {
+        ret_opts = ret_opts.child(fluent_button(
+            ("data-ret", days as usize),
+            retention_label_zh(days),
+            settings.history.hour_retention_days == days,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.history.hour_retention_days = days;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
     section_card(tokens)
         .flex()
         .flex_col()
         .child(setting_row(
-            "存储引擎与保留策略",
-            "本地 SQLite WAL 分级聚合（5 分钟内存秒级 / 分钟级 / 小时级 / 永久日汇总）",
-            fluent_slider(
-                "sl-ret-min",
-                (settings.history.minute_retention_days as f32 - 7.0) / 83.0,
-                format!("{} 天", settings.history.minute_retention_days),
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.history.minute_retention_days =
-                            s.history.minute_retention_days.saturating_sub(7).clamp(7, 90);
-                    });
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.history.minute_retention_days =
-                            (s.history.minute_retention_days + 7).clamp(7, 90);
-                    });
-                    cx.notify();
-                }),
-            ),
+            "历史明细保留周期",
+            &storage_desc,
+            ret_opts,
             tokens,
         ))
         .child(setting_row(

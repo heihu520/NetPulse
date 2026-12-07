@@ -183,18 +183,24 @@ impl LayoutDensity {
         match self {
             Self::Compact => {
                 display.font_size_dip = 9.5;
-                display.module_width_dip = 38.0;
+                display.module_width_dip = 36.0;
                 display.module_gap_dip = 5.0;
+                display.hw_bar_width_dip = 24.0;
+                display.net_bar_width_dip = 42.0;
             }
             Self::Standard => {
                 display.font_size_dip = 10.5;
-                display.module_width_dip = 44.0;
-                display.module_gap_dip = 8.0;
+                display.module_width_dip = 42.0;
+                display.module_gap_dip = 7.0;
+                display.hw_bar_width_dip = 28.0;
+                display.net_bar_width_dip = 48.0;
             }
             Self::Relaxed => {
                 display.font_size_dip = 11.5;
-                display.module_width_dip = 50.0;
-                display.module_gap_dip = 12.0;
+                display.module_width_dip = 48.0;
+                display.module_gap_dip = 11.0;
+                display.hw_bar_width_dip = 32.0;
+                display.net_bar_width_dip = 54.0;
             }
         }
     }
@@ -206,10 +212,14 @@ pub struct DisplaySettings {
     pub modules: Vec<ModuleItemConfig>,
     pub density: LayoutDensity,
     pub font_size_dip: f32,
-    /// Taskbar numeric font weight (600 = SemiBold, 700 = Bold).
+    /// Taskbar numeric font weight (700 = Bold, 800 = ExtraBold).
     pub font_weight: u16,
     pub module_width_dip: f32,
     pub module_gap_dip: f32,
+    /// Independent hardware progress bar length in DIPs (default: 28, range 20..=40).
+    pub hw_bar_width_dip: f32,
+    /// Independent network progress bar length in DIPs (default: 48, range 36..=64).
+    pub net_bar_width_dip: f32,
     pub progress_height_dip: f32,
     pub acrylic_opacity: f32,
     pub theme: ThemeMode,
@@ -235,10 +245,12 @@ impl Default for DisplaySettings {
             modules,
             density: LayoutDensity::Standard,
             font_size_dip: 10.5,
-            font_weight: 700,
-            module_width_dip: 44.0,
-            module_gap_dip: 8.0,
-            progress_height_dip: 2.5,
+            font_weight: 800,
+            module_width_dip: 42.0,
+            module_gap_dip: 7.0,
+            hw_bar_width_dip: 28.0,
+            net_bar_width_dip: 48.0,
+            progress_height_dip: 3.0,
             acrylic_opacity: 0.0, // 0.0 = seamlessly inherits native Win11 taskbar Acrylic
             theme: ThemeMode::System,
             light_palette: ColorPalette::light_default(),
@@ -257,6 +269,20 @@ pub enum TaskbarAnchor {
     StartLeft,
 }
 
+/// Anti-accidental-touch modes for the taskbar widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TouchGuardMode {
+    /// Default: hardware slots pass through; network slot ignores single-click & drag
+    /// and ONLY responds to double-click to toggle the floating traffic panel.
+    #[default]
+    SmartGuard,
+    /// Full click-through: all mouse events pass through to the Windows taskbar.
+    FullPassthrough,
+    /// Free interaction: allows dragging (when unlocked) and double-click.
+    FreeInteract,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskbarSettings {
@@ -266,8 +292,10 @@ pub struct TaskbarSettings {
     pub offset_x_dip: i32,
     /// Lock widget position to prevent accidental dragging (default: true).
     pub lock_position: bool,
-    /// Mouse click-through via WS_EX_TRANSPARENT (default: true).
+    /// Legacy boolean kept synchronized with `touch_guard == FullPassthrough`.
     pub mouse_passthrough: bool,
+    /// Anti-accidental-touch mode (default: SmartGuard).
+    pub touch_guard: TouchGuardMode,
     /// Target display device name (empty = primary display).
     pub target_display: String,
     /// Mirror on secondary taskbars in multi-monitor setups.
@@ -285,7 +313,8 @@ impl Default for TaskbarSettings {
             anchor: TaskbarAnchor::TrayLeft,
             offset_x_dip: 0,
             lock_position: true,
-            mouse_passthrough: true,
+            mouse_passthrough: false,
+            touch_guard: TouchGuardMode::SmartGuard,
             target_display: String::new(),
             multi_display: false,
             adapt_auto_hide: true,

@@ -70,7 +70,6 @@ pub struct LiveTelemetry {
     pub latency: LatencyStats,
     pub today_tx_bytes: u64,
     pub today_rx_bytes: u64,
-    pub sampled_at_utc: i64,
 }
 
 impl LiveTelemetry {
@@ -116,6 +115,9 @@ enum DbCommand {
         year: i32,
         quarter: u8,
     },
+    QueryFlyout {
+        range: HistoryRange,
+    },
     ExportCsv {
         dest: PathBuf,
         range: HistoryRange,
@@ -154,9 +156,12 @@ pub struct AppRuntime {
     pub settings_gen: AtomicU64,
     /// Monotonic counter incremented whenever async DB query/toast finishes.
     pub db_result_gen: AtomicU64,
-    /// Latest async history summary & heatmap cache (read lock-free via Arc clone).
+    /// Latest async history summary, heatmap, and floating panel 28-day caches.
     pub history_cache: RwLock<Option<Arc<HistorySummary>>>,
     pub heatmap_cache: RwLock<Option<Arc<QuarterHeatmapData>>>,
+    pub flyout_summary_cache: RwLock<Option<Arc<HistorySummary>>>,
+    pub flyout_28d_cache: RwLock<Arc<std::collections::BTreeMap<String, netpulse_history::HeatmapDayRecord>>>,
+    pub db_size_bytes: AtomicU64,
     pub last_db_toast: Mutex<Option<String>>,
     db_tx: SyncSender<DbCommand>,
     sampler_wake: (Mutex<u64>, Condvar),
@@ -190,6 +195,8 @@ impl AppRuntime {
         let tz_offset = Local::now().offset().local_minus_utc();
         let initial_today = store.today_traffic(now_utc, tz_offset).unwrap_or((0, 0));
 
+        let initial_db_size = store.database_size_bytes();
+
         // Bounded DB command queue (capacity 256) prevents unbounded memory growth.
         let (db_tx, db_rx) = mpsc::sync_channel::<DbCommand>(256);
 
@@ -200,7 +207,6 @@ impl AppRuntime {
             live: RwLock::new(Arc::new(LiveTelemetry {
                 today_tx_bytes: initial_today.0,
                 today_rx_bytes: initial_today.1,
-                sampled_at_utc: now_utc,
                 ..Default::default()
             })),
             diagnostics,
@@ -211,6 +217,9 @@ impl AppRuntime {
             db_result_gen: AtomicU64::new(1),
             history_cache: RwLock::new(None),
             heatmap_cache: RwLock::new(None),
+            flyout_summary_cache: RwLock::new(None),
+            flyout_28d_cache: RwLock::new(Arc::new(std::collections::BTreeMap::new())),
+            db_size_bytes: AtomicU64::new(initial_db_size),
             last_db_toast: Mutex::new(None),
             db_tx,
             sampler_wake: (Mutex::new(0), Condvar::new()),
@@ -305,6 +314,10 @@ impl AppRuntime {
         let _ = self.db_tx.try_send(DbCommand::QueryHeatmap { year, quarter });
     }
 
+    pub fn request_flyout_query(&self, range: HistoryRange) {
+        let _ = self.db_tx.try_send(DbCommand::QueryFlyout { range });
+    }
+
     pub fn request_export_csv(
         &self,
         dest: PathBuf,
@@ -385,17 +398,22 @@ impl AppRuntime {
                                 let _ = store.prune_expired(ts);
                                 last_prune = Instant::now();
                             }
+                            rt.db_size_bytes
+                                .store(store.database_size_bytes(), Ordering::Relaxed);
                             rt.diagnostics
                                 .last_db_write_us
                                 .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                         }
                         DbCommand::SetPolicy(p) => {
+                            // Never silently delete data on policy change; only updates policy.
                             store.set_policy(p);
                         }
                         DbCommand::Flush => {
                             if let Err(e) = store.flush() {
                                 rt.diagnostics.warn(&format!("db flush error: {e}"));
                             }
+                            rt.db_size_bytes
+                                .store(store.database_size_bytes(), Ordering::Relaxed);
                         }
                         DbCommand::QuerySummary { range, granularity } => {
                             let now_utc = Utc::now().timestamp();
@@ -419,6 +437,22 @@ impl AppRuntime {
                                 }
                                 Err(e) => rt.diagnostics.warn(&format!("db heatmap error: {e}")),
                             }
+                            rt.db_size_bytes
+                                .store(store.database_size_bytes(), Ordering::Relaxed);
+                            rt.diagnostics
+                                .last_db_query_us
+                                .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        }
+                        DbCommand::QueryFlyout { range } => {
+                            let now_utc = Utc::now().timestamp();
+                            let tz = Local::now().offset().local_minus_utc();
+                            if let Ok(sum) = store.query_summary(&range, PeriodGranularity::Day, now_utc, tz) {
+                                *rt.flyout_summary_cache.write().unwrap() = Some(Arc::new(sum));
+                            }
+                            if let Ok(days28) = store.query_recent_28_days(now_utc, tz) {
+                                *rt.flyout_28d_cache.write().unwrap() = Arc::new(days28);
+                            }
+                            rt.db_result_gen.fetch_add(1, Ordering::Release);
                             rt.diagnostics
                                 .last_db_query_us
                                 .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -788,7 +822,6 @@ impl AppRuntime {
                         latency,
                         today_tx_bytes: today_tx,
                         today_rx_bytes: today_rx,
-                        sampled_at_utc: now_utc,
                     });
 
                     *rt.live.write().unwrap() = snapshot;

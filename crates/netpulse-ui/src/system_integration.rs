@@ -5,11 +5,19 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
     DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SWP_SHOWWINDOW,
+    SendMessageW, SetForegroundWindow, SetWindowPos, WM_SETICON,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{
@@ -21,9 +29,6 @@ use windows::Win32::System::Registry::{
     RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SendMessageW, WM_SETICON,
-};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use netpulse_core::ThemeMode;
@@ -169,6 +174,71 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
             (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         );
+    }
+}
+
+/// Positions a topmost popup window (tray menu or traffic flyout) near an anchor
+/// point in physical screen pixels, clamping strictly within the monitor's work area
+/// with DPI-aware dimensions so it never clips off-screen or overlaps the taskbar.
+pub fn position_popup_window(
+    hwnd: HWND,
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    width_dip: f32,
+    height_dip: f32,
+    center_horizontally: bool,
+) {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+        let scale = dpi / 96.0;
+        let w_px = (width_dip * scale).round() as i32;
+        let h_px = (height_dip * scale).round() as i32;
+        let margin = (8.0 * scale).round() as i32;
+
+        let hmon = MonitorFromPoint(
+            POINT {
+                x: anchor_x_px,
+                y: anchor_y_px,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            mi.rcWork
+        } else {
+            windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+            }
+        };
+
+        let raw_x = if center_horizontally {
+            anchor_x_px - w_px / 2
+        } else {
+            anchor_x_px - w_px + (16.0 * scale).round() as i32
+        };
+        let raw_y = anchor_y_px - h_px - margin;
+
+        let max_x = (work.right - w_px - margin).max(work.left + margin);
+        let max_y = (work.bottom - h_px - margin).max(work.top + margin);
+        let x = raw_x.clamp(work.left + margin, max_x);
+        let y = raw_y.clamp(work.top + margin, max_y);
+
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w_px,
+            h_px,
+            SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 

@@ -18,6 +18,7 @@ pub use settings::{
     ActiveCollectors, ColorPalette, DisplaySettings, HistorySettings, LayoutDensity,
     ModuleItemConfig, MonitoringSettings, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit,
     SystemSettings, TaskbarAnchor, TaskbarModuleKind, TaskbarSettings, TemperatureUnit, ThemeMode,
+    TouchGuardMode,
 };
 pub use smooth::SmoothValue;
 pub use taskbar_model::{TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout};
@@ -115,7 +116,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         let mut s = NetPulseSettings::default();
         assert!(s.taskbar.lock_position);
-        assert!(s.taskbar.mouse_passthrough);
+        assert_eq!(s.taskbar.touch_guard, TouchGuardMode::SmartGuard);
         // Disable GPU and VRAM modules on taskbar
         for m in &mut s.display.modules {
             if matches!(m.kind, TaskbarModuleKind::Gpu | TaskbarModuleKind::Vram) {

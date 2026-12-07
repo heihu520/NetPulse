@@ -12,10 +12,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use netpulse_core::{TaskbarAnchor, build_taskbar_layout};
+use netpulse_core::{TaskbarAnchor, TaskbarModuleKind, TouchGuardMode, build_taskbar_layout};
 use windows::Win32::Foundation::{
     COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
@@ -36,18 +37,23 @@ use windows::core::{PCWSTR, w};
 
 use crate::runtime::AppRuntime;
 use crate::taskbar_render::TaskbarPainter;
+use crate::tray::TrayCommand;
 
 const CLASS_NAME: PCWSTR = w!("NetPulseTaskbarWidget");
 const HTTRANSPARENT_VAL: isize = -1;
 
 struct TaskbarState {
     runtime: Arc<AppRuntime>,
+    tray_tx: Sender<TrayCommand>,
     painter: TaskbarPainter,
     hwnd: HWND,
     parent_tray: HWND,
     last_frame: Instant,
     last_size: (i32, i32),
     last_pos: (i32, i32),
+    /// Physical pixel X range `[left, right]` of the network slot inside the widget
+    /// for SmartGuard hit-testing and double-click flyout trigger.
+    net_slot_x_px: Option<(i32, i32)>,
     last_refresh_hz: u32,
     animating: bool,
     last_live_gen: u64,
@@ -88,18 +94,19 @@ unsafe fn detect_monitor_refresh_hz(hwnd: HWND) -> u32 {
 
 /// Spawns the NetPulse taskbar monitor on its own Win32 thread with adaptive
 /// high-refresh-rate (120Hz+) animation pacing.
-pub fn spawn_taskbar_monitor(runtime: Arc<AppRuntime>) {
+pub fn spawn_taskbar_monitor(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayCommand>) {
     thread::Builder::new()
         .name("netpulse-taskbar".into())
         .spawn(move || unsafe {
-            run_taskbar_loop(runtime);
+            run_taskbar_loop(runtime, tray_tx);
         })
         .expect("spawn netpulse-taskbar thread");
 }
 
-unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>) {
+unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayCommand>) {
     let hinstance = GetModuleHandleW(None).unwrap_or_default();
     let wc = WNDCLASSW {
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(wnd_proc),
         hInstance: hinstance.into(),
         lpszClassName: CLASS_NAME,
@@ -112,12 +119,14 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>) {
     let rt_handle = Arc::clone(&runtime);
     let state = Box::new(TaskbarState {
         runtime,
+        tray_tx,
         painter: TaskbarPainter::new(),
         hwnd: HWND::default(),
         parent_tray: HWND::default(),
         last_frame: Instant::now(),
         last_size: (0, 0),
         last_pos: (0, 0),
+        net_slot_x_px: None,
         last_refresh_hz: 120,
         animating: true,
         last_live_gen: 0,
@@ -217,9 +226,10 @@ unsafe fn reattach_to_taskbar(state_ptr: *mut TaskbarState) {
     }
 
     let hinstance = GetModuleHandleW(None).unwrap_or_default();
-    let passthrough = state.runtime.settings.read().unwrap().taskbar.mouse_passthrough;
+    let full_passthrough =
+        state.runtime.settings_snapshot().taskbar.touch_guard == TouchGuardMode::FullPassthrough;
     let mut ex_style = WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-    if passthrough {
+    if full_passthrough {
         ex_style |= WS_EX_TRANSPARENT;
     }
 
@@ -284,21 +294,54 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(1)
         }
         WM_NCHITTEST => {
-            let passthrough = state.runtime.settings.read().unwrap().taskbar.mouse_passthrough;
-            if passthrough {
-                LRESULT(HTTRANSPARENT_VAL)
-            } else {
-                LRESULT(HTCLIENT as isize)
+            let mode = state.runtime.settings_snapshot().taskbar.touch_guard;
+            match mode {
+                TouchGuardMode::FullPassthrough => LRESULT(HTTRANSPARENT_VAL),
+                TouchGuardMode::FreeInteract => LRESULT(HTCLIENT as isize),
+                TouchGuardMode::SmartGuard => {
+                    // Only the network slot receives double-click; all hardware slots pass through!
+                    if let Some((nx0, nx1)) = state.net_slot_x_px {
+                        let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                        let mut wr = RECT::default();
+                        if GetWindowRect(hwnd, &mut wr).is_ok() {
+                            let local_x = screen_x - wr.left;
+                            if local_x >= nx0 && local_x <= nx1 {
+                                return LRESULT(HTCLIENT as isize);
+                            }
+                        }
+                    }
+                    LRESULT(HTTRANSPARENT_VAL)
+                }
             }
         }
+        WM_LBUTTONDBLCLK => {
+            let mode = state.runtime.settings_snapshot().taskbar.touch_guard;
+            if mode != TouchGuardMode::FullPassthrough
+                && let Some((nx0, nx1)) = state.net_slot_x_px
+            {
+                let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                if local_x >= nx0 && local_x <= nx1 {
+                    let mut wr = RECT::default();
+                    if GetWindowRect(hwnd, &mut wr).is_ok() {
+                        let anchor_x = wr.left + (nx0 + nx1) / 2;
+                        let anchor_y = wr.top;
+                        let _ = state.tray_tx.send(TrayCommand::ToggleTrafficFlyout {
+                            anchor_x,
+                            anchor_y,
+                        });
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
-            let s = state.runtime.settings.read().unwrap().taskbar.clone();
-            if !s.mouse_passthrough && !s.lock_position {
+            let tb = state.runtime.settings_snapshot().taskbar.clone();
+            if tb.touch_guard == TouchGuardMode::FreeInteract && !tb.lock_position {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 state.dragging = true;
                 state.drag_start_x = pt.x;
-                state.drag_start_offset_dip = s.offset_x_dip;
+                state.drag_start_offset_dip = tb.offset_x_dip;
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
             }
             LRESULT(0)
@@ -363,9 +406,9 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
 
     let settings = state.runtime.settings_snapshot();
 
-    // Dynamically sync WS_EX_TRANSPARENT with settings.taskbar.mouse_passthrough
+    // Dynamically sync WS_EX_TRANSPARENT with FullPassthrough mode
     let cur_ex = WINDOW_EX_STYLE(GetWindowLongW(state.hwnd, GWL_EXSTYLE) as u32);
-    let want_transparent = settings.taskbar.mouse_passthrough;
+    let want_transparent = settings.taskbar.touch_guard == TouchGuardMode::FullPassthrough;
     let has_transparent = cur_ex.contains(WS_EX_TRANSPARENT);
     if want_transparent != has_transparent {
         let new_ex = if want_transparent {
@@ -402,6 +445,18 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
     let live = state.runtime.live_snapshot().to_taskbar_telemetry();
     let is_dark = state.cached_dark;
     let plan = build_taskbar_layout(&settings, &live, is_dark, bar_height_dip);
+
+    // Record network slot horizontal physical pixel bounds for SmartGuard double-click hit-test
+    state.net_slot_x_px = plan
+        .slots
+        .iter()
+        .find(|s| s.kind == TaskbarModuleKind::Network)
+        .map(|s| {
+            (
+                (s.x_dip * scale).floor() as i32,
+                ((s.x_dip + s.width_dip) * scale).ceil() as i32,
+            )
+        });
 
     if plan.total_width_dip <= 1.0 {
         let _ = ShowWindow(state.hwnd, SW_HIDE);

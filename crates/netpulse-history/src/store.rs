@@ -297,21 +297,95 @@ impl HistoryStore {
     }
 
     /// Removes expired rows from L1 (`metrics_minute`) and L2 (`metrics_hour`).
-    /// Daily and monthly rollups are preserved permanently.
+    /// When `hour_retention_days == 0`, hourly history is preserved permanently.
+    /// Daily and monthly rollups are ALWAYS preserved permanently.
     pub fn prune_expired(&mut self, now_utc: i64) -> Result<(usize, usize)> {
-        let min_cutoff = now_utc - (self.policy.minute_retention_days as i64) * 86_400;
-        let hour_cutoff = now_utc - (self.policy.hour_retention_days as i64) * 86_400;
         let tx = self.conn.transaction()?;
-        let deleted_min = tx.execute(
-            "DELETE FROM metrics_minute WHERE bucket_ts_utc < ?1",
-            params![min_cutoff],
-        )?;
-        let deleted_hr = tx.execute(
-            "DELETE FROM metrics_hour WHERE bucket_ts_utc < ?1",
-            params![hour_cutoff],
-        )?;
+        let deleted_min = if self.policy.minute_retention_days > 0 {
+            let min_cutoff = now_utc - (self.policy.minute_retention_days as i64) * 86_400;
+            tx.execute(
+                "DELETE FROM metrics_minute WHERE bucket_ts_utc < ?1",
+                params![min_cutoff],
+            )?
+        } else {
+            0
+        };
+        let deleted_hr = if self.policy.hour_retention_days > 0 {
+            let hour_cutoff = now_utc - (self.policy.hour_retention_days as i64) * 86_400;
+            tx.execute(
+                "DELETE FROM metrics_hour WHERE bucket_ts_utc < ?1",
+                params![hour_cutoff],
+            )?
+        } else {
+            0
+        };
         tx.commit()?;
         Ok((deleted_min, deleted_hr))
+    }
+
+    /// Returns total disk footprint in bytes of the SQLite database (+ WAL/SHM sidecars).
+    pub fn database_size_bytes(&self) -> u64 {
+        let mut total = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        for suffix in ["-wal", "-shm"] {
+            let mut p = self.path.as_os_str().to_os_string();
+            p.push(suffix);
+            total = total.saturating_add(fs::metadata(PathBuf::from(p)).map(|m| m.len()).unwrap_or(0));
+        }
+        total
+    }
+
+    /// Queries real daily records for the most recent 28 local calendar days
+    /// (for the floating traffic panel's compact 4x7 heatmap). Missing days are omitted.
+    pub fn query_recent_28_days(
+        &mut self,
+        now_utc: i64,
+        tz_offset_sec: i32,
+    ) -> Result<std::collections::BTreeMap<String, HeatmapDayRecord>> {
+        self.flush()?;
+        let offset = FixedOffset::east_opt(tz_offset_sec)
+            .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC offset"));
+        let today = DateTime::<Utc>::from_timestamp(now_utc, 0)
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+            .with_timezone(&offset)
+            .date_naive();
+        let start = today - ChronoDuration::days(27);
+        let start_str = start.format("%Y-%m-%d").to_string();
+        let end_str = today.format("%Y-%m-%d").to_string();
+
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                local_date, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max, sample_seconds,
+                cpu_sum, cpu_cnt, cpu_max, mem_sum, mem_cnt, mem_max
+             FROM metrics_daily
+             WHERE local_date >= ?1 AND local_date <= ?2
+             ORDER BY local_date ASC",
+        )?;
+        let rows = stmt.query_map(params![start_str, end_str], |r| {
+            let date: String = r.get(0)?;
+            let tx = r.get::<_, i64>(1)?.max(0) as u64;
+            let rx = r.get::<_, i64>(2)?.max(0) as u64;
+            let cpu = avg_max_from_row(r.get(6)?, r.get(7)?, r.get(8)?);
+            let mem = avg_max_from_row(r.get(9)?, r.get(10)?, r.get(11)?);
+            Ok(HeatmapDayRecord {
+                date,
+                tx_bytes: tx,
+                rx_bytes: rx,
+                total_bytes: tx.saturating_add(rx),
+                max_tx_bps: r.get::<_, i64>(3)?.max(0) as u64,
+                max_rx_bps: r.get::<_, i64>(4)?.max(0) as u64,
+                covered_seconds: r.get::<_, i64>(5)?.max(0) as u64,
+                cpu_avg: cpu.avg,
+                cpu_max: cpu.max,
+                mem_avg: mem.avg,
+                mem_max: mem.max,
+            })
+        })?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            let rec = row?;
+            out.insert(rec.date.clone(), rec);
+        }
+        Ok(out)
     }
 
     /// Returns today's cumulative upload and download bytes (including pending data).

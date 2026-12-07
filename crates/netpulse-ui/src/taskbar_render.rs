@@ -14,9 +14,8 @@ use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BOLD, FW_MEDIUM, FW_SEMIBOLD,
-    GetTextExtentPoint32W, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT, TextOutW,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BOLD, FW_EXTRABOLD, FW_SEMIBOLD,
+    GetTextExtentPoint32W, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -292,18 +291,21 @@ impl TaskbarPainter {
             hex_rgb(0x000000)
         };
         let track_alpha = if is_dark { 0.14 } else { 0.11 };
-        let bar_h = (plan.progress_height_dip.clamp(2.5, 3.0) * scale).max(2.0);
+        let bar_h = (3.0 * scale).max(2.5);
         let bar_r = bar_h * 0.5;
 
-        let num_w = if font_weight >= 700 {
+        let num_w = if font_weight >= 800 {
+            FW_EXTRABOLD.0 as i32
+        } else if font_weight >= 700 {
             FW_BOLD.0 as i32
-        } else if font_weight >= 600 {
-            FW_SEMIBOLD.0 as i32
         } else {
-            FW_MEDIUM.0 as i32
+            FW_SEMIBOLD.0 as i32
         };
-        let title_w = FW_SEMIBOLD.0 as i32;
-        let unit_w_fw = FW_MEDIUM.0 as i32;
+        let title_w = FW_BOLD.0 as i32;
+        let unit_w_fw = FW_SEMIBOLD.0 as i32;
+
+        let hw_bar_px = plan.hw_bar_width_dip * scale;
+        let net_bar_px = plan.net_bar_width_dip * scale;
 
         let title_px = (font_size_dip * 0.84 * scale).clamp(8.5, 22.0);
         let value_px = (font_size_dip * 1.12 * scale).clamp(10.5, 28.0);
@@ -398,26 +400,28 @@ impl TaskbarPainter {
                         );
                     }
 
-                    // Row 3 (Bottom): 2.5-3 DIP rounded progress bar (zero value -> no colored fill)
+                    // Row 3 (Bottom): centered short 24-32 DIP rounded progress bar (3 DIP height)
+                    let cur_hw_bar = hw_bar_px.min(sw - 2.0 * scale).max(16.0 * scale);
+                    let bar_x = sx + (sw - cur_hw_bar) * 0.5;
                     fill_rounded_rect(
                         &mut self.pixels,
                         width,
                         height,
-                        [sx, hw_bar_y, sx + sw, hw_bar_y + bar_h],
+                        [bar_x, hw_bar_y, bar_x + cur_hw_bar, hw_bar_y + bar_h],
                         bar_r,
                         track_rgb,
                         track_alpha,
                     );
                     if smooth_ratio > 0.002 {
-                        let fill_w = (sw * smooth_ratio).clamp(bar_h * 0.5, sw);
+                        let fill_w = (cur_hw_bar * smooth_ratio).clamp(bar_h * 0.6, cur_hw_bar);
                         fill_rounded_rect(
                             &mut self.pixels,
                             width,
                             height,
-                            [sx, hw_bar_y, sx + fill_w, hw_bar_y + bar_h],
+                            [bar_x, hw_bar_y, bar_x + fill_w, hw_bar_y + bar_h],
                             bar_r,
                             accent,
-                            0.95,
+                            0.96,
                         );
                     }
                 }
@@ -450,8 +454,11 @@ impl TaskbarPainter {
                     let badge_sz = (16.0 * scale).min(row_h * 0.82);
                     let badge_r = 4.0 * scale;
                     let badge_alpha = if is_dark { 0.20 } else { 0.15 };
-                    let text_left = sx + badge_sz + 4.5 * scale;
-                    let bar_w = (sw - badge_sz - 4.5 * scale).max(40.0 * scale);
+                    let text_left = sx + badge_sz + 4.0 * scale;
+                    let text_w = (sw - badge_sz - 4.0 * scale).max(36.0 * scale);
+                    let bar_w = net_bar_px.min(text_w).max(32.0 * scale);
+                    // Right-align the short network bar directly under the right-aligned speed numbers
+                    let bar_x = sx + sw - bar_w;
 
                     let rows = [
                         (pad_v, true, upload_value, *upload_unit, up_r, up_c),
@@ -488,7 +495,7 @@ impl TaskbarPainter {
                             unit_str,
                             text_left,
                             text_y + (net_px - net_unit_px) * 0.72,
-                            bar_w,
+                            text_w,
                             net_unit_px * 1.35,
                             net_unit_px,
                             unit_w_fw,
@@ -501,7 +508,7 @@ impl TaskbarPainter {
                         );
 
                         // Right-aligned bold tabular speed right next to unit
-                        let val_avail = (bar_w - unit_measured - 2.0 * scale).max(8.0);
+                        let val_avail = (text_w - unit_measured - 2.0 * scale).max(8.0);
                         self.draw_gdi_text(
                             val_str,
                             text_left,
@@ -518,27 +525,27 @@ impl TaskbarPainter {
                             height,
                         );
 
-                        // Equal-width 2.5 DIP progress bar directly below numbers
+                        // Equal-width short 3 DIP progress bar directly below speed numbers
                         let net_bar_y = ry + row_h - bar_h - 1.5 * scale;
                         fill_rounded_rect(
                             &mut self.pixels,
                             width,
                             height,
-                            [text_left, net_bar_y, text_left + bar_w, net_bar_y + bar_h],
+                            [bar_x, net_bar_y, bar_x + bar_w, net_bar_y + bar_h],
                             bar_r,
                             track_rgb,
                             track_alpha,
                         );
                         if ratio_val > 0.002 {
-                            let fw = (bar_w * ratio_val).clamp(bar_h * 0.5, bar_w);
+                            let fw = (bar_w * ratio_val).clamp(bar_h * 0.6, bar_w);
                             fill_rounded_rect(
                                 &mut self.pixels,
                                 width,
                                 height,
-                                [text_left, net_bar_y, text_left + fw, net_bar_y + bar_h],
+                                [bar_x, net_bar_y, bar_x + fw, net_bar_y + bar_h],
                                 bar_r,
                                 accent,
-                                0.94,
+                                0.95,
                             );
                         }
                     }

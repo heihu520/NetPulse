@@ -22,7 +22,11 @@ mod taskbar;
 #[cfg(windows)]
 mod taskbar_render;
 #[cfg(windows)]
+mod traffic_flyout;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod tray_menu;
 
 #[cfg(windows)]
 fn main() {
@@ -39,12 +43,17 @@ fn main() {
     let runtime = runtime::AppRuntime::init(data_dir);
 
     let (tray_tx, tray_rx) = std::sync::mpsc::channel();
-    taskbar::spawn_taskbar_monitor(std::sync::Arc::clone(&runtime));
-    tray::spawn_tray(std::sync::Arc::clone(&runtime), tray_tx);
+    taskbar::spawn_taskbar_monitor(std::sync::Arc::clone(&runtime), tray_tx.clone());
+    tray::spawn_tray(std::sync::Arc::clone(&runtime), tray_tx.clone());
 
     // Manual launch shows the main window immediately; only explicit --minimized/--hidden
     // (such as Windows autostart) starts silently in the taskbar & tray.
-    main_window::run_gpui_app(std::sync::Arc::clone(&runtime), tray_rx, start_minimized);
+    main_window::run_gpui_app(
+        std::sync::Arc::clone(&runtime),
+        tray_tx,
+        tray_rx,
+        start_minimized,
+    );
 
     runtime.flush_history();
     runtime

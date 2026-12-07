@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use chrono::{Datelike, Local};
@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, PAGE_PAD, fluent_button, hardware_card,
-    icon_badge, metric_card, nic_mode_label_zh, progress_bar, section_card,
+    icon_badge, metric_card, nic_mode_label_zh, progress_bar, section_card, touch_guard_label_zh,
 };
 use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry};
@@ -32,7 +32,9 @@ use crate::settings_view::{SettingsTab, render_settings_page};
 use crate::system_integration::{
     apply_window_backdrop, apply_window_icon_once, resolve_dark_mode,
 };
+use crate::traffic_flyout::open_traffic_flyout;
 use crate::tray::TrayCommand;
+use crate::tray_menu::open_tray_menu_popup;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
@@ -91,12 +93,16 @@ pub struct NetPulseWindow {
     pub confirm_clear_history: bool,
     pub confirm_reset_defaults: bool,
     pub status_toast: Option<String>,
+    tray_tx: Sender<TrayCommand>,
     tray_rx: Option<Receiver<TrayCommand>>,
+    tray_menu_handle: Option<AnyWindowHandle>,
+    traffic_flyout_handle: Option<AnyWindowHandle>,
 }
 
 impl NetPulseWindow {
     pub fn new(
         runtime: Arc<AppRuntime>,
+        tray_tx: Sender<TrayCommand>,
         tray_rx: Receiver<TrayCommand>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -153,7 +159,10 @@ impl NetPulseWindow {
             confirm_clear_history: false,
             confirm_reset_defaults: false,
             status_toast: None,
+            tray_tx,
             tray_rx: Some(tray_rx),
+            tray_menu_handle: None,
+            traffic_flyout_handle: None,
         };
         view.request_history_refresh();
         view.request_heatmap_refresh();
@@ -198,7 +207,43 @@ impl NetPulseWindow {
                                 this.page = NavPage::Settings;
                                 this.reveal_window(cx);
                             }
+                            TrayCommand::ShowTrayMenu { screen_x, screen_y } => {
+                                if let Some(h) = this.tray_menu_handle.take() {
+                                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                                }
+                                this.tray_menu_handle = open_tray_menu_popup(
+                                    Arc::clone(&this.runtime),
+                                    this.tray_tx.clone(),
+                                    screen_x,
+                                    screen_y,
+                                    cx,
+                                );
+                            }
+                            TrayCommand::ToggleTrafficFlyout { anchor_x, anchor_y } => {
+                                let closed_existing = this
+                                    .traffic_flyout_handle
+                                    .take()
+                                    .and_then(|h| {
+                                        h.update(cx, |_, window, _| window.remove_window()).ok()
+                                    })
+                                    .is_some();
+                                if !closed_existing {
+                                    this.traffic_flyout_handle = open_traffic_flyout(
+                                        Arc::clone(&this.runtime),
+                                        this.tray_tx.clone(),
+                                        anchor_x,
+                                        anchor_y,
+                                        cx,
+                                    );
+                                }
+                            }
                             TrayCommand::ExitApp => {
+                                if let Some(h) = this.tray_menu_handle.take() {
+                                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                                }
+                                if let Some(h) = this.traffic_flyout_handle.take() {
+                                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                                }
                                 this.runtime.flush_history();
                                 this.runtime.shutdown.store(true, Ordering::SeqCst);
                                 this.runtime.wake_sampler();
@@ -367,9 +412,9 @@ impl NetPulseWindow {
             );
         }
 
-        // Compact lock, passthrough & staleness indicator pills at bottom-left
+        // Compact lock, touch-guard & staleness indicator pills at bottom-left
         let settings = self.runtime.settings_snapshot();
-        let passthrough = settings.taskbar.mouse_passthrough;
+        let guard_mode = settings.taskbar.touch_guard;
         let locked = settings.taskbar.lock_position;
         let stale = self.runtime.is_data_stale();
 
@@ -382,7 +427,20 @@ impl NetPulseWindow {
             .flex()
             .flex_col()
             .gap_1()
-            .child(status_indicator("穿透", passthrough, tokens))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .text_size(px(11.5))
+                    .child(div().text_color(rgb(tokens.text_secondary)).child("防误触"))
+                    .child(
+                        div()
+                            .text_color(rgb(tokens.accent))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(touch_guard_label_zh(guard_mode)),
+                    ),
+            )
             .child(status_indicator("锁定", locked, tokens));
 
         if stale {
@@ -1195,6 +1253,7 @@ impl Render for NetPulseWindow {
 /// Launches the GPUI main window application loop.
 pub fn run_gpui_app(
     runtime: Arc<AppRuntime>,
+    tray_tx: Sender<TrayCommand>,
     tray_rx: Receiver<TrayCommand>,
     start_minimized: bool,
 ) {
@@ -1216,7 +1275,7 @@ pub fn run_gpui_app(
         let rt = Arc::clone(&runtime);
         let _ = gpui_kit::open_window(opts, cx, move |window, cx| {
             window.set_window_title("NetPulse");
-            cx.new(|cx| NetPulseWindow::new(rt, tray_rx, window, cx))
+            cx.new(|cx| NetPulseWindow::new(rt, tray_tx, tray_rx, window, cx))
         });
     });
 }
