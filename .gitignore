@@ -1,0 +1,11 @@
+/target/
+*.pdb
+*.log
+*.local/
+.DS_Store
+Thumbs.db
+node_modules/
+dist/
+*.db
+*.db-shm
+*.db-wal
