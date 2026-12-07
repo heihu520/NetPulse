@@ -1,0 +1,50 @@
+//! NetPulse Windows taskbar system & network monitor entrypoint.
+//! Derived from Ray-lea/Argus (AGPL-3.0-or-later).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod main_window;
+#[cfg(windows)]
+mod runtime;
+#[cfg(windows)]
+mod system_integration;
+#[cfg(windows)]
+mod taskbar;
+#[cfg(windows)]
+mod taskbar_render;
+#[cfg(windows)]
+mod tray;
+
+#[cfg(windows)]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let start_minimized = args.iter().any(|a| a == "--minimized" || a == "--hidden");
+
+    // Enforce single-instance execution
+    let _guard = match system_integration::SingleInstanceGuard::acquire() {
+        Some(g) => g,
+        None => return,
+    };
+
+    let data_dir = system_integration::app_data_dir();
+    let runtime = runtime::AppRuntime::init(data_dir);
+
+    let (tray_tx, tray_rx) = std::sync::mpsc::channel();
+    taskbar::spawn_taskbar_monitor(std::sync::Arc::clone(&runtime));
+    tray::spawn_tray(std::sync::Arc::clone(&runtime), tray_tx);
+
+    let should_minimize =
+        start_minimized || runtime.settings.read().unwrap().system.start_minimized;
+    main_window::run_gpui_app(std::sync::Arc::clone(&runtime), tray_rx, should_minimize);
+
+    runtime.flush_history();
+    runtime
+        .shutdown
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("NetPulse native UI targets Windows x64 (Windows 11 / Windows 10).");
+}

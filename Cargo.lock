@@ -3158,8 +3158,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-macros"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3d500811c41dcf9da2f441e3f649835ee759783be180e4086a09abfda790417"
 dependencies = [
  "heck 0.5.0",
  "proc-macro-crate",
@@ -4707,6 +4705,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "netpulse"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argus-core",
+ "chrono",
+ "gpui-kit",
+ "log",
+ "netpulse-core",
+ "netpulse-history",
+ "raw-window-handle",
+ "rfd",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
 ]
 
 [[package]]

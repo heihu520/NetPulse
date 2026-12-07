@@ -1,12 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/argus-core", "crates/argus-service", "crates/argus-app", "crates/argus-view-logic", "crates/argus-update-signature", "crates/netpulse-core", "crates/netpulse-history", "src-gpui"]
-default-members = ["src-gpui"]
-exclude = ["vendor/gpui-pre", "vendor/gpui-pre-windows"]
+members = ["crates/argus-core", "crates/argus-service", "crates/argus-app", "crates/argus-view-logic", "crates/argus-update-signature", "crates/netpulse-core", "crates/netpulse-history", "crates/netpulse-ui", "src-gpui"]
+default-members = ["crates/netpulse-ui"]
+exclude = ["vendor/gpui-pre", "vendor/gpui-pre-windows", "vendor/gpui-pre-macros"]
 
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
 
 [workspace.package]
 version = "0.1.0"

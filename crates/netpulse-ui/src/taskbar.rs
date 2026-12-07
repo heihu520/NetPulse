@@ -1,0 +1,445 @@
+//! Dedicated-thread Win32 taskbar child window host for NetPulse.
+//!
+//! Reuses Argus's proven architecture:
+//! - Layered child window of `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY | WS_EX_NOACTIVATE`)
+//! - Dedicated message loop thread so a busy UI never stalls the Windows shell
+//! - Independent Position Lock (default on) & Mouse Passthrough (`WS_EX_TRANSPARENT`, default on)
+//! - Automatic recovery across Explorer restarts (`TaskbarCreated` + liveness poll),
+//!   sleep/resume (`WM_POWERBROADCAST`), DPI scaling, auto-hide, and fullscreen apps/games.
+
+#![cfg(windows)]
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use netpulse_core::{TaskbarAnchor, build_taskbar_layout};
+use windows::Win32::Foundation::{
+    COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DEVMODEW, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+    ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetDC, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST,
+    MONITORINFOEXW, MonitorFromWindow, ReleaseDC, SelectObject,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Shell::{
+    ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHAppBarMessage, SHQueryUserNotificationState,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+use crate::runtime::AppRuntime;
+use crate::system_integration::resolve_dark_mode;
+use crate::taskbar_render::TaskbarPainter;
+
+const CLASS_NAME: PCWSTR = w!("NetPulseTaskbarWidget");
+const HTTRANSPARENT_VAL: isize = -1;
+
+struct TaskbarState {
+    runtime: Arc<AppRuntime>,
+    painter: TaskbarPainter,
+    hwnd: HWND,
+    parent_tray: HWND,
+    last_frame: Instant,
+    last_size: (i32, i32),
+    last_pos: (i32, i32),
+    last_refresh_hz: u32,
+    animating: bool,
+    taskbar_created_msg: u32,
+}
+
+/// Queries the actual refresh rate (e.g. 60, 120, 144, 165 Hz) of the monitor
+/// hosting `hwnd`. Defaults to 120 Hz if the display reports an unusual value.
+unsafe fn detect_monitor_refresh_hz(hwnd: HWND) -> u32 {
+    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hmon, (&mut info as *mut MONITORINFOEXW).cast()).as_bool() {
+        let mut devmode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if EnumDisplaySettingsW(
+            PCWSTR(info.szDevice.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut devmode,
+        )
+        .as_bool()
+            && devmode.dmDisplayFrequency >= 30
+        {
+            return devmode.dmDisplayFrequency.clamp(60, 240);
+        }
+    }
+    120
+}
+
+/// Spawns the NetPulse taskbar monitor on its own Win32 thread with adaptive
+/// high-refresh-rate (120Hz+) animation pacing.
+pub fn spawn_taskbar_monitor(runtime: Arc<AppRuntime>) {
+    thread::Builder::new()
+        .name("netpulse-taskbar".into())
+        .spawn(move || unsafe {
+            run_taskbar_loop(runtime);
+        })
+        .expect("spawn netpulse-taskbar thread");
+}
+
+unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>) {
+    let hinstance = GetModuleHandleW(None).unwrap_or_default();
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinstance.into(),
+        lpszClassName: CLASS_NAME,
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&wc);
+
+    let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+
+    let rt_handle = Arc::clone(&runtime);
+    let state = Box::new(TaskbarState {
+        runtime,
+        painter: TaskbarPainter::new(),
+        hwnd: HWND::default(),
+        parent_tray: HWND::default(),
+        last_frame: Instant::now(),
+        last_size: (0, 0),
+        last_pos: (0, 0),
+        last_refresh_hz: 120,
+        animating: true,
+        taskbar_created_msg,
+    });
+
+    let state_ptr = Box::into_raw(state);
+    reattach_to_taskbar(state_ptr);
+
+    let mut msg = MSG::default();
+    let mut last_hz_check = Instant::now();
+    let mut last_idle_poll = Instant::now();
+
+    while !rt_handle.shutdown.load(Ordering::Relaxed) {
+        // Drain all pending Win32 messages immediately without blocking
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                rt_handle.shutdown.store(true, Ordering::SeqCst);
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if rt_handle.shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+
+        // Reattach if Explorer restarted and invalidated our parent or child HWND
+        if (*state_ptr).hwnd.0.is_null()
+            || !IsWindow(Some((*state_ptr).hwnd)).as_bool()
+            || !IsWindow(Some((*state_ptr).parent_tray)).as_bool()
+        {
+            reattach_to_taskbar(state_ptr);
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+
+        // Periodically refresh detected display Hz (handles monitor/refresh changes)
+        if last_hz_check.elapsed() >= Duration::from_secs(5) {
+            (*state_ptr).last_refresh_hz = detect_monitor_refresh_hz((*state_ptr).parent_tray);
+            last_hz_check = Instant::now();
+        }
+
+        let target_hz = (*state_ptr).last_refresh_hz.clamp(60, 240);
+        let active_frame_dur = Duration::from_micros(1_000_000 / target_hz as u64);
+
+        // Drive 120Hz+ smooth frames while animating; relax to 12Hz poll when settled
+        let should_tick = if (*state_ptr).animating {
+            (*state_ptr).last_frame.elapsed() >= active_frame_dur
+        } else {
+            last_idle_poll.elapsed() >= Duration::from_millis(80)
+        };
+
+        if should_tick {
+            last_idle_poll = Instant::now();
+            update_and_paint(&mut *state_ptr);
+        } else {
+            let sleep_ms = if (*state_ptr).animating { 2 } else { 15 };
+            thread::sleep(Duration::from_millis(sleep_ms));
+        }
+    }
+
+    if !(*state_ptr).hwnd.0.is_null() && IsWindow(Some((*state_ptr).hwnd)).as_bool() {
+        let _ = DestroyWindow((*state_ptr).hwnd);
+    }
+    drop(Box::from_raw(state_ptr));
+}
+
+unsafe fn reattach_to_taskbar(state_ptr: *mut TaskbarState) {
+    let state = &mut *state_ptr;
+    let Ok(tray_hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else {
+        return;
+    };
+    if tray_hwnd.0.is_null() {
+        return;
+    }
+
+    if !state.hwnd.0.is_null() && IsWindow(Some(state.hwnd)).as_bool() {
+        let _ = DestroyWindow(state.hwnd);
+    }
+
+    let hinstance = GetModuleHandleW(None).unwrap_or_default();
+    let passthrough = state.runtime.settings.read().unwrap().taskbar.mouse_passthrough;
+    let mut ex_style = WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    if passthrough {
+        ex_style |= WS_EX_TRANSPARENT;
+    }
+
+    let Ok(hwnd) = CreateWindowExW(
+        ex_style,
+        CLASS_NAME,
+        w!("NetPulse Taskbar"),
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        0,
+        0,
+        10,
+        10,
+        Some(tray_hwnd),
+        None,
+        Some(hinstance.into()),
+        Some(state_ptr.cast()),
+    ) else {
+        return;
+    };
+
+    state.parent_tray = tray_hwnd;
+    state.hwnd = hwnd;
+    state.last_size = (0, 0);
+    state.last_pos = (0, 0);
+    state.last_refresh_hz = detect_monitor_refresh_hz(tray_hwnd);
+    state.animating = true;
+    update_and_paint(state);
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = &*(lparam.0 as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TaskbarState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *ptr;
+
+    if msg == state.taskbar_created_msg {
+        reattach_to_taskbar(ptr);
+        return LRESULT(0);
+    }
+
+    match msg {
+        WM_DISPLAYCHANGE => {
+            state.last_refresh_hz = detect_monitor_refresh_hz(state.parent_tray);
+            state.animating = true;
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            // Reset network baseline on sleep/hibernate resume to prevent bogus spikes
+            state.runtime.notify_power_resume();
+            LRESULT(1)
+        }
+        WM_NCHITTEST => {
+            let passthrough = state.runtime.settings.read().unwrap().taskbar.mouse_passthrough;
+            if passthrough {
+                LRESULT(HTTRANSPARENT_VAL)
+            } else {
+                LRESULT(HTCLIENT as isize)
+            }
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_DESTROY => LRESULT(0),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn should_hide_widget(settings: &netpulse_core::NetPulseSettings, tray_rect: RECT) -> bool {
+    if !settings.taskbar.enabled {
+        return true;
+    }
+    // Taskbar auto-hide adaptation: hide if taskbar is collapsed to edge
+    if settings.taskbar.adapt_auto_hide {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
+        let state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
+        if (state & ABS_AUTOHIDE as usize) != 0 && (tray_rect.bottom - tray_rect.top) < 16 {
+            return true;
+        }
+    }
+    // Fullscreen app / game adaptation
+    if settings.taskbar.hide_in_fullscreen
+        && let Ok(qns) = SHQueryUserNotificationState()
+        && (qns == QUNS_RUNNING_D3D_FULL_SCREEN || qns == QUNS_BUSY)
+    {
+        return true;
+    }
+    false
+}
+
+unsafe fn update_and_paint(state: &mut TaskbarState) {
+    if state.hwnd.0.is_null() || !IsWindow(Some(state.parent_tray)).as_bool() {
+        return;
+    }
+
+    let settings = state.runtime.settings.read().unwrap().clone();
+
+    // Dynamically sync WS_EX_TRANSPARENT with settings.taskbar.mouse_passthrough
+    let cur_ex = WINDOW_EX_STYLE(GetWindowLongW(state.hwnd, GWL_EXSTYLE) as u32);
+    let want_transparent = settings.taskbar.mouse_passthrough;
+    let has_transparent = cur_ex.contains(WS_EX_TRANSPARENT);
+    if want_transparent != has_transparent {
+        let new_ex = if want_transparent {
+            cur_ex | WS_EX_TRANSPARENT
+        } else {
+            cur_ex & !WS_EX_TRANSPARENT
+        };
+        SetWindowLongW(state.hwnd, GWL_EXSTYLE, new_ex.0 as i32);
+    }
+
+    let mut tray_rect = RECT::default();
+    if GetWindowRect(state.parent_tray, &mut tray_rect).is_err() {
+        return;
+    }
+
+    if should_hide_widget(&settings, tray_rect) {
+        let _ = ShowWindow(state.hwnd, SW_HIDE);
+        return;
+    }
+
+    let dpi = GetDpiForWindow(state.parent_tray).max(96) as f32;
+    let scale = dpi / 96.0;
+    let tray_w = (tray_rect.right - tray_rect.left).max(1);
+    let tray_h = (tray_rect.bottom - tray_rect.top).max(1);
+    let bar_height_dip = tray_h as f32 / scale;
+
+    let live = state.runtime.live.read().unwrap().to_taskbar_telemetry();
+    let is_dark = resolve_dark_mode(settings.display.theme, true);
+    let plan = build_taskbar_layout(&settings, &live, is_dark, bar_height_dip);
+
+    if plan.total_width_dip <= 1.0 {
+        let _ = ShowWindow(state.hwnd, SW_HIDE);
+        return;
+    }
+
+    let now = Instant::now();
+    let dt = now.duration_since(state.last_frame).as_secs_f32().clamp(0.002, 0.25);
+    state.last_frame = now;
+    state.animating = state.painter.step_animations(&plan, dt);
+
+    let (phys_w, phys_h, bgra) = state.painter.render(
+        &plan,
+        scale,
+        settings.display.font_size_dip,
+        settings.display.acrylic_opacity,
+        is_dark,
+    );
+
+    // Position left of the system tray notification area (`TrayNotifyWnd`)
+    let notify_hwnd = FindWindowExW(Some(state.parent_tray), None, w!("TrayNotifyWnd"), PCWSTR::null())
+        .unwrap_or_default();
+    let offset_px = (settings.taskbar.offset_x_dip as f32 * scale).round() as i32;
+    let x_pos = match settings.taskbar.anchor {
+        TaskbarAnchor::TrayLeft => {
+            let mut notify_rect = RECT::default();
+            if !notify_hwnd.0.is_null() && GetWindowRect(notify_hwnd, &mut notify_rect).is_ok() {
+                let notify_left_local = notify_rect.left - tray_rect.left;
+                (notify_left_local - phys_w - (8.0 * scale) as i32 + offset_px).max(4)
+            } else {
+                (tray_w - phys_w - (140.0 * scale) as i32 + offset_px).max(4)
+            }
+        }
+        TaskbarAnchor::StartLeft => ((12.0 * scale) as i32 + offset_px).max(4),
+    };
+    let y_pos = ((tray_h - phys_h) / 2).max(0);
+
+    if (phys_w, phys_h) != state.last_size || (x_pos, y_pos) != state.last_pos {
+        let _ = SetWindowPos(
+            state.hwnd,
+            Some(HWND_TOP),
+            x_pos,
+            y_pos,
+            phys_w,
+            phys_h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        state.last_size = (phys_w, phys_h);
+        state.last_pos = (x_pos, y_pos);
+    } else {
+        let _ = ShowWindow(state.hwnd, SW_SHOWNA);
+    }
+
+    // Present premultiplied BGRA via UpdateLayeredWindow
+    present_bgra(state.hwnd, phys_w, phys_h, bgra);
+}
+
+unsafe fn present_bgra(hwnd: HWND, width: i32, height: i32, bgra: &[u8]) {
+    let screen_dc = GetDC(None);
+    let mem_dc = CreateCompatibleDC(Some(screen_dc));
+    let mut bi = BITMAPINFO::default();
+    bi.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: -height, // top-down DIB
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    if let Ok(dib) = CreateDIBSection(Some(mem_dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        if !bits.is_null() {
+            let len = (width * height * 4) as usize;
+            if bgra.len() >= len {
+                std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast::<u8>(), len);
+            }
+            let old = SelectObject(mem_dc, dib.into());
+            let pt_src = POINT { x: 0, y: 0 };
+            let sz = SIZE {
+                cx: width,
+                cy: height,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                Some(screen_dc),
+                None,
+                Some(&sz),
+                Some(mem_dc),
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            SelectObject(mem_dc, old);
+        }
+        let _ = DeleteObject(dib.into());
+    }
+    let _ = DeleteDC(mem_dc);
+    let _ = ReleaseDC(None, screen_dc);
+}

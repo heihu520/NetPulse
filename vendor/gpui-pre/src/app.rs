@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::OsString,
     marker::PhantomData,
-    mem::{self, DropGuard},
+    mem::{self, ManuallyDrop},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -3786,6 +3786,41 @@ impl HttpClient for NullHttpClient {
 
     fn proxy(&self) -> Option<&Url> {
         None
+    }
+}
+
+struct DropGuard<T, F: FnOnce(T)> {
+    inner: ManuallyDrop<T>,
+    f: ManuallyDrop<F>,
+}
+
+impl<T, F: FnOnce(T)> DropGuard<T, F> {
+    fn new(inner: T, f: F) -> Self {
+        Self {
+            inner: ManuallyDrop::new(inner),
+            f: ManuallyDrop::new(f),
+        }
+    }
+}
+
+impl<T, F: FnOnce(T)> std::ops::Deref for DropGuard<T, F> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T, F: FnOnce(T)> std::ops::DerefMut for DropGuard<T, F> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+
+impl<T, F: FnOnce(T)> Drop for DropGuard<T, F> {
+    fn drop(&mut self) {
+        let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
+        let f = unsafe { ManuallyDrop::take(&mut self.f) };
+        f(inner);
     }
 }
 

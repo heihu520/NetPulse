@@ -225,6 +225,53 @@ impl HardwareTracker {
         t
     }
 
+    pub fn sample_hardware(
+        &mut self,
+        poll_gpu: bool,
+        poll_disk: bool,
+        poll_battery: bool,
+    ) -> Hardware {
+        use crate::diagnostics::startup_phase;
+        use windows::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+        if unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } != self.cpu.logical {
+            self.cpu = Arc::new(cpu::cpu_info());
+            self.sensors = sensors::Sensors::new(self.cpu.clone());
+        }
+        let sensed = crate::diagnostics::sample_phase("cpu-counters", || self.sensors.sample());
+        Hardware {
+            cpu: self.cpu.clone(),
+            cpu_mhz: sensed.cpu_mhz,
+            core_mhz: sensed.core_mhz,
+            cpu_idle: sensed.idle,
+            power: sensed.power,
+            cpu_sensors: None,
+            memory: self.memory.clone(),
+            disks: if poll_disk {
+                crate::diagnostics::sample_phase("disks", || {
+                    startup_phase("hardware.disk-sample", || self.disks.sample())
+                })
+            } else {
+                Vec::new()
+            },
+            nics: Vec::new(),
+            gpus: if poll_gpu {
+                crate::diagnostics::sample_phase("gpu", || {
+                    startup_phase("hardware.gpu-sample", || self.gpus.sample(BusyGpuSet(&[])))
+                })
+            } else {
+                Vec::new()
+            },
+            npus: Vec::new(),
+            batteries: if poll_battery {
+                crate::diagnostics::sample_phase("battery", || {
+                    startup_phase("hardware.battery-sample", || self.batteries.sample())
+                })
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
     pub(crate) fn sample(&mut self, busy_gpus: BusyGpuSet<'_>) -> Hardware {
         use crate::diagnostics::startup_phase;
         use windows::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};

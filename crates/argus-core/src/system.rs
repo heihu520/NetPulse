@@ -258,7 +258,7 @@ mod native {
     }
 
     #[derive(Default)]
-    pub(crate) struct SystemTracker {
+    pub struct SystemTracker {
         pub(super) logical_cpus: u32,
         pub(super) previous: Vec<(Address, CpuReading)>,
         pub(super) scratch: Vec<(Address, CpuReading)>,
@@ -503,7 +503,9 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(crate) use native::{SystemTracker, compression_store};
+pub use native::SystemTracker;
+#[cfg(windows)]
+pub(crate) use native::compression_store;
 
 #[cfg(all(test, windows))]
 mod tests {

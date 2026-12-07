@@ -5,6 +5,9 @@ pub mod network;
 pub mod ping;
 pub mod settings;
 pub mod smooth;
+pub mod taskbar_model;
+#[cfg(windows)]
+pub mod win_net;
 
 pub use network::{
     AggregatedNetworkRate, ComputedAdapterRate, NetworkRateProcessor, RateScaler,
@@ -17,6 +20,7 @@ pub use settings::{
     TaskbarAnchor, TaskbarModuleKind, TaskbarSettings, TemperatureUnit, ThemeMode,
 };
 pub use smooth::SmoothValue;
+pub use taskbar_model::{TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout};
 
 #[cfg(test)]
 mod tests {
@@ -160,5 +164,48 @@ mod tests {
         assert_eq!(format_speed(1536, SpeedUnit::BytesPerSec), ("1.5".into(), "KB/s"));
         assert_eq!(format_speed(2 * 1024 * 1024, SpeedUnit::BytesPerSec), ("2.00".into(), "MB/s"));
         assert_eq!(format_speed(2 * 1024 * 1024 * 1024, SpeedUnit::BytesPerSec), ("2.00".into(), "GB/s"));
+    }
+
+    #[test]
+    fn taskbar_layout_recalculates_width_without_gaps_and_handles_na() {
+        let mut settings = NetPulseSettings::default();
+        let data = TaskbarTelemetry {
+            cpu_usage: Some(32.0),
+            cpu_temp_c: None, // unavailable sensor
+            memory_usage: Some(64.0),
+            gpu_usage: Some(15.0),
+            vram_usage: Some(40.0),
+            disk_usage: Some(5.0),
+            upload_bps: 0,
+            download_bps: 2_097_152,
+            upload_ratio: 0.5, // must be forced to 0.0 because upload_bps == 0
+            download_ratio: 0.65,
+            ..Default::default()
+        };
+        let full = build_taskbar_layout(&settings, &data, false, 48.0);
+        assert_eq!(full.slots.len(), 7);
+        // Check CPU temp is N/A, not 0
+        if let TaskbarSlotContent::Hardware { value, .. } = &full.slots[1].content {
+            assert_eq!(value, "N/A");
+        } else {
+            panic!("expected hardware slot");
+        }
+        // Check zero upload forces progress ratio to 0.0
+        if let TaskbarSlotContent::Network { upload_ratio, download_ratio, .. } = &full.slots[6].content {
+            assert_eq!(*upload_ratio, 0.0);
+            assert!((*download_ratio - 0.65).abs() < 0.001);
+        } else {
+            panic!("expected network slot");
+        }
+
+        // Hide GPU and VRAM -> total width must shrink cleanly with no empty placeholder
+        for m in &mut settings.display.modules {
+            if matches!(m.kind, TaskbarModuleKind::Gpu | TaskbarModuleKind::Vram) {
+                m.enabled = false;
+            }
+        }
+        let compact = build_taskbar_layout(&settings, &data, true, 48.0);
+        assert_eq!(compact.slots.len(), 5);
+        assert!(compact.total_width_dip < full.total_width_dip - 100.0);
     }
 }

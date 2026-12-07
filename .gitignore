@@ -1,4 +1,5 @@
 /target/
+/target-win/
 *.pdb
 *.log
 *.local/
