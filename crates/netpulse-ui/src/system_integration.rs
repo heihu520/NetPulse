@@ -141,7 +141,7 @@ pub fn resolve_dark_mode(mode: ThemeMode, for_taskbar: bool) -> bool {
 }
 
 /// Applies Windows 11 rounded corners, immersive dark mode titlebar, and native
-/// Mica (or Acrylic) system backdrop to the main window. Safely no-ops on Win10.
+/// Mica (or Acrylic) system backdrop to the main window. Call ONLY when theme changes.
 pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
     unsafe {
         let dark_val: i32 = if dark { 1 } else { 0 };
@@ -169,8 +169,13 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
             (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         );
+    }
+}
 
-        // Apply embedded NetPulse Fluent icon (resource ID 1) to window titlebar & taskbar
+/// Applies the embedded NetPulse Fluent icon (resource ID 1) ONCE at window creation.
+/// Never call inside `render()` to avoid leaking Win32 HICON handles.
+pub fn apply_window_icon_once(hwnd: HWND) {
+    unsafe {
         if let Ok(hinst) = GetModuleHandleW(None) {
             if let Ok(big) = LoadImageW(
                 Some(hinst.into()),

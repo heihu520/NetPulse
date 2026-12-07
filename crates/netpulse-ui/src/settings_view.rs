@@ -5,8 +5,8 @@
 
 use gpui_kit::*;
 use netpulse_core::{
-    NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TaskbarModuleKind,
-    TemperatureUnit, ThemeMode, build_taskbar_layout,
+    LayoutDensity, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor,
+    TaskbarModuleKind, TemperatureUnit, ThemeMode, build_taskbar_layout,
 };
 
 use crate::design::{
@@ -173,11 +173,13 @@ fn render_taskbar_preview(
                         .flex_shrink_0()
                         .flex()
                         .flex_col()
+                        .items_center()
                         .gap(px(2.0))
                         .child(
                             div()
                                 .whitespace_nowrap()
                                 .overflow_hidden()
+                                .text_center()
                                 .text_size(px((settings.display.font_size_dip * 0.84).clamp(8.5, 12.0)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(*accent_rgb))
@@ -186,6 +188,7 @@ fn render_taskbar_preview(
                         .child(
                             div()
                                 .flex()
+                                .justify_center()
                                 .items_baseline()
                                 .whitespace_nowrap()
                                 .gap(px(1.0))
@@ -540,9 +543,36 @@ fn render_tab_appearance(
         ));
     }
 
+    let mut density_opts = div().flex().gap_1();
+    for (d, label) in [
+        (LayoutDensity::Compact, "紧凑"),
+        (LayoutDensity::Standard, "标准"),
+        (LayoutDensity::Relaxed, "宽松"),
+    ] {
+        density_opts = density_opts.child(fluent_button(
+            ("app-density", d as usize),
+            label,
+            settings.display.density == d,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    d.apply_to(&mut s.display);
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
     section_card(tokens)
         .flex()
         .flex_col()
+        .child(setting_row(
+            "任务栏布局密度",
+            "一键切换紧凑、标准或宽松排布预设（同步调整字号、宽度与间距）",
+            density_opts,
+            tokens,
+        ))
         .child(setting_row(
             "主窗口主题",
             "任务栏组件独立跟随系统任务栏明暗，不受此选项影响",
@@ -930,6 +960,19 @@ fn render_tab_data(
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
+    use std::sync::atomic::Ordering;
+    let diag = &this.runtime.diagnostics;
+    let diag_summary = format!(
+        "快速采样 {} μs（{} 次） · 硬件采样 {} ms · 数据库写入 {} μs · 频率切换 {} 次 · 队列丢弃 {} · 异常 {}",
+        diag.last_fast_duration_us.load(Ordering::Relaxed),
+        diag.fast_sample_count.load(Ordering::Relaxed),
+        diag.last_hw_duration_us.load(Ordering::Relaxed) / 1000,
+        diag.last_db_write_us.load(Ordering::Relaxed),
+        diag.interval_changes.load(Ordering::Relaxed),
+        diag.db_queue_dropped.load(Ordering::Relaxed),
+        diag.error_count.load(Ordering::Relaxed),
+    );
+
     let clear_ctrl = if this.confirm_clear_history {
         div()
             .flex()
@@ -941,14 +984,14 @@ fn render_tab_data(
                 true,
                 tokens,
                 cx.listener(|this, _, _, cx| {
-                    let res = this.runtime.history.lock().unwrap().clear_all();
+                    this.runtime.request_clear_all(
+                        this.heatmap_year,
+                        this.heatmap_quarter,
+                        this.history_range.clone(),
+                        this.history_granularity,
+                    );
                     this.confirm_clear_history = false;
-                    this.refresh_history_cache();
-                    this.refresh_heatmap_cache();
-                    this.status_toast = Some(match res {
-                        Ok(()) => "历史数据库已清空".into(),
-                        Err(e) => format!("清理失败：{e}"),
-                    });
+                    this.status_toast = Some("正在清空历史数据库...".into());
                     cx.notify();
                 }),
             ))
@@ -981,8 +1024,8 @@ fn render_tab_data(
         .flex()
         .flex_col()
         .child(setting_row(
-            "分钟级数据保留天数",
-            "超出期限后自动归并清理，每日及每月汇总永久保留",
+            "存储引擎与保留策略",
+            "本地 SQLite WAL 分级聚合（5 分钟内存秒级 / 分钟级 / 小时级 / 永久日汇总）",
             fluent_slider(
                 "sl-ret-min",
                 (settings.history.minute_retention_days as f32 - 7.0) / 83.0,
@@ -1007,7 +1050,7 @@ fn render_tab_data(
         ))
         .child(setting_row(
             "备份与恢复数据库",
-            "使用 SQLite 在线热备份 API 安全导出或恢复历史记录",
+            "使用 SQLite 在线热备份 API 安全导出或恢复，不阻塞采集",
             div()
                 .flex()
                 .gap_2()
@@ -1023,11 +1066,8 @@ fn render_tab_data(
                             .add_filter("SQLite 数据库", &["db"])
                             .save_file()
                         {
-                            let res = this.runtime.history.lock().unwrap().backup_to(&dest);
-                            this.status_toast = Some(match res {
-                                Ok(()) => format!("已备份至 {}", dest.display()),
-                                Err(e) => format!("备份失败：{e}"),
-                            });
+                            this.runtime.request_backup(dest);
+                            this.status_toast = Some("正在后台热备份数据库...".into());
                             cx.notify();
                         }
                     }),
@@ -1043,19 +1083,44 @@ fn render_tab_data(
                             .add_filter("SQLite 数据库", &["db"])
                             .pick_file()
                         {
-                            let res = this.runtime.history.lock().unwrap().restore_from(&src);
-                            this.status_toast = Some(match res {
-                                Ok(()) => {
-                                    this.refresh_history_cache();
-                                    this.refresh_heatmap_cache();
-                                    "已成功恢复历史数据库".into()
-                                }
-                                Err(e) => format!("恢复失败：{e}"),
-                            });
+                            this.runtime.request_restore(
+                                src,
+                                this.heatmap_year,
+                                this.heatmap_quarter,
+                                this.history_range.clone(),
+                                this.history_granularity,
+                            );
+                            this.status_toast = Some("正在后台恢复数据库...".into());
                             cx.notify();
                         }
                     }),
                 )),
+            tokens,
+        ))
+        .child(setting_row(
+            "内部运行诊断",
+            &diag_summary,
+            fluent_button(
+                "data-export-diag",
+                "导出脱敏诊断日志",
+                false,
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name("netpulse_diagnostics.log")
+                        .add_filter("日志文件", &["log", "txt"])
+                        .save_file()
+                    {
+                        let res = this.runtime.diagnostics.export_sanitized(&dest);
+                        this.status_toast = Some(match res {
+                            Ok(()) => format!("脱敏诊断日志已导出至 {}", dest.display()),
+                            Err(e) => format!("导出失败：{e}"),
+                        });
+                        cx.notify();
+                    }
+                }),
+            ),
             tokens,
         ))
         .child(setting_row(

@@ -25,6 +25,7 @@ type Rgb = [f32; 3];
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextAlign {
     Left,
+    Center,
     Right,
 }
 
@@ -162,42 +163,59 @@ unsafe fn create_sans_font(size_px: f32, weight: i32, cjk: bool) -> HFONT {
     } else {
         w!("Segoe UI")
     };
-    CreateFontW(
-        -(size_px.round().max(8.0) as i32),
-        0,
-        0,
-        0,
-        weight,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY,
-        (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-        face,
-    )
+    unsafe {
+        CreateFontW(
+            -(size_px.round().max(8.0) as i32),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+            face,
+        )
+    }
 }
 
 /// Stateful smooth-interpolated renderer for the NetPulse taskbar strip.
+/// Persistently caches a GDI memory DC and created `HFONT`s to eliminate per-frame
+/// GDI handle allocation churn at 120Hz+.
 pub struct TaskbarPainter {
     hw_smooth: HashMap<TaskbarModuleKind, SmoothValue>,
     up_smooth: SmoothValue,
     down_smooth: SmoothValue,
     pixels: Vec<[f32; 4]>,
     bgra: Vec<u8>,
+    scratch_dc: windows::Win32::Graphics::Gdi::HDC,
+    font_cache: HashMap<(i32, i32, bool), HFONT>,
 }
 
 impl TaskbarPainter {
     pub fn new() -> Self {
+        let scratch_dc = unsafe { CreateCompatibleDC(None) };
         Self {
             hw_smooth: HashMap::new(),
             up_smooth: SmoothValue::new(0.0, 0.16),
             down_smooth: SmoothValue::new(0.0, 0.16),
             pixels: Vec::new(),
             bgra: Vec::new(),
+            scratch_dc,
+            font_cache: HashMap::new(),
         }
+    }
+
+    fn cached_font(&mut self, size_px: f32, weight: i32, cjk: bool) -> HFONT {
+        let key = (size_px.round().max(8.0) as i32, weight, cjk);
+        *self
+            .font_cache
+            .entry(key)
+            .or_insert_with(|| unsafe { create_sans_font(key.0 as f32, weight, cjk) })
     }
 
     pub fn step_animations(&mut self, plan: &TaskbarLayoutPlan, dt_secs: f32) -> bool {
@@ -316,7 +334,7 @@ impl TaskbarPainter {
                         .get(&slot.kind)
                         .map_or(*ratio, SmoothValue::value);
 
-                    // Row 1 (Top): colored sans-serif title (weight 600)
+                    // Row 1 (Top): colored sans-serif title (weight 600), centered in module
                     self.draw_gdi_text(
                         title,
                         sx,
@@ -325,7 +343,7 @@ impl TaskbarPainter {
                         title_px * 1.35,
                         title_px,
                         title_w,
-                        TextAlign::Left,
+                        TextAlign::Center,
                         false,
                         accent,
                         0.96,
@@ -333,13 +351,23 @@ impl TaskbarPainter {
                         height,
                     );
 
-                    // Row 2 (Middle): bold tabular value (weight 700) + tight same-baseline unit (weight 500)
+                    // Row 2 (Middle): bold tabular value (weight 700) + tight same-baseline unit (weight 500),
+                    // horizontally centered as a pair inside the module width.
                     let val_measured = self.measure_gdi_text(value, value_px, num_w, true);
+                    let unit_measured = if unit.is_empty() {
+                        0.0
+                    } else {
+                        self.measure_gdi_text(unit, unit_px, unit_w_fw, false)
+                    };
+                    let pair_gap = if unit.is_empty() { 0.0 } else { 1.0 * scale };
+                    let pair_w = val_measured + pair_gap + unit_measured;
+                    let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
+
                     self.draw_gdi_text(
                         value,
-                        sx,
+                        pair_x,
                         hw_val_y,
-                        sw,
+                        val_measured + 2.0 * scale,
                         value_px * 1.3,
                         value_px,
                         num_w,
@@ -351,7 +379,7 @@ impl TaskbarPainter {
                         height,
                     );
                     if !unit.is_empty() {
-                        let unit_x = sx + val_measured + 1.0 * scale;
+                        let unit_x = pair_x + val_measured + pair_gap;
                         let unit_y = hw_val_y + (value_px - unit_px) * 0.78;
                         self.draw_gdi_text(
                             unit,
@@ -536,10 +564,10 @@ impl TaskbarPainter {
         (width, height, &self.bgra)
     }
 
-    fn measure_gdi_text(&self, text: &str, font_size_px: f32, weight: i32, tabular: bool) -> f32 {
+    fn measure_gdi_text(&mut self, text: &str, font_size_px: f32, weight: i32, tabular: bool) -> f32 {
+        let hfont = self.cached_font(font_size_px, weight, has_non_ascii(text));
         unsafe {
-            let mem_dc = CreateCompatibleDC(None);
-            let hfont = create_sans_font(font_size_px, weight, has_non_ascii(text));
+            let mem_dc = self.scratch_dc;
             let old = SelectObject(mem_dc, hfont.into());
 
             let total = if tabular {
@@ -568,8 +596,6 @@ impl TaskbarPainter {
             };
 
             SelectObject(mem_dc, old);
-            let _ = DeleteObject(hfont.into());
-            let _ = DeleteDC(mem_dc);
             total
         }
     }
@@ -593,8 +619,9 @@ impl TaskbarPainter {
     ) {
         let rw = max_w.ceil().max(1.0) as i32;
         let rh = max_h.ceil().max(1.0) as i32;
+        let hfont = self.cached_font(font_size_px, weight, has_non_ascii(text));
         unsafe {
-            let mem_dc = CreateCompatibleDC(None);
+            let mem_dc = self.scratch_dc;
             let mut bi = BITMAPINFO::default();
             bi.bmiHeader = BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -608,18 +635,15 @@ impl TaskbarPainter {
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let Ok(dib) = CreateDIBSection(Some(mem_dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)
             else {
-                let _ = DeleteDC(mem_dc);
                 return;
             };
             if bits.is_null() {
                 let _ = DeleteObject(dib.into());
-                let _ = DeleteDC(mem_dc);
                 return;
             }
             let old_bmp = SelectObject(mem_dc, dib.into());
             std::ptr::write_bytes(bits.cast::<u8>(), 0, (rw * rh * 4) as usize);
 
-            let hfont = create_sans_font(font_size_px, weight, has_non_ascii(text));
             let old_font = SelectObject(mem_dc, hfont.into());
             let _ = SetBkMode(mem_dc, TRANSPARENT);
             let _ = SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
@@ -644,6 +668,7 @@ impl TaskbarPainter {
 
                 let mut cursor_x = match align {
                     TextAlign::Right => (rw - total_w).max(0),
+                    TextAlign::Center => ((rw - total_w) / 2).max(0),
                     TextAlign::Left => 0,
                 };
                 for (ch, actual_w, slot_w) in glyph_widths {
@@ -659,6 +684,7 @@ impl TaskbarPainter {
                 let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut sz);
                 let draw_x = match align {
                     TextAlign::Right => (rw - sz.cx).max(0),
+                    TextAlign::Center => ((rw - sz.cx) / 2).max(0),
                     TextAlign::Left => 0,
                 };
                 let _ = TextOutW(mem_dc, draw_x, 0, &wide);
@@ -681,7 +707,6 @@ impl TaskbarPainter {
                     let cov = (src[idx] as f32 + src[idx + 1] as f32 + src[idx + 2] as f32)
                         / (3.0 * 255.0);
                     if cov > 0.01 {
-                        // Crisp contrast curve for bold sans-serif text on translucent taskbar
                         let corrected = cov.powf(0.78);
                         blend_pixel(
                             &mut self.pixels[(dy * canvas_w + dx) as usize],
@@ -693,10 +718,21 @@ impl TaskbarPainter {
             }
 
             SelectObject(mem_dc, old_font);
-            let _ = DeleteObject(hfont.into());
             SelectObject(mem_dc, old_bmp);
             let _ = DeleteObject(dib.into());
-            let _ = DeleteDC(mem_dc);
+        }
+    }
+}
+
+impl Drop for TaskbarPainter {
+    fn drop(&mut self) {
+        unsafe {
+            for (_, hfont) in self.font_cache.drain() {
+                let _ = DeleteObject(hfont.into());
+            }
+            if !self.scratch_dc.0.is_null() {
+                let _ = DeleteDC(self.scratch_dc);
+            }
         }
     }
 }

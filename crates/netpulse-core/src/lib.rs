@@ -15,9 +15,9 @@ pub use network::{
 };
 pub use ping::{LatencyStats, LatencyWindow, probe_ipv4_icmp};
 pub use settings::{
-    ActiveCollectors, ColorPalette, DisplaySettings, HistorySettings, ModuleItemConfig,
-    MonitoringSettings, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, SystemSettings,
-    TaskbarAnchor, TaskbarModuleKind, TaskbarSettings, TemperatureUnit, ThemeMode,
+    ActiveCollectors, ColorPalette, DisplaySettings, HistorySettings, LayoutDensity,
+    ModuleItemConfig, MonitoringSettings, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit,
+    SystemSettings, TaskbarAnchor, TaskbarModuleKind, TaskbarSettings, TemperatureUnit, ThemeMode,
 };
 pub use smooth::SmoothValue;
 pub use taskbar_model::{TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout};

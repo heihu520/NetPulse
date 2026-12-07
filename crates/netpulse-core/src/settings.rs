@@ -168,10 +168,43 @@ impl ColorPalette {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LayoutDensity {
+    Compact,
+    #[default]
+    Standard,
+    Relaxed,
+}
+
+impl LayoutDensity {
+    pub const fn apply_to(self, display: &mut DisplaySettings) {
+        display.density = self;
+        match self {
+            Self::Compact => {
+                display.font_size_dip = 9.5;
+                display.module_width_dip = 38.0;
+                display.module_gap_dip = 5.0;
+            }
+            Self::Standard => {
+                display.font_size_dip = 10.5;
+                display.module_width_dip = 44.0;
+                display.module_gap_dip = 8.0;
+            }
+            Self::Relaxed => {
+                display.font_size_dip = 11.5;
+                display.module_width_dip = 50.0;
+                display.module_gap_dip = 12.0;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DisplaySettings {
     pub modules: Vec<ModuleItemConfig>,
+    pub density: LayoutDensity,
     pub font_size_dip: f32,
     /// Taskbar numeric font weight (600 = SemiBold, 700 = Bold).
     pub font_weight: u16,
@@ -200,6 +233,7 @@ impl Default for DisplaySettings {
         });
         Self {
             modules,
+            density: LayoutDensity::Standard,
             font_size_dip: 10.5,
             font_weight: 700,
             module_width_dip: 44.0,

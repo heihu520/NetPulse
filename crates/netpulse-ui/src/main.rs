@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod design;
 #[cfg(windows)]
+mod diagnostics;
+#[cfg(windows)]
 mod history_view;
 #[cfg(windows)]
 mod main_window;
@@ -48,6 +50,7 @@ fn main() {
     runtime
         .shutdown
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    runtime.wake_sampler();
 }
 
 #[cfg(not(windows))]

@@ -1,13 +1,21 @@
-//! Decoupled background telemetry sampler, ICMP latency prober, and SQLite
-//! history recorder for NetPulse. Never blocks UI or taskbar threads.
+//! Fully decoupled, lock-minimal telemetry and storage runtime for NetPulse.
+//!
+//! Architecture:
+//! - `netpulse-fast-sampler`: single interruptible Condvar scheduler sampling lightweight
+//!   CPU/memory + raw network byte counters (<1ms). Never blocked by GPU/disk/DB/thermal.
+//! - `netpulse-hw-sampler`: isolated thread for GPU/VRAM/disk/battery collection so a
+//!   slow or misbehaving device driver can never freeze network or taskbar updates.
+//! - `netpulse-thermal`: isolated thread for thermal zone readings.
+//! - `netpulse-icmp`: isolated thread for asynchronous ICMP latency & packet loss.
+//! - `netpulse-db-worker`: single-owner SQLite worker with bounded channel (`SyncSender`),
+//!   handling batched writes and async history/heatmap/export/backup requests without ever
+//!   blocking the UI or taskbar threads.
 
 #![cfg(windows)]
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,11 +30,12 @@ use netpulse_core::{
 };
 use netpulse_history::{
     HardwareSample, HistoryRange, HistoryStore, HistorySummary, NicSample, PeriodGranularity,
-    RetentionPolicy, SecondSample,
+    QuarterHeatmapData, RetentionPolicy, SecondSample,
 };
 
-/// Complete live telemetry snapshot shared lock-free / via RwLock with both
-/// the taskbar renderer and the GPUI main window.
+use crate::diagnostics::DiagnosticsState;
+
+/// Complete immutable live telemetry snapshot shared via `Arc` without holding locks during paint.
 #[derive(Debug, Clone, Default)]
 pub struct LiveTelemetry {
     pub cpu_name: String,
@@ -43,7 +52,6 @@ pub struct LiveTelemetry {
     pub gpus: Vec<GpuStats>,
     pub active_gpu_usage: Option<f32>,
     pub active_gpu_temp_c: Option<f32>,
-    pub active_gpu_clock_mhz: Option<f32>,
     pub active_gpu_power_w: Option<f32>,
     pub active_vram_usage: Option<f32>,
     pub active_vram_used_bytes: u64,
@@ -62,6 +70,7 @@ pub struct LiveTelemetry {
     pub latency: LatencyStats,
     pub today_tx_bytes: u64,
     pub today_rx_bytes: u64,
+    pub sampled_at_utc: i64,
 }
 
 impl LiveTelemetry {
@@ -83,31 +92,86 @@ impl LiveTelemetry {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct HwDeviceSnapshot {
+    cpu_name: String,
+    cpu_mhz: Option<u32>,
+    cpu_power_w: Option<f32>,
+    kernel_cpu_temp_c: Option<f32>,
+    gpus: Vec<GpuStats>,
+    disks: Vec<DiskStats>,
+    batteries: Vec<BatteryStats>,
+}
+
+/// Bounded commands processed exclusively by `netpulse-db-worker`.
+enum DbCommand {
+    Record(SecondSample),
+    SetPolicy(RetentionPolicy),
+    Flush,
+    QuerySummary {
+        range: HistoryRange,
+        granularity: PeriodGranularity,
+    },
+    QueryHeatmap {
+        year: i32,
+        quarter: u8,
+    },
+    ExportCsv {
+        dest: PathBuf,
+        range: HistoryRange,
+        granularity: PeriodGranularity,
+    },
+    Backup {
+        dest: PathBuf,
+    },
+    Restore {
+        src: PathBuf,
+        year: i32,
+        quarter: u8,
+        range: HistoryRange,
+        granularity: PeriodGranularity,
+    },
+    ClearAll {
+        year: i32,
+        quarter: u8,
+        range: HistoryRange,
+        granularity: PeriodGranularity,
+    },
+}
+
 /// Shared application state accessible from taskbar, tray, and GPUI main window.
 pub struct AppRuntime {
     pub data_dir: PathBuf,
     pub settings_path: PathBuf,
-    pub settings: RwLock<NetPulseSettings>,
-    pub live: RwLock<LiveTelemetry>,
-    pub history: Mutex<HistoryStore>,
+    pub settings: RwLock<Arc<NetPulseSettings>>,
+    pub live: RwLock<Arc<LiveTelemetry>>,
+    pub diagnostics: Arc<DiagnosticsState>,
     pub main_window_open: AtomicBool,
     pub shutdown: AtomicBool,
-    /// Monotonic counter incremented on every new telemetry sample so taskbar never misses updates.
+    /// Monotonic counter incremented on every new fast sample.
     pub live_gen: AtomicU64,
-    /// Monotonic counter incremented on every settings change so taskbar repaints immediately.
+    /// Monotonic counter incremented on every settings change.
     pub settings_gen: AtomicU64,
-    /// Last successful sample UTC timestamp (seconds) for diagnostics.
-    pub last_sample_utc: AtomicU64,
-    /// Condition variable used to wake the single sampler thread immediately when
-    /// sampling interval changes or shutdown is requested (no stale sleeps, no duplicate threads).
+    /// Monotonic counter incremented whenever async DB query/toast finishes.
+    pub db_result_gen: AtomicU64,
+    /// Latest async history summary & heatmap cache (read lock-free via Arc clone).
+    pub history_cache: RwLock<Option<Arc<HistorySummary>>>,
+    pub heatmap_cache: RwLock<Option<Arc<QuarterHeatmapData>>>,
+    pub last_db_toast: Mutex<Option<String>>,
+    db_tx: SyncSender<DbCommand>,
     sampler_wake: (Mutex<u64>, Condvar),
     power_resumed: AtomicBool,
+    hw_snapshot: RwLock<Arc<HwDeviceSnapshot>>,
     latency: Mutex<LatencyStats>,
     thermal_c: Mutex<Option<f32>>,
 }
 
 impl AppRuntime {
     pub fn init(data_dir: PathBuf) -> Arc<Self> {
+        let diagnostics = Arc::new(DiagnosticsState::new(&data_dir));
+        DiagnosticsState::install_panic_hook(data_dir.join("logs"));
+        diagnostics.info("NetPulse runtime initializing");
+
         let settings_path = data_dir.join("settings.json");
         let settings = NetPulseSettings::load_or_default(&settings_path);
         let db_path = settings.resolved_db_path(&data_dir);
@@ -116,50 +180,73 @@ impl AppRuntime {
             hour_retention_days: settings.history.hour_retention_days,
             memory_seconds: 300,
         };
-        let mut history = HistoryStore::open(&db_path, policy).unwrap_or_else(|_| {
+
+        let mut store = HistoryStore::open(&db_path, policy).unwrap_or_else(|e| {
+            diagnostics.warn(&format!("primary DB open failed ({e}), using fallback"));
             HistoryStore::open(data_dir.join("netpulse_history.db"), policy)
                 .expect("open fallback history sqlite db")
         });
-
         let now_utc = Utc::now().timestamp();
         let tz_offset = Local::now().offset().local_minus_utc();
-        let initial_today = history.today_traffic(now_utc, tz_offset).unwrap_or((0, 0));
+        let initial_today = store.today_traffic(now_utc, tz_offset).unwrap_or((0, 0));
+
+        // Bounded DB command queue (capacity 256) prevents unbounded memory growth.
+        let (db_tx, db_rx) = mpsc::sync_channel::<DbCommand>(256);
 
         let runtime = Arc::new(Self {
             data_dir,
             settings_path,
-            settings: RwLock::new(settings),
-            live: RwLock::new(LiveTelemetry {
+            settings: RwLock::new(Arc::new(settings)),
+            live: RwLock::new(Arc::new(LiveTelemetry {
                 today_tx_bytes: initial_today.0,
                 today_rx_bytes: initial_today.1,
+                sampled_at_utc: now_utc,
                 ..Default::default()
-            }),
-            history: Mutex::new(history),
+            })),
+            diagnostics,
             main_window_open: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             live_gen: AtomicU64::new(1),
             settings_gen: AtomicU64::new(1),
-            last_sample_utc: AtomicU64::new(0),
+            db_result_gen: AtomicU64::new(1),
+            history_cache: RwLock::new(None),
+            heatmap_cache: RwLock::new(None),
+            last_db_toast: Mutex::new(None),
+            db_tx,
             sampler_wake: (Mutex::new(0), Condvar::new()),
             power_resumed: AtomicBool::new(false),
+            hw_snapshot: RwLock::new(Arc::new(HwDeviceSnapshot::default())),
             latency: Mutex::new(LatencyStats::default()),
             thermal_c: Mutex::new(None),
         });
 
-        let (hist_tx, hist_rx) = mpsc::channel::<SecondSample>();
-        Self::spawn_history_writer(Arc::clone(&runtime), hist_rx);
+        Self::spawn_db_worker(Arc::clone(&runtime), store, db_rx);
         Self::spawn_thermal_prober(Arc::clone(&runtime));
-        Self::spawn_sampler(Arc::clone(&runtime), hist_tx, initial_today);
+        Self::spawn_hw_sampler(Arc::clone(&runtime));
+        Self::spawn_fast_sampler(Arc::clone(&runtime), initial_today);
         Self::spawn_latency_prober(Arc::clone(&runtime));
         runtime
     }
 
-    pub fn log_sampler_event(&self, msg: &str) {
-        let log_path = self.data_dir.join("sampler.log");
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
-            let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-            let _ = writeln!(f, "[{ts}] {msg}");
+    /// Cheap lock-free-style snapshot getters (brief read lock only clones Arc pointer).
+    pub fn settings_snapshot(&self) -> Arc<NetPulseSettings> {
+        Arc::clone(&self.settings.read().unwrap())
+    }
+
+    pub fn live_snapshot(&self) -> Arc<LiveTelemetry> {
+        Arc::clone(&self.live.read().unwrap())
+    }
+
+    /// Returns true if the fast sampler has not produced a fresh sample within
+    /// `max(4 * interval, 8s)`, so UI can display an explicit stale indicator.
+    pub fn is_data_stale(&self) -> bool {
+        let last = self.diagnostics.last_fast_sample_utc.load(Ordering::Relaxed);
+        if last == 0 {
+            return false;
         }
+        let now = Utc::now().timestamp().max(0) as u64;
+        let interval_s = (self.settings_snapshot().monitoring.interval_ms as u64 / 1000).max(1);
+        now.saturating_sub(last) > (interval_s * 4).max(8)
     }
 
     pub fn wake_sampler(&self) {
@@ -170,87 +257,310 @@ impl AppRuntime {
     }
 
     pub fn notify_power_resume(&self) {
+        self.diagnostics.info("power resume detected; rebaselining network counters");
         self.power_resumed.store(true, Ordering::SeqCst);
         self.wake_sampler();
     }
 
     pub fn update_settings(&self, mutate: impl FnOnce(&mut NetPulseSettings)) {
-        let (old_interval, snapshot) = {
-            let mut s = self.settings.write().unwrap();
-            let old_int = s.monitoring.interval_ms;
-            mutate(&mut s);
-            (old_int, s.clone())
+        let (old_interval, new_arc) = {
+            let mut guard = self.settings.write().unwrap();
+            let mut next = (**guard).clone();
+            let old_int = next.monitoring.interval_ms;
+            mutate(&mut next);
+            let arc = Arc::new(next);
+            *guard = Arc::clone(&arc);
+            (old_int, arc)
         };
         self.settings_gen.fetch_add(1, Ordering::Release);
-        let _ = snapshot.save(&self.settings_path);
-        if snapshot.monitoring.interval_ms != old_interval {
-            self.log_sampler_event(&format!(
-                "interval changed: {}ms -> {}ms (waking sampler immediately)",
-                old_interval, snapshot.monitoring.interval_ms
+        let _ = new_arc.save(&self.settings_path);
+
+        if new_arc.monitoring.interval_ms != old_interval {
+            self.diagnostics.interval_changes.fetch_add(1, Ordering::Relaxed);
+            self.diagnostics.info(&format!(
+                "sampling interval changed: {}ms -> {}ms",
+                old_interval, new_arc.monitoring.interval_ms
             ));
             self.wake_sampler();
         }
-        if let Ok(mut hist) = self.history.try_lock() {
-            hist.set_policy(RetentionPolicy {
-                minute_retention_days: snapshot.history.minute_retention_days,
-                hour_retention_days: snapshot.history.hour_retention_days,
-                memory_seconds: 300,
-            });
-        }
+
+        let _ = self.db_tx.try_send(DbCommand::SetPolicy(RetentionPolicy {
+            minute_retention_days: new_arc.history.minute_retention_days,
+            hour_retention_days: new_arc.history.hour_retention_days,
+            memory_seconds: 300,
+        }));
     }
 
     pub fn flush_history(&self) {
-        if let Ok(mut hist) = self.history.lock() {
-            let _ = hist.flush();
-        }
+        let _ = self.db_tx.try_send(DbCommand::Flush);
     }
 
-    pub fn query_history(
+    pub fn request_history_query(&self, range: HistoryRange, granularity: PeriodGranularity) {
+        let _ = self
+            .db_tx
+            .try_send(DbCommand::QuerySummary { range, granularity });
+    }
+
+    pub fn request_heatmap_query(&self, year: i32, quarter: u8) {
+        let _ = self.db_tx.try_send(DbCommand::QueryHeatmap { year, quarter });
+    }
+
+    pub fn request_export_csv(
         &self,
-        range: &HistoryRange,
+        dest: PathBuf,
+        range: HistoryRange,
         granularity: PeriodGranularity,
-    ) -> netpulse_history::Result<HistorySummary> {
-        let now_utc = Utc::now().timestamp();
-        let tz_offset = Local::now().offset().local_minus_utc();
-        let mut hist = self.history.lock().unwrap();
-        hist.query_summary(range, granularity, now_utc, tz_offset)
+    ) {
+        let _ = self.db_tx.try_send(DbCommand::ExportCsv {
+            dest,
+            range,
+            granularity,
+        });
     }
 
-    pub fn query_quarter_heatmap(
+    pub fn request_backup(&self, dest: PathBuf) {
+        let _ = self.db_tx.try_send(DbCommand::Backup { dest });
+    }
+
+    pub fn request_restore(
+        &self,
+        src: PathBuf,
+        year: i32,
+        quarter: u8,
+        range: HistoryRange,
+        granularity: PeriodGranularity,
+    ) {
+        let _ = self.db_tx.try_send(DbCommand::Restore {
+            src,
+            year,
+            quarter,
+            range,
+            granularity,
+        });
+    }
+
+    pub fn request_clear_all(
         &self,
         year: i32,
         quarter: u8,
-    ) -> netpulse_history::Result<netpulse_history::QuarterHeatmapData> {
-        let mut hist = self.history.lock().unwrap();
-        hist.query_quarter_heatmap(year, quarter)
+        range: HistoryRange,
+        granularity: PeriodGranularity,
+    ) {
+        let _ = self.db_tx.try_send(DbCommand::ClearAll {
+            year,
+            quarter,
+            range,
+            granularity,
+        });
     }
 
-    /// Dedicated SQLite writer thread: decouples disk I/O from live telemetry sampling
-    /// so heavy queries or CSV exports never freeze the taskbar.
-    fn spawn_history_writer(rt: Arc<Self>, rx: mpsc::Receiver<SecondSample>) {
+    pub fn take_db_toast(&self) -> Option<String> {
+        self.last_db_toast.lock().unwrap().take()
+    }
+
+    fn set_db_toast(&self, msg: String) {
+        *self.last_db_toast.lock().unwrap() = Some(msg);
+        self.db_result_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Single-owner SQLite worker thread: zero mutex contention with UI or samplers.
+    fn spawn_db_worker(rt: Arc<Self>, mut store: HistoryStore, rx: mpsc::Receiver<DbCommand>) {
         thread::Builder::new()
-            .name("netpulse-history-writer".into())
+            .name("netpulse-db-worker".into())
             .spawn(move || {
+                rt.diagnostics.info("db-worker thread started");
                 let mut last_prune = Instant::now();
-                while let Ok(sample) = rx.recv() {
-                    if rt.shutdown.load(Ordering::Relaxed) {
+                while let Ok(cmd) = rx.recv() {
+                    if rt.shutdown.load(Ordering::Relaxed) && !matches!(cmd, DbCommand::Flush) {
                         break;
                     }
-                    let ts = sample.timestamp_utc;
-                    if let Ok(mut hist) = rt.history.lock() {
-                        let _ = hist.record(sample);
-                        if last_prune.elapsed() > Duration::from_secs(3600) {
-                            let _ = hist.prune_expired(ts);
-                            last_prune = Instant::now();
+                    let t0 = Instant::now();
+                    match cmd {
+                        DbCommand::Record(sample) => {
+                            let ts = sample.timestamp_utc;
+                            if let Err(e) = store.record(sample) {
+                                rt.diagnostics.warn(&format!("db record error: {e}"));
+                            }
+                            if last_prune.elapsed() > Duration::from_secs(3600) {
+                                let _ = store.prune_expired(ts);
+                                last_prune = Instant::now();
+                            }
+                            rt.diagnostics
+                                .last_db_write_us
+                                .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        }
+                        DbCommand::SetPolicy(p) => {
+                            store.set_policy(p);
+                        }
+                        DbCommand::Flush => {
+                            if let Err(e) = store.flush() {
+                                rt.diagnostics.warn(&format!("db flush error: {e}"));
+                            }
+                        }
+                        DbCommand::QuerySummary { range, granularity } => {
+                            let now_utc = Utc::now().timestamp();
+                            let tz = Local::now().offset().local_minus_utc();
+                            match store.query_summary(&range, granularity, now_utc, tz) {
+                                Ok(sum) => {
+                                    *rt.history_cache.write().unwrap() = Some(Arc::new(sum));
+                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
+                                }
+                                Err(e) => rt.diagnostics.warn(&format!("db query_summary error: {e}")),
+                            }
+                            rt.diagnostics
+                                .last_db_query_us
+                                .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        }
+                        DbCommand::QueryHeatmap { year, quarter } => {
+                            match store.query_quarter_heatmap(year, quarter) {
+                                Ok(hm) => {
+                                    *rt.heatmap_cache.write().unwrap() = Some(Arc::new(hm));
+                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
+                                }
+                                Err(e) => rt.diagnostics.warn(&format!("db heatmap error: {e}")),
+                            }
+                            rt.diagnostics
+                                .last_db_query_us
+                                .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        }
+                        DbCommand::ExportCsv {
+                            dest,
+                            range,
+                            granularity,
+                        } => {
+                            let now_utc = Utc::now().timestamp();
+                            let tz = Local::now().offset().local_minus_utc();
+                            let msg = match store.export_csv(&dest, &range, granularity, now_utc, tz)
+                            {
+                                Ok(n) => format!("已导出 {n} 条记录至 {}", dest.display()),
+                                Err(e) => format!("导出失败：{e}"),
+                            };
+                            rt.set_db_toast(msg);
+                        }
+                        DbCommand::Backup { dest } => {
+                            let msg = match store.backup_to(&dest) {
+                                Ok(()) => format!("已备份至 {}", dest.display()),
+                                Err(e) => format!("备份失败：{e}"),
+                            };
+                            rt.set_db_toast(msg);
+                        }
+                        DbCommand::Restore {
+                            src,
+                            year,
+                            quarter,
+                            range,
+                            granularity,
+                        } => {
+                            let msg = match store.restore_from(&src) {
+                                Ok(()) => {
+                                    let now_utc = Utc::now().timestamp();
+                                    let tz = Local::now().offset().local_minus_utc();
+                                    if let Ok(sum) =
+                                        store.query_summary(&range, granularity, now_utc, tz)
+                                    {
+                                        *rt.history_cache.write().unwrap() = Some(Arc::new(sum));
+                                    }
+                                    if let Ok(hm) = store.query_quarter_heatmap(year, quarter) {
+                                        *rt.heatmap_cache.write().unwrap() = Some(Arc::new(hm));
+                                    }
+                                    "已成功恢复历史数据库".into()
+                                }
+                                Err(e) => format!("恢复失败：{e}"),
+                            };
+                            rt.set_db_toast(msg);
+                        }
+                        DbCommand::ClearAll {
+                            year,
+                            quarter,
+                            range,
+                            granularity,
+                        } => {
+                            let msg = match store.clear_all() {
+                                Ok(()) => {
+                                    let now_utc = Utc::now().timestamp();
+                                    let tz = Local::now().offset().local_minus_utc();
+                                    if let Ok(sum) =
+                                        store.query_summary(&range, granularity, now_utc, tz)
+                                    {
+                                        *rt.history_cache.write().unwrap() = Some(Arc::new(sum));
+                                    }
+                                    if let Ok(hm) = store.query_quarter_heatmap(year, quarter) {
+                                        *rt.heatmap_cache.write().unwrap() = Some(Arc::new(hm));
+                                    }
+                                    "历史数据库已清空".into()
+                                }
+                                Err(e) => format!("清理失败：{e}"),
+                            };
+                            rt.set_db_toast(msg);
                         }
                     }
                 }
-                rt.flush_history();
+                let _ = store.flush();
+                rt.diagnostics.info("db-worker thread stopped cleanly");
             })
-            .expect("spawn netpulse-history-writer thread");
+            .expect("spawn netpulse-db-worker thread");
     }
 
-    /// Dedicated thermal probe thread so PDH thermal queries never stall CPU/network sampling.
+    /// Isolated hardware device sampler (GPU / VRAM / Disk / Battery).
+    /// A slow GPU or disk driver never stalls CPU/Memory/Network or Taskbar refresh.
+    fn spawn_hw_sampler(rt: Arc<Self>) {
+        thread::Builder::new()
+            .name("netpulse-hw-sampler".into())
+            .spawn(move || {
+                rt.diagnostics.info("hw-sampler thread started");
+                let mut hw_tracker = HardwareTracker::new();
+                while !rt.shutdown.load(Ordering::Relaxed) {
+                    let settings = rt.settings_snapshot();
+                    let main_open = rt.main_window_open.load(Ordering::Relaxed);
+                    let active = settings.active_collectors(main_open);
+                    let t0 = Instant::now();
+
+                    let hw = hw_tracker.sample_hardware(active.gpu, active.disk, active.battery);
+                    let elapsed_us = t0.elapsed().as_micros() as u64;
+                    rt.diagnostics
+                        .last_hw_duration_us
+                        .store(elapsed_us, Ordering::Relaxed);
+                    rt.diagnostics.hw_sample_count.fetch_add(1, Ordering::Relaxed);
+                    rt.diagnostics
+                        .last_hw_sample_utc
+                        .store(Utc::now().timestamp().max(0) as u64, Ordering::Relaxed);
+                    if elapsed_us > 1_500_000 {
+                        rt.diagnostics.warn(&format!(
+                            "slow hardware poll detected: {}ms",
+                            elapsed_us / 1000
+                        ));
+                    }
+
+                    let snap = Arc::new(HwDeviceSnapshot {
+                        cpu_name: hw.cpu.name.clone(),
+                        cpu_mhz: hw.cpu_mhz,
+                        cpu_power_w: hw.power.package.or(hw.power.cores),
+                        kernel_cpu_temp_c: hw
+                            .cpu_sensors
+                            .as_ref()
+                            .and_then(|s| s.package_celsius)
+                            .filter(|v| v.is_finite() && *v > 0.0 && *v < 150.0),
+                        gpus: hw.gpus,
+                        disks: hw.disks,
+                        batteries: hw.batteries,
+                    });
+                    *rt.hw_snapshot.write().unwrap() = snap;
+
+                    let interval_ms = settings.monitoring.interval_ms.clamp(500, 5000);
+                    let steps = (interval_ms / 100).max(5);
+                    for _ in 0..steps {
+                        if rt.shutdown.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                rt.diagnostics.info("hw-sampler thread stopped cleanly");
+            })
+            .expect("spawn netpulse-hw-sampler thread");
+    }
+
+    /// Dedicated thermal probe thread so PDH thermal queries never stall fast sampling.
     fn spawn_thermal_prober(rt: Arc<Self>) {
         thread::Builder::new()
             .name("netpulse-thermal".into())
@@ -272,34 +582,31 @@ impl AppRuntime {
             .expect("spawn netpulse-thermal thread");
     }
 
-    fn spawn_sampler(rt: Arc<Self>, hist_tx: Sender<SecondSample>, initial_today: (u64, u64)) {
+    /// Single interruptible fast sampler (CPU/Mem + Raw Network Byte Counters).
+    /// Runs in <1ms per tick, wakes immediately on interval change, never freezes.
+    fn spawn_fast_sampler(rt: Arc<Self>, initial_today: (u64, u64)) {
         thread::Builder::new()
-            .name("netpulse-sampler".into())
+            .name("netpulse-fast-sampler".into())
             .spawn(move || {
                 let mut sys_tracker = SystemTracker::new();
-                let mut hw_tracker = HardwareTracker::new();
                 let mut net_proc = NetworkRateProcessor::new();
                 let mut last_tick = Instant::now();
                 let mut today_date = Local::now().format("%Y-%m-%d").to_string();
                 let mut today_tx = initial_today.0;
                 let mut today_rx = initial_today.1;
 
-                // Prime system CPU counter baseline
                 let _ = sys_tracker.sample();
-                rt.log_sampler_event("sampler thread started");
+                rt.diagnostics.info("fast-sampler thread started");
                 let mut seen_wake_seq = *rt.sampler_wake.0.lock().unwrap();
 
                 while !rt.shutdown.load(Ordering::Relaxed) {
                     let interval_ms = rt
-                        .settings
-                        .read()
-                        .unwrap()
+                        .settings_snapshot()
                         .monitoring
                         .interval_ms
                         .clamp(500, 5000);
                     let interval = Duration::from_millis(interval_ms as u64);
 
-                    // Interruptible wait: immediately wakes up when interval changes or on shutdown.
                     {
                         let (lock, cvar) = &rt.sampler_wake;
                         let guard = lock.lock().unwrap();
@@ -314,32 +621,20 @@ impl AppRuntime {
                         break;
                     }
 
-                    let settings = rt.settings.read().unwrap().clone();
-                    let now_inst = Instant::now();
-                    let dt = now_inst.duration_since(last_tick).as_secs_f64();
-                    // Guard against back-to-back <60ms wakeups from rapid clicks
+                    let t0 = Instant::now();
+                    let settings = rt.settings_snapshot();
+                    let mut dt = t0.duration_since(last_tick).as_secs_f64();
                     if dt < 0.06 {
                         thread::sleep(Duration::from_millis(60));
+                        dt = Instant::now().duration_since(last_tick).as_secs_f64();
                     }
-                    let now_inst = Instant::now();
-                    let dt = now_inst.duration_since(last_tick).as_secs_f64();
-                    last_tick = now_inst;
+                    last_tick = Instant::now();
 
                     if rt.power_resumed.swap(false, Ordering::SeqCst) {
                         net_proc.notify_power_resume();
                     }
 
-                    let main_open = rt.main_window_open.load(Ordering::Relaxed);
-                    let active = settings.active_collectors(main_open);
-
                     let sys = sys_tracker.sample();
-                    let hw = hw_tracker.sample_hardware(
-                        active.gpu,
-                        active.disk,
-                        active.battery,
-                    );
-
-                    // Collect raw network adapters and run Clash/VPN dedup + spike filter
                     let (raw_nics, best_route_id) = collect_raw_adapters();
                     let net_agg = net_proc.process(
                         &raw_nics,
@@ -354,7 +649,6 @@ impl AppRuntime {
                         settings.monitoring.download_fixed_max_bps,
                     );
 
-                    // Track today's cumulative bytes lock-free in memory
                     let cur_date = Local::now().format("%Y-%m-%d").to_string();
                     if cur_date != today_date {
                         today_date = cur_date;
@@ -364,7 +658,8 @@ impl AppRuntime {
                     today_tx = today_tx.saturating_add(net_agg.tx_bytes_delta);
                     today_rx = today_rx.saturating_add(net_agg.rx_bytes_delta);
 
-                    // Select GPU
+                    let hw = Arc::clone(&rt.hw_snapshot.read().unwrap());
+
                     let chosen_gpu = if !settings.monitoring.selected_gpu.is_empty() {
                         hw.gpus
                             .iter()
@@ -376,8 +671,7 @@ impl AppRuntime {
                             .find(|g| !g.info.intel_integrated)
                             .or_else(|| hw.gpus.first())
                     };
-
-                    let (gpu_usage, gpu_temp, gpu_clock, gpu_power, vram_usage, vram_used, vram_total) =
+                    let (gpu_usage, gpu_temp, gpu_power, vram_usage, vram_used, vram_total) =
                         if let Some(g) = chosen_gpu {
                             let v_pct = if g.info.dedicated_total > 0 {
                                 Some(
@@ -391,17 +685,15 @@ impl AppRuntime {
                             (
                                 Some(g.util),
                                 g.temperature,
-                                g.clock_mhz,
                                 g.board_power,
                                 v_pct,
                                 g.dedicated_used,
                                 g.info.dedicated_total,
                             )
                         } else {
-                            (None, None, None, None, None, 0, 0)
+                            (None, None, None, None, 0, 0)
                         };
 
-                    // Select Disk
                     let chosen_disk = if !settings.monitoring.selected_disk.is_empty() {
                         hw.disks
                             .iter()
@@ -410,32 +702,24 @@ impl AppRuntime {
                     } else {
                         hw.disks.first()
                     };
-                    let (disk_usage, disk_temp, disk_read, disk_write) = if let Some(d) = chosen_disk {
-                        (d.active, d.temperature, d.read.unwrap_or(0), d.write.unwrap_or(0))
-                    } else {
-                        (None, None, 0, 0)
-                    };
+                    let (disk_usage, disk_temp, disk_read, disk_write) =
+                        if let Some(d) = chosen_disk {
+                            (d.active, d.temperature, d.read.unwrap_or(0), d.write.unwrap_or(0))
+                        } else {
+                            (None, None, 0, 0)
+                        };
 
                     let battery_pct = hw.batteries.first().map(|b| b.percent);
-
                     let mem_usage = if sys.mem_total > 0 {
                         ((sys.mem_used as f64 / sys.mem_total as f64) * 100.0).clamp(0.0, 100.0)
                             as f32
                     } else {
                         0.0
                     };
-
-                    // CPU temperature: prefer Argus kernel sensors; fallback to async PDH thermal thread
                     let cpu_temp_c = hw
-                        .cpu_sensors
-                        .as_ref()
-                        .and_then(|s| s.package_celsius)
-                        .filter(|v| v.is_finite() && *v > 0.0 && *v < 150.0)
+                        .kernel_cpu_temp_c
                         .or_else(|| *rt.thermal_c.lock().unwrap());
 
-                    let cpu_power_w = hw.power.package.or(hw.power.cores);
-
-                    // Non-blocking enqueue to SQLite history writer thread
                     let now_utc = Utc::now().timestamp();
                     let tz_offset = Local::now().offset().local_minus_utc();
                     let sec_sample = SecondSample {
@@ -469,48 +753,59 @@ impl AppRuntime {
                         total_tx_bps: net_agg.tx_bps,
                         total_rx_bps: net_agg.rx_bps,
                     };
-                    let _ = hist_tx.send(sec_sample);
+
+                    if let Err(TrySendError::Full(_)) = rt.db_tx.try_send(DbCommand::Record(sec_sample))
+                    {
+                        rt.diagnostics.db_queue_dropped.fetch_add(1, Ordering::Relaxed);
+                    }
 
                     let latency = *rt.latency.lock().unwrap();
-
-                    let snapshot = LiveTelemetry {
-                        cpu_name: hw.cpu.name.clone(),
+                    let snapshot = Arc::new(LiveTelemetry {
+                        cpu_name: hw.cpu_name.clone(),
                         cpu_usage: sys.cpu,
                         cpu_mhz: hw.cpu_mhz,
                         cpu_temp_c,
-                        cpu_power_w,
+                        cpu_power_w: hw.cpu_power_w,
                         mem_used_bytes: sys.mem_used,
                         mem_total_bytes: sys.mem_total,
                         mem_avail_bytes: sys.mem_available,
                         mem_usage_pct: mem_usage,
-                        gpus: hw.gpus,
+                        gpus: hw.gpus.clone(),
                         active_gpu_usage: gpu_usage,
                         active_gpu_temp_c: gpu_temp,
-                        active_gpu_clock_mhz: gpu_clock,
                         active_gpu_power_w: gpu_power,
                         active_vram_usage: vram_usage,
                         active_vram_used_bytes: vram_used,
                         active_vram_total_bytes: vram_total,
-                        disks: hw.disks,
+                        disks: hw.disks.clone(),
                         active_disk_usage: disk_usage,
                         active_disk_temp_c: disk_temp,
                         active_disk_read_bps: disk_read,
                         active_disk_write_bps: disk_write,
-                        batteries: hw.batteries,
+                        batteries: hw.batteries.clone(),
                         battery_pct,
                         network: net_agg,
                         latency,
                         today_tx_bytes: today_tx,
                         today_rx_bytes: today_rx,
-                    };
+                        sampled_at_utc: now_utc,
+                    });
 
                     *rt.live.write().unwrap() = snapshot;
-                    rt.last_sample_utc.store(now_utc as u64, Ordering::Release);
+                    rt.diagnostics
+                        .last_fast_duration_us
+                        .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    rt.diagnostics
+                        .last_fast_sample_utc
+                        .store(now_utc.max(0) as u64, Ordering::Relaxed);
+                    rt.diagnostics
+                        .fast_sample_count
+                        .fetch_add(1, Ordering::Relaxed);
                     rt.live_gen.fetch_add(1, Ordering::Release);
                 }
-                rt.log_sampler_event("sampler thread stopped cleanly");
+                rt.diagnostics.info("fast-sampler thread stopped cleanly");
             })
-            .expect("spawn netpulse-sampler thread");
+            .expect("spawn netpulse-fast-sampler thread");
     }
 
     fn spawn_latency_prober(rt: Arc<Self>) {
@@ -519,13 +814,9 @@ impl AppRuntime {
             .spawn(move || {
                 let mut window = LatencyWindow::new(20);
                 while !rt.shutdown.load(Ordering::Relaxed) {
-                    let (enabled, target) = {
-                        let s = rt.settings.read().unwrap();
-                        (
-                            s.monitoring.latency_probe_enabled,
-                            s.monitoring.latency_probe_target.clone(),
-                        )
-                    };
+                    let settings = rt.settings_snapshot();
+                    let enabled = settings.monitoring.latency_probe_enabled;
+                    let target = settings.monitoring.latency_probe_target.clone();
                     if enabled && !target.trim().is_empty() {
                         let rtt = probe_ipv4_icmp(&target, 1500);
                         window.record(rtt);

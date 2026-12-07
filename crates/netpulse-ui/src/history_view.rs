@@ -1,6 +1,11 @@
-//! History statistics page with GitHub-style Quarterly Calendar Heatmap,
-//! compact summary cards, selected-day detail panel, hardware & NIC breakdowns,
-//! and collapsible history table. Strictly zero line charts and zero fabricated data.
+//! History statistics page:
+//! - Clean header with range filter & CSV export (no internal technical jargon)
+//! - Cumulative Upload / Download / Total cards
+//! - Horizontally centered 3-month Quarterly Calendar Heatmap with grouped Year/Quarter/Metric
+//!   controls, integrated bottom quarter KPIs, legend & hover tooltip
+//! - Structured Selected-Day detail card (Row 1: Date + Duration, Row 2: Total/Up/Down, Row 3: Peak Up/Down)
+//! - Fixed-column-width Hardware historical stats + NIC traffic distribution (hides zero-traffic NICs by default)
+//! - Collapsible history table. All queries run asynchronously on `netpulse-db-worker`.
 
 #![cfg(windows)]
 
@@ -46,9 +51,12 @@ pub fn render_history_page(
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
+    let summary_opt = this.runtime.history_cache.read().unwrap().clone();
+    let heatmap_opt = this.runtime.heatmap_cache.read().unwrap().clone();
+
     let mut root = div().flex().flex_col().gap(px(CARD_GAP));
 
-    // 1. Header + Time range filter + Export button (wrapped cleanly, never squeezes title)
+    // 1. Clean page header + time filter + CSV export
     let ranges = [
         HistoryRange::Today,
         HistoryRange::Yesterday,
@@ -71,7 +79,7 @@ pub fn render_history_page(
             tokens,
             cx.listener(move |this, _, _, cx| {
                 this.history_range = r.clone();
-                this.refresh_history_cache();
+                this.request_history_refresh();
                 cx.notify();
             }),
         ));
@@ -86,23 +94,11 @@ pub fn render_history_page(
             .gap_3()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(24.0))
-                            .line_height(px(30.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(tokens.text_primary))
-                            .child("历史统计"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(tokens.text_secondary))
-                            .child("所有数据均来自本地 SQLite 真实记录，未运行期间不模拟填充"),
-                    ),
+                    .text_size(px(24.0))
+                    .line_height(px(30.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(tokens.text_primary))
+                    .child("历史统计"),
             )
             .child(
                 div()
@@ -111,13 +107,13 @@ pub fn render_history_page(
                     .gap_2()
                     .child(fluent_button(
                         "hist-refresh",
-                        "刷新数据",
+                        "刷新",
                         false,
                         false,
                         tokens,
                         cx.listener(|this, _, _, cx| {
-                            this.refresh_history_cache();
-                            this.refresh_heatmap_cache();
+                            this.request_history_refresh();
+                            this.request_heatmap_refresh();
                             cx.notify();
                         }),
                     ))
@@ -133,19 +129,12 @@ pub fn render_history_page(
                                 .add_filter("CSV 表格", &["csv"])
                                 .save_file()
                             {
-                                let now = chrono::Utc::now().timestamp();
-                                let tz = Local::now().offset().local_minus_utc();
-                                let res = this.runtime.history.lock().unwrap().export_csv(
-                                    &dest,
-                                    &this.history_range,
+                                this.runtime.request_export_csv(
+                                    dest,
+                                    this.history_range.clone(),
                                     this.history_granularity,
-                                    now,
-                                    tz,
                                 );
-                                this.status_toast = Some(match res {
-                                    Ok(n) => format!("已导出 {n} 条记录至 {}", dest.display()),
-                                    Err(e) => format!("导出失败：{e}"),
-                                });
+                                this.status_toast = Some("正在后台导出 CSV...".into());
                                 cx.notify();
                             }
                         }),
@@ -169,7 +158,7 @@ pub fn render_history_page(
     }
 
     // 2. Cumulative Upload / Download / Total Traffic cards
-    if let Some(summary) = &this.history_cache {
+    if let Some(summary) = &summary_opt {
         let (avg_up_v, avg_up_u) =
             format_speed(summary.network.avg_tx_bps, settings.monitoring.speed_unit);
         let (avg_dn_v, avg_dn_u) =
@@ -212,57 +201,33 @@ pub fn render_history_page(
         );
     }
 
-    // 3. Quarterly Traffic Heatmap card (GitHub blocks + real 3-month calendar)
-    if let Some(hm) = &this.heatmap_cache {
+    // 3. Centered Quarterly Traffic Heatmap (with integrated bottom quarter stats)
+    if let Some(hm) = &heatmap_opt {
         root = root.child(render_quarterly_heatmap(this, hm, settings, tokens, cx));
-
-        // 4. Monitored days, Daily average, Single-day peak cards
-        let peak_sub = hm
-            .peak_day_date
-            .as_ref()
-            .map(|d| format!("发生于 {d}"))
-            .unwrap_or_else(|| "本季度暂无记录".into());
-        root = root.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(CARD_GAP))
-                .child(stat_card(
-                    "本季度有效监测天数",
-                    format!("{} 天", hm.monitored_days),
-                    format!("{} 年第 {} 季度真实入库天数", hm.year, hm.quarter),
-                    tokens.accent,
-                    tokens,
-                ))
-                .child(stat_card(
-                    "本季度日均流量",
-                    format_bytes(hm.avg_daily_bytes),
-                    "仅按有效监测天数计算".into(),
-                    tokens.download,
-                    tokens,
-                ))
-                .child(stat_card(
-                    "本季度单日最高流量",
-                    format_bytes(hm.peak_day_bytes),
-                    peak_sub,
-                    tokens.upload,
-                    tokens,
-                )),
-        );
-
-        // 5. Selected date detail panel (inline below heatmap, no large modal)
+        // 4. Structured Selected-Day detail card
         root = root.child(render_selected_day_detail(this, hm, settings, tokens));
     }
 
-    // 6. Hardware historical stats (avg and max shown separately, no long slash concatenation)
-    //    + Per-NIC traffic distribution
-    if let Some(summary) = &this.history_cache {
-        root = root.child(render_hardware_and_nic_history(summary, tokens));
-        // 7. Collapsible history detail table
+    // 5. Fixed-column Hardware history + NIC traffic distribution (hides zero-traffic NICs by default)
+    if let Some(summary) = &summary_opt {
+        root = root.child(render_hardware_and_nic_history(this, summary, tokens, cx));
+        // 6. Collapsible history detail table
         root = root.child(render_collapsible_table(this, summary, tokens, cx));
     }
 
     root
+}
+
+fn control_group(tokens: &DesignTokens) -> Div {
+    div()
+        .p(px(3.0))
+        .rounded(px(CTRL_RADIUS))
+        .bg(rgb(tokens.surface_subtle))
+        .border_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .items_center()
+        .gap(px(2.0))
 }
 
 fn render_quarterly_heatmap(
@@ -275,8 +240,6 @@ fn render_quarterly_heatmap(
     let today_naive = Local::now().date_naive();
     let metric = this.heatmap_metric;
     let levels = tokens.heatmap_levels(metric);
-
-    // Unified quarter scale ceiling
     let quarter_max = hm
         .days
         .values()
@@ -289,54 +252,8 @@ fn render_quarterly_heatmap(
     let quarter = hm.quarter;
     let start_month = (quarter - 1) as u32 * 3 + 1;
 
-    // Toolbar: year stepper + Q1..Q4 + metric selector
-    let mut q_btns = div().flex().items_center().gap_1();
-    for q in 1u8..=4 {
-        q_btns = q_btns.child(fluent_button(
-            ("hm-q", q as usize),
-            match q {
-                1 => "Q1",
-                2 => "Q2",
-                3 => "Q3",
-                _ => "Q4",
-            },
-            quarter == q,
-            false,
-            tokens,
-            cx.listener(move |this, _, _, cx| {
-                this.heatmap_quarter = q;
-                this.refresh_heatmap_cache();
-                cx.notify();
-            }),
-        ));
-    }
-
-    let mut m_btns = div().flex().items_center().gap_1();
-    for (idx, m) in [
-        HeatmapMetric::Total,
-        HeatmapMetric::Upload,
-        HeatmapMetric::Download,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        m_btns = m_btns.child(fluent_button(
-            ("hm-metric", idx),
-            m.label_zh(),
-            metric == m,
-            false,
-            tokens,
-            cx.listener(move |this, _, _, cx| {
-                this.heatmap_metric = m;
-                cx.notify();
-            }),
-        ));
-    }
-
-    let year_ctl = div()
-        .flex()
-        .items_center()
-        .gap_1()
+    // Distinct grouped selectors: [Year] [Quarter] [Metric]
+    let year_group = control_group(tokens)
         .child(fluent_button(
             "hm-year-prev",
             "‹",
@@ -345,14 +262,14 @@ fn render_quarterly_heatmap(
             tokens,
             cx.listener(|this, _, _, cx| {
                 this.heatmap_year -= 1;
-                this.refresh_heatmap_cache();
+                this.request_heatmap_refresh();
                 cx.notify();
             }),
         ))
         .child(
             div()
                 .px_2()
-                .text_size(px(13.0))
+                .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(tokens.text_primary))
                 .child(format!("{year} 年")),
@@ -365,37 +282,88 @@ fn render_quarterly_heatmap(
             tokens,
             cx.listener(|this, _, _, cx| {
                 this.heatmap_year += 1;
-                this.refresh_heatmap_cache();
+                this.request_heatmap_refresh();
                 cx.notify();
             }),
         ));
 
-    // Three months grouped side-by-side in a single card (28 DIP spacing, wraps gracefully)
-    let mut months_row = div().flex().flex_wrap().gap(px(28.0)).pt_2();
+    let mut q_group = control_group(tokens);
+    for q in 1u8..=4 {
+        q_group = q_group.child(fluent_button(
+            ("hm-q", q as usize),
+            match q {
+                1 => "Q1",
+                2 => "Q2",
+                3 => "Q3",
+                _ => "Q4",
+            },
+            quarter == q,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.heatmap_quarter = q;
+                this.request_heatmap_refresh();
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut m_group = control_group(tokens);
+    for (idx, m) in [
+        HeatmapMetric::Total,
+        HeatmapMetric::Upload,
+        HeatmapMetric::Download,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        m_group = m_group.child(fluent_button(
+            ("hm-metric", idx),
+            m.label_zh(),
+            metric == m,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.heatmap_metric = m;
+                cx.notify();
+            }),
+        ));
+    }
+
+    // Horizontally centered 3-month calendar grid (equal-width months, centered titles, legible weekdays)
+    let mut months_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(28.0))
+        .py_2();
+
     for offset in 0..3u32 {
         let month = start_month + offset;
         let first_day = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today_naive);
         let leading_blanks = first_day.weekday().num_days_from_monday() as usize;
         let num_days = days_in_month(year, month) as usize;
 
-        let mut weekday_hdr = div().flex().gap(px(4.0));
+        let mut weekday_hdr = div().flex().gap(px(5.0));
         for wd in WEEKDAYS {
             weekday_hdr = weekday_hdr.child(
                 div()
                     .w(px(20.0))
                     .text_center()
-                    .text_size(px(10.0))
-                    .text_color(rgb(tokens.text_muted))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(tokens.text_secondary))
                     .child(wd),
             );
         }
 
-        let mut weeks_col = div().flex().flex_col().gap(px(4.0));
+        let mut weeks_col = div().flex().flex_col().gap(px(5.0));
         let total_cells = leading_blanks + num_days;
         let num_rows = total_cells.div_ceil(7);
 
         for row_idx in 0..num_rows {
-            let mut week_row = div().flex().gap(px(4.0));
+            let mut week_row = div().flex().gap(px(5.0));
             for col_idx in 0..7 {
                 let cell_i = row_idx * 7 + col_idx;
                 if cell_i < leading_blanks || cell_i >= leading_blanks + num_days {
@@ -409,15 +377,15 @@ fn render_quarterly_heatmap(
                 let is_selected = this.selected_heatmap_date.as_deref() == Some(date_str.as_str());
                 let is_hovered = this.hovered_heatmap_date.as_deref() == Some(date_str.as_str());
 
-                let cell_bg = if is_future {
-                    tokens.heatmap_future()
+                let (cell_bg, has_subtle_border) = if is_future {
+                    (tokens.heatmap_future(), true)
                 } else if let Some(rec) = hm.days.get(&date_str) {
                     let v = metric_value_for(rec, metric);
                     if v == 0 {
-                        tokens.heatmap_zero()
+                        (tokens.heatmap_zero(), true)
                     } else {
                         let ratio = (v as f64) / (quarter_max as f64);
-                        if ratio < 0.25 {
+                        let col = if ratio < 0.25 {
                             levels[0]
                         } else if ratio < 0.50 {
                             levels[1]
@@ -425,17 +393,18 @@ fn render_quarterly_heatmap(
                             levels[2]
                         } else {
                             levels[3]
-                        }
+                        };
+                        (col, false)
                     }
                 } else {
-                    tokens.heatmap_nodata()
+                    (tokens.heatmap_nodata(), true)
                 };
 
                 let border_col = if is_selected {
                     tokens.text_primary
                 } else if is_hovered {
                     tokens.accent
-                } else if is_future {
+                } else if has_subtle_border {
                     tokens.border_subtle
                 } else {
                     cell_bg
@@ -476,12 +445,16 @@ fn render_quarterly_heatmap(
 
         months_row = months_row.child(
             div()
+                .w(px(170.0))
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .w_full()
+                        .text_center()
+                        .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(tokens.text_primary))
                         .child(format!("{month} 月")),
@@ -491,7 +464,7 @@ fn render_quarterly_heatmap(
         );
     }
 
-    // Hover tooltip strip (shows live details when hovering any calendar date)
+    // Hover tooltip line
     let tooltip_text = if let Some(hdate) = &this.hovered_heatmap_date {
         if let Some(rec) = hm.days.get(hdate) {
             let (up_max_v, up_max_u) =
@@ -499,7 +472,7 @@ fn render_quarterly_heatmap(
             let (dn_max_v, dn_max_u) =
                 format_speed(rec.max_rx_bps, settings.monitoring.speed_unit);
             format!(
-                "{}  |  总流量 {}  ·  上传 {}  ·  下载 {}  ·  监测 {}  ·  峰值 ↑{}{} / ↓{}{}",
+                "{}  ·  总流量 {}  |  上传 {}  |  下载 {}  |  监测 {}  |  峰值 ↑{}{} / ↓{}{}",
                 rec.date,
                 format_bytes(rec.total_bytes),
                 format_bytes(rec.tx_bytes),
@@ -511,37 +484,50 @@ fn render_quarterly_heatmap(
                 dn_max_u
             )
         } else {
-            format!("{hdate}  |  未采集（程序当日未运行或无记录）")
+            format!("{hdate}  ·  未采集（当日无监测记录）")
         }
     } else {
-        "悬浮热力块查看当日流量详情，单击固定下方明细面板".into()
+        "悬浮日期方块查看当日明细，单击锁定下方详情".into()
     };
 
-    // Legend bar: gradient + explicit status indicators
-    let legend = div()
+    // Integrated bottom quarter summary bar (replaces 3 separate large cards)
+    let peak_label = hm
+        .peak_day_date
+        .as_ref()
+        .map(|d| format!("{} ({})", format_bytes(hm.peak_day_bytes), d))
+        .unwrap_or_else(|| "暂无记录".into());
+
+    let quarter_stats_bar = div()
+        .w_full()
+        .pt_3()
+        .border_t_1()
+        .border_color(rgb(tokens.border_subtle))
         .flex()
         .flex_wrap()
         .justify_between()
         .items_center()
-        .gap_3()
-        .pt_2()
-        .border_t_1()
-        .border_color(rgb(tokens.border_subtle))
+        .gap_4()
         .child(
             div()
-                .text_size(px(12.0))
-                .text_color(rgb(tokens.text_secondary))
-                .child(tooltip_text),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_6()
+                .child(inline_kpi("有效监测天数", format!("{} 天", hm.monitored_days), tokens))
+                .child(inline_kpi("日均流量", format_bytes(hm.avg_daily_bytes), tokens))
+                .child(inline_kpi("单日最高流量", peak_label, tokens)),
         )
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_3()
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(rgb(tokens.text_secondary))
                 .child(legend_swatch(tokens.heatmap_nodata(), "未采集", tokens))
                 .child(legend_swatch(tokens.heatmap_zero(), "零流量", tokens))
+                .child(legend_swatch(tokens.heatmap_future(), "未来日期", tokens))
                 .child(
                     div()
                         .flex()
@@ -571,7 +557,7 @@ fn render_quarterly_heatmap(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .text_size(px(16.0))
@@ -584,7 +570,7 @@ fn render_quarterly_heatmap(
                                 .text_size(px(12.0))
                                 .text_color(rgb(tokens.text_secondary))
                                 .child(format!(
-                                    "{year} 年第 {quarter} 季度 · 按统一量程分级展示每日{}",
+                                    "{year} 年第 {quarter} 季度 · 每日{}分布",
                                     metric.label_zh()
                                 )),
                         ),
@@ -595,13 +581,42 @@ fn render_quarterly_heatmap(
                         .flex_wrap()
                         .items_center()
                         .gap_2()
-                        .child(year_ctl)
-                        .child(q_btns)
-                        .child(m_btns),
+                        .child(year_group)
+                        .child(q_group)
+                        .child(m_group),
                 ),
         )
         .child(months_row)
-        .child(legend)
+        .child(
+            div()
+                .w_full()
+                .text_center()
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_secondary))
+                .child(tooltip_text),
+        )
+        .child(quarter_stats_bar)
+}
+
+fn inline_kpi(label: &'static str, value: String, tokens: &DesignTokens) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap_2()
+        .whitespace_nowrap()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_secondary))
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(tokens.text_primary))
+                .child(value),
+        )
 }
 
 fn legend_swatch(color: u32, label: &'static str, tokens: &DesignTokens) -> Div {
@@ -621,6 +636,10 @@ fn legend_swatch(color: u32, label: &'static str, tokens: &DesignTokens) -> Div 
         .child(label)
 }
 
+/// Selected-day detail panel:
+/// Row 1: Date + Effective monitored duration
+/// Row 2: Equal-width 3 columns: Total / Upload / Download (never wraps a single orphan item)
+/// Row 3: Equal-width 2 columns: Peak Upload Speed / Peak Download Speed
 fn render_selected_day_detail(
     this: &NetPulseWindow,
     hm: &QuarterHeatmapData,
@@ -632,8 +651,8 @@ fn render_selected_day_detail(
         .clone()
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
 
-    let mut card = section_card(tokens).flex().flex_col().gap_3().child(
-        div()
+    let Some(rec) = hm.days.get(&date_key) else {
+        return section_card(tokens)
             .flex()
             .justify_between()
             .items_center()
@@ -642,68 +661,96 @@ fn render_selected_day_detail(
                     .text_size(px(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tokens.text_primary))
-                    .child(format!("选中日期详情 · {date_key}")),
-            ),
-    );
+                    .child(format!("选中日期 · {date_key}")),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("当日无采集记录"),
+            );
+    };
 
-    if let Some(rec) = hm.days.get(&date_key) {
-        let (up_max_v, up_max_u) = format_speed(rec.max_tx_bps, settings.monitoring.speed_unit);
-        let (dn_max_v, dn_max_u) = format_speed(rec.max_rx_bps, settings.monitoring.speed_unit);
+    let (up_max_v, up_max_u) = format_speed(rec.max_tx_bps, settings.monitoring.speed_unit);
+    let (dn_max_v, dn_max_u) = format_speed(rec.max_rx_bps, settings.monitoring.speed_unit);
 
-        card = card.child(
+    section_card(tokens)
+        .flex()
+        .flex_col()
+        .gap_3()
+        // Row 1: Date + Duration
+        .child(
             div()
                 .flex()
-                .flex_wrap()
-                .gap_4()
-                .child(kv_block("总流量", format_bytes(rec.total_bytes), tokens.accent, tokens))
-                .child(kv_block("上传流量", format_bytes(rec.tx_bytes), tokens.upload, tokens))
-                .child(kv_block("下载流量", format_bytes(rec.rx_bytes), tokens.download, tokens))
-                .child(kv_block(
-                    "有效监测时长",
-                    format_duration_zh(rec.covered_seconds),
-                    tokens.text_primary,
-                    tokens,
-                ))
-                .child(kv_block(
-                    "最高上传速率",
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.text_primary))
+                        .child(format!("日期详情 · {date_key}")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(format!(
+                            "有效监测时长：{}",
+                            format_duration_zh(rec.covered_seconds)
+                        )),
+                ),
+        )
+        // Row 2: Equal-width 3 columns (Total / Upload / Download)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .gap_3()
+                .child(detail_cell("总流量", format_bytes(rec.total_bytes), tokens.accent, tokens))
+                .child(detail_cell("上传流量", format_bytes(rec.tx_bytes), tokens.upload, tokens))
+                .child(detail_cell("下载流量", format_bytes(rec.rx_bytes), tokens.download, tokens)),
+        )
+        // Row 3: Equal-width 2 columns (Peak Upload / Peak Download)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .gap_3()
+                .child(detail_cell(
+                    "上传峰值速率",
                     format!("{up_max_v} {up_max_u}"),
                     tokens.upload,
                     tokens,
                 ))
-                .child(kv_block(
-                    "最高下载速率",
+                .child(detail_cell(
+                    "下载峰值速率",
                     format!("{dn_max_v} {dn_max_u}"),
                     tokens.download,
                     tokens,
                 )),
-        );
-    } else {
-        card = card.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(rgb(tokens.text_muted))
-                .child("该日期在本地数据库中没有采集记录（程序未运行或尚未到达该日期）。"),
-        );
-    }
-
-    card
+        )
 }
 
-fn kv_block(label: &str, value: String, accent: u32, tokens: &DesignTokens) -> Div {
+fn detail_cell(label: &str, value: String, accent: u32, tokens: &DesignTokens) -> Div {
     div()
-        .min_w(px(120.0))
+        .flex_1()
+        .px_3()
+        .py_2()
+        .rounded(px(CTRL_RADIUS))
+        .bg(rgb(tokens.surface_subtle))
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(2.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(rgb(tokens.text_secondary))
                 .child(label.to_string()),
         )
         .child(
             div()
-                .text_size(px(15.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(accent))
                 .child(value),
@@ -711,8 +758,10 @@ fn kv_block(label: &str, value: String, accent: u32, tokens: &DesignTokens) -> D
 }
 
 fn render_hardware_and_nic_history(
+    this: &NetPulseWindow,
     summary: &HistorySummary,
     tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
     let hw = &summary.hardware;
     let hw_items = [
@@ -724,27 +773,44 @@ fn render_hardware_and_nic_history(
         ("磁盘温度", hw.disk_temp.avg, hw.disk_temp.max, "°C", tokens.disk),
     ];
 
+    // Fixed-width columns for Hardware History (Name | Avg | Max)
     let mut hw_card = section_card(tokens)
         .flex_1()
         .min_w(px(300.0))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_2()
         .child(
             div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(tokens.text_primary))
-                .child("硬件历史统计"),
+                .flex()
+                .justify_between()
+                .items_center()
+                .pb_1()
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.text_primary))
+                        .child("硬件历史统计"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .text_size(px(11.0))
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(div().w(px(72.0)).text_right().child("均值"))
+                        .child(div().w(px(72.0)).text_right().child("峰值")),
+                ),
         );
 
     for (name, avg, max, unit, accent) in hw_items {
         let avg_str = avg
-            .map(|v| format!("均值 {v:.1}{unit}"))
-            .unwrap_or_else(|| "均值 N/A".into());
+            .map(|v| format!("{v:.1}{unit}"))
+            .unwrap_or_else(|| "N/A".into());
         let max_str = max
-            .map(|v| format!("峰值 {v:.1}{unit}"))
-            .unwrap_or_else(|| "峰值 N/A".into());
+            .map(|v| format!("{v:.1}{unit}"))
+            .unwrap_or_else(|| "N/A".into());
         let ratio = if unit == "%" {
             avg.unwrap_or(0.0) / 100.0
         } else {
@@ -754,15 +820,16 @@ fn render_hardware_and_nic_history(
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(4.0))
                 .child(
                     div()
                         .flex()
                         .justify_between()
                         .items_center()
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .child(
                             div()
+                                .w(px(100.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(tokens.text_primary))
                                 .child(name),
@@ -771,8 +838,29 @@ fn render_hardware_and_nic_history(
                             div()
                                 .flex()
                                 .gap_3()
-                                .child(div().text_color(rgb(tokens.text_secondary)).child(avg_str))
-                                .child(div().text_color(rgb(tokens.text_primary)).child(max_str)),
+                                .child(
+                                    div()
+                                        .w(px(72.0))
+                                        .text_right()
+                                        .text_color(rgb(if avg.is_some() {
+                                            tokens.text_secondary
+                                        } else {
+                                            tokens.text_muted
+                                        }))
+                                        .child(avg_str),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(72.0))
+                                        .text_right()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if max.is_some() {
+                                            tokens.text_primary
+                                        } else {
+                                            tokens.text_muted
+                                        }))
+                                        .child(max_str),
+                                ),
                         ),
                 )
                 .child(progress_bar(
@@ -784,42 +872,70 @@ fn render_hardware_and_nic_history(
         );
     }
 
+    // NIC traffic distribution: hides zero-traffic adapters by default with toggle to expand all
+    let show_zero = this.show_zero_traffic_nics;
+    let visible_nics: Vec<_> = summary
+        .per_nic
+        .iter()
+        .filter(|n| show_zero || n.total_bytes > 0)
+        .collect();
+    let hidden_count = summary.per_nic.len().saturating_sub(visible_nics.len());
+
+    let mut nic_header = div().flex().justify_between().items_center().child(
+        div()
+            .text_size(px(16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(tokens.text_primary))
+            .child("网卡流量分布"),
+    );
+    if hidden_count > 0 || show_zero {
+        nic_header = nic_header.child(fluent_button(
+            "nic-toggle-zero",
+            if show_zero {
+                "隐藏零流量网卡"
+            } else {
+                "展开全部网卡"
+            },
+            false,
+            false,
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                this.show_zero_traffic_nics = !this.show_zero_traffic_nics;
+                cx.notify();
+            }),
+        ));
+    }
+
     let mut nic_card = section_card(tokens)
         .flex_1()
         .min_w(px(280.0))
         .flex()
         .flex_col()
         .gap_3()
-        .child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(tokens.text_primary))
-                .child("网卡流量分布"),
-        );
+        .child(nic_header);
 
-    if summary.per_nic.is_empty() {
+    if visible_nics.is_empty() {
         nic_card = nic_card.child(
             div()
                 .text_size(px(13.0))
                 .text_color(rgb(tokens.text_muted))
-                .child("当前筛选区间暂无网卡流量记录"),
+                .child("当前时间范围内暂无活跃网卡流量"),
         );
     } else {
         let total_all = summary.network.total_bytes.max(1) as f32;
-        for nic in &summary.per_nic {
+        for nic in visible_nics {
             let ratio = (nic.total_bytes as f32 / total_all).clamp(0.0, 1.0);
             nic_card = nic_card.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(4.0))
                     .child(
                         div()
                             .flex()
                             .justify_between()
                             .items_center()
-                            .text_size(px(12.0))
+                            .text_size(px(12.5))
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
@@ -857,7 +973,7 @@ fn render_collapsible_table(
 ) -> impl IntoElement {
     let expanded = this.history_table_expanded;
 
-    let mut gran_bar = div().flex().items_center().gap_1();
+    let mut gran_bar = control_group(tokens);
     for (g, label) in [
         (PeriodGranularity::Day, "按日"),
         (PeriodGranularity::Month, "按月"),
@@ -871,7 +987,7 @@ fn render_collapsible_table(
             tokens,
             cx.listener(move |this, _, _, cx| {
                 this.history_granularity = g;
-                this.refresh_history_cache();
+                this.request_history_refresh();
                 cx.notify();
             }),
         ));
@@ -887,7 +1003,7 @@ fn render_collapsible_table(
                     .text_size(px(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tokens.text_primary))
-                    .child(format!("历史明细表（共 {} 条）", summary.periods.len())),
+                    .child(format!("历史明细（{} 条）", summary.periods.len())),
             )
             .child(
                 div()

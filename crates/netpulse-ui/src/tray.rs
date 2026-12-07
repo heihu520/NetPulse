@@ -200,7 +200,7 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayState) {
     let Ok(menu) = CreatePopupMenu() else {
         return;
     };
-    let settings = state.runtime.settings.read().unwrap().clone();
+    let settings = state.runtime.settings_snapshot();
 
     let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_MAIN, w!("打开 NetPulse 主窗口"));
     let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_HISTORY, w!("历史数据统计"));

@@ -52,6 +52,9 @@ struct TaskbarState {
     animating: bool,
     last_live_gen: u64,
     last_settings_gen: u64,
+    cached_dark: bool,
+    cached_hide: bool,
+    last_shell_probe: Instant,
     dragging: bool,
     drag_start_x: i32,
     drag_start_offset_dip: i32,
@@ -119,6 +122,9 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>) {
         animating: true,
         last_live_gen: 0,
         last_settings_gen: 0,
+        cached_dark: true,
+        cached_hide: false,
+        last_shell_probe: Instant::now() - Duration::from_secs(5),
         dragging: false,
         drag_start_x: 0,
         drag_start_offset_dip: 0,
@@ -355,7 +361,7 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
         return;
     }
 
-    let settings = state.runtime.settings.read().unwrap().clone();
+    let settings = state.runtime.settings_snapshot();
 
     // Dynamically sync WS_EX_TRANSPARENT with settings.taskbar.mouse_passthrough
     let cur_ex = WINDOW_EX_STYLE(GetWindowLongW(state.hwnd, GWL_EXSTYLE) as u32);
@@ -375,7 +381,14 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
         return;
     }
 
-    if should_hide_widget(&settings, tray_rect) {
+    // Throttle Shell / registry queries to 500ms instead of running at 120Hz every frame
+    if state.last_shell_probe.elapsed() >= Duration::from_millis(500) {
+        state.cached_hide = should_hide_widget(&settings, tray_rect);
+        state.cached_dark = crate::system_integration::taskbar_uses_dark_theme();
+        state.last_shell_probe = Instant::now();
+    }
+
+    if state.cached_hide {
         let _ = ShowWindow(state.hwnd, SW_HIDE);
         return;
     }
@@ -386,11 +399,8 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
     let tray_h = (tray_rect.bottom - tray_rect.top).max(1);
     let bar_height_dip = tray_h as f32 / scale;
 
-    let live = state.runtime.live.read().unwrap().to_taskbar_telemetry();
-    // Taskbar widget ALWAYS adapts independently to the Windows taskbar's own light/dark
-    // theme (`SystemUsesLightTheme`), so switching the main window to Light mode never
-    // creates a washed-out white strip on a dark taskbar.
-    let is_dark = crate::system_integration::taskbar_uses_dark_theme();
+    let live = state.runtime.live_snapshot().to_taskbar_telemetry();
+    let is_dark = state.cached_dark;
     let plan = build_taskbar_layout(&settings, &live, is_dark, bar_height_dip);
 
     if plan.total_width_dip <= 1.0 {

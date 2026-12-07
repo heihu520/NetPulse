@@ -15,7 +15,7 @@ use gpui_kit::*;
 use netpulse_core::{
     NetPulseSettings, NicSelectionMode, TemperatureUnit, format_bytes, format_speed,
 };
-use netpulse_history::{HistoryRange, HistorySummary, PeriodGranularity, QuarterHeatmapData};
+use netpulse_history::{HistoryRange, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,7 +29,9 @@ use crate::design::{
 use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry};
 use crate::settings_view::{SettingsTab, render_settings_page};
-use crate::system_integration::{apply_window_backdrop, resolve_dark_mode};
+use crate::system_integration::{
+    apply_window_backdrop, apply_window_icon_once, resolve_dark_mode,
+};
 use crate::tray::TrayCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,16 +76,16 @@ impl NavPage {
 pub struct NetPulseWindow {
     pub runtime: Arc<AppRuntime>,
     hwnd: Option<isize>,
+    last_applied_dark: Option<bool>,
     pub page: NavPage,
     pub settings_tab: SettingsTab,
     pub history_range: HistoryRange,
     pub history_granularity: PeriodGranularity,
-    pub history_cache: Option<HistorySummary>,
     pub history_table_expanded: bool,
+    pub show_zero_traffic_nics: bool,
     pub heatmap_year: i32,
     pub heatmap_quarter: u8,
     pub heatmap_metric: HeatmapMetric,
-    pub heatmap_cache: Option<QuarterHeatmapData>,
     pub selected_heatmap_date: Option<String>,
     pub hovered_heatmap_date: Option<String>,
     pub confirm_clear_history: bool,
@@ -100,7 +102,7 @@ impl NetPulseWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let initial_dark = {
-            let s = runtime.settings.read().unwrap();
+            let s = runtime.settings_snapshot();
             resolve_dark_mode(s.display.theme, false)
         };
         let mut raw_hwnd = None;
@@ -109,6 +111,7 @@ impl NetPulseWindow {
         {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
+            apply_window_icon_once(hwnd);
             apply_window_backdrop(hwnd, initial_dark, false);
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
@@ -132,19 +135,19 @@ impl NetPulseWindow {
         let cur_quarter = ((now.month() - 1) / 3 + 1) as u8;
         let today_str = now.format("%Y-%m-%d").to_string();
 
-        let mut view = Self {
+        let view = Self {
             runtime,
             hwnd: raw_hwnd,
+            last_applied_dark: Some(initial_dark),
             page: NavPage::Overview,
             settings_tab: SettingsTab::Display,
             history_range: HistoryRange::Today,
             history_granularity: PeriodGranularity::Day,
-            history_cache: None,
             history_table_expanded: false,
+            show_zero_traffic_nics: false,
             heatmap_year: cur_year,
             heatmap_quarter: cur_quarter,
             heatmap_metric: HeatmapMetric::Total,
-            heatmap_cache: None,
             selected_heatmap_date: Some(today_str),
             hovered_heatmap_date: None,
             confirm_clear_history: false,
@@ -152,11 +155,14 @@ impl NetPulseWindow {
             status_toast: None,
             tray_rx: Some(tray_rx),
         };
-        view.refresh_history_cache();
-        view.refresh_heatmap_cache();
+        view.request_history_refresh();
+        view.request_heatmap_refresh();
 
-        // Snappy UI refresh + tray command polling (300ms); never hits SQLite every tick!
+        // Coalesced UI refresh loop (300ms): zero blocking DB calls on UI thread!
         cx.spawn(async move |this, cx| {
+            let mut last_live_gen = 0u64;
+            let mut last_settings_gen = 0u64;
+            let mut last_db_gen = 0u64;
             let mut tick_count: u32 = 0;
             loop {
                 cx.background_executor()
@@ -168,6 +174,7 @@ impl NetPulseWindow {
                         cx.quit();
                         return false;
                     }
+                    let mut need_notify = false;
                     let mut cmds = Vec::new();
                     if let Some(rx) = &this.tray_rx {
                         while let Ok(cmd) = rx.try_recv() {
@@ -175,6 +182,7 @@ impl NetPulseWindow {
                         }
                     }
                     for cmd in cmds {
+                        need_notify = true;
                         match cmd {
                             TrayCommand::OpenOverview => {
                                 this.page = NavPage::Overview;
@@ -182,8 +190,8 @@ impl NetPulseWindow {
                             }
                             TrayCommand::OpenHistory => {
                                 this.page = NavPage::History;
-                                this.refresh_history_cache();
-                                this.refresh_heatmap_cache();
+                                this.request_history_refresh();
+                                this.request_heatmap_refresh();
                                 this.reveal_window(cx);
                             }
                             TrayCommand::OpenSettings => {
@@ -193,17 +201,36 @@ impl NetPulseWindow {
                             TrayCommand::ExitApp => {
                                 this.runtime.flush_history();
                                 this.runtime.shutdown.store(true, Ordering::SeqCst);
+                                this.runtime.wake_sampler();
                                 cx.quit();
                                 return false;
                             }
                         }
                     }
-                    // Refresh SQLite history view gently (every ~15s) only while on History page
-                    if this.page == NavPage::History && tick_count % 50 == 0 {
-                        this.refresh_history_cache();
-                        this.refresh_heatmap_cache();
+
+                    if let Some(toast) = this.runtime.take_db_toast() {
+                        this.status_toast = Some(toast);
+                        need_notify = true;
                     }
-                    cx.notify();
+
+                    let lg = this.runtime.live_gen.load(Ordering::Acquire);
+                    let sg = this.runtime.settings_gen.load(Ordering::Acquire);
+                    let dg = this.runtime.db_result_gen.load(Ordering::Acquire);
+                    if lg != last_live_gen || sg != last_settings_gen || dg != last_db_gen {
+                        last_live_gen = lg;
+                        last_settings_gen = sg;
+                        last_db_gen = dg;
+                        need_notify = true;
+                    }
+
+                    // Async refresh every ~30s while viewing History (never blocks UI)
+                    if this.page == NavPage::History && tick_count % 100 == 0 {
+                        this.request_history_refresh();
+                        this.request_heatmap_refresh();
+                    }
+                    if need_notify {
+                        cx.notify();
+                    }
                     true
                 });
                 if !keep_going.unwrap_or(false) {
@@ -229,22 +256,14 @@ impl NetPulseWindow {
         cx.activate(true);
     }
 
-    pub fn refresh_history_cache(&mut self) {
-        if let Ok(summary) = self
-            .runtime
-            .query_history(&self.history_range, self.history_granularity)
-        {
-            self.history_cache = Some(summary);
-        }
+    pub fn request_history_refresh(&self) {
+        self.runtime
+            .request_history_query(self.history_range.clone(), self.history_granularity);
     }
 
-    pub fn refresh_heatmap_cache(&mut self) {
-        if let Ok(hm) = self
-            .runtime
-            .query_quarter_heatmap(self.heatmap_year, self.heatmap_quarter)
-        {
-            self.heatmap_cache = Some(hm);
-        }
+    pub fn request_heatmap_refresh(&self) {
+        self.runtime
+            .request_heatmap_query(self.heatmap_year, self.heatmap_quarter);
     }
 
     fn render_sidebar(&self, tokens: &DesignTokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -321,8 +340,8 @@ impl NetPulseWindow {
                         this.page = page;
                         this.status_toast = None;
                         if page == NavPage::History {
-                            this.refresh_history_cache();
-                            this.refresh_heatmap_cache();
+                            this.request_history_refresh();
+                            this.request_heatmap_refresh();
                         }
                         cx.notify();
                     }))
@@ -348,25 +367,40 @@ impl NetPulseWindow {
             );
         }
 
-        // Compact lock & passthrough indicator pills at bottom-left
-        let settings = self.runtime.settings.read().unwrap();
+        // Compact lock, passthrough & staleness indicator pills at bottom-left
+        let settings = self.runtime.settings_snapshot();
         let passthrough = settings.taskbar.mouse_passthrough;
         let locked = settings.taskbar.lock_position;
-        drop(settings);
+        let stale = self.runtime.is_data_stale();
 
-        nav.child(
-            div()
-                .mt_auto()
-                .px_2()
-                .pt_3()
-                .border_t_1()
-                .border_color(rgb(tokens.border_subtle))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(status_indicator("穿透", passthrough, tokens))
-                .child(status_indicator("锁定", locked, tokens)),
-        )
+        let mut footer = div()
+            .mt_auto()
+            .px_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(tokens.border_subtle))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(status_indicator("穿透", passthrough, tokens))
+            .child(status_indicator("锁定", locked, tokens));
+
+        if stale {
+            footer = footer.child(
+                div()
+                    .mt_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(tokens.danger))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xFFFFFF))
+                    .child("采样数据已过期"),
+            );
+        }
+
+        nav.child(footer)
     }
 
     fn render_overview(
@@ -1110,12 +1144,16 @@ fn fmt_temp_parts(c: Option<f32>, unit: TemperatureUnit) -> (String, &'static st
 
 impl Render for NetPulseWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self.runtime.settings.read().unwrap().clone();
-        let live = self.runtime.live.read().unwrap().clone();
+        let settings = self.runtime.settings_snapshot();
+        let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        if let Some(raw) = self.hwnd {
+        // Only update DWM dark-mode backdrop when theme actually changes (zero per-frame Win32 calls)
+        if self.last_applied_dark != Some(tokens.dark)
+            && let Some(raw) = self.hwnd
+        {
             apply_window_backdrop(HWND(raw as *mut _), tokens.dark, false);
+            self.last_applied_dark = Some(tokens.dark);
         }
 
         let content: AnyElement = match self.page {
