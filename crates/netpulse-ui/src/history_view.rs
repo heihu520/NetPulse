@@ -1,0 +1,964 @@
+//! History statistics page with GitHub-style Quarterly Calendar Heatmap,
+//! compact summary cards, selected-day detail panel, hardware & NIC breakdowns,
+//! and collapsible history table. Strictly zero line charts and zero fabricated data.
+
+#![cfg(windows)]
+
+use chrono::{Datelike, Local, NaiveDate};
+use gpui_kit::*;
+use netpulse_core::{NetPulseSettings, format_bytes, format_speed};
+use netpulse_history::{
+    HeatmapDayRecord, HistoryRange, HistorySummary, PeriodGranularity, QuarterHeatmapData,
+};
+
+use crate::design::{
+    CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, fluent_button, format_duration_zh,
+    progress_bar, range_label_zh, section_card, stat_card,
+};
+use crate::main_window::NetPulseWindow;
+
+const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let next = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    };
+    let cur = NaiveDate::from_ymd_opt(year, month, 1);
+    match (cur, next) {
+        (Some(c), Some(n)) => (n - c).num_days() as u32,
+        _ => 30,
+    }
+}
+
+fn metric_value_for(rec: &HeatmapDayRecord, metric: HeatmapMetric) -> u64 {
+    match metric {
+        HeatmapMetric::Total => rec.total_bytes,
+        HeatmapMetric::Upload => rec.tx_bytes,
+        HeatmapMetric::Download => rec.rx_bytes,
+    }
+}
+
+pub fn render_history_page(
+    this: &NetPulseWindow,
+    settings: &NetPulseSettings,
+    tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
+) -> impl IntoElement {
+    let mut root = div().flex().flex_col().gap(px(CARD_GAP));
+
+    // 1. Header + Time range filter + Export button (wrapped cleanly, never squeezes title)
+    let ranges = [
+        HistoryRange::Today,
+        HistoryRange::Yesterday,
+        HistoryRange::Last7Days,
+        HistoryRange::ThisWeek,
+        HistoryRange::ThisMonth,
+        HistoryRange::ThisYear,
+        HistoryRange::AllTime,
+    ];
+
+    let mut range_bar = div().flex().flex_wrap().items_center().gap_2();
+    for (idx, r) in ranges.into_iter().enumerate() {
+        let active = this.history_range == r;
+        let label = range_label_zh(&r);
+        range_bar = range_bar.child(fluent_button(
+            ("hist-range", idx),
+            label,
+            active,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.history_range = r.clone();
+                this.refresh_history_cache();
+                cx.notify();
+            }),
+        ));
+    }
+
+    root = root.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(24.0))
+                            .line_height(px(30.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(tokens.text_primary))
+                            .child("历史统计"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(tokens.text_secondary))
+                            .child("所有数据均来自本地 SQLite 真实记录，未运行期间不模拟填充"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(fluent_button(
+                        "hist-refresh",
+                        "刷新数据",
+                        false,
+                        false,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            this.refresh_history_cache();
+                            this.refresh_heatmap_cache();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(fluent_button(
+                        "hist-export-csv",
+                        "导出 CSV",
+                        true,
+                        false,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .set_file_name("netpulse_history.csv")
+                                .add_filter("CSV 表格", &["csv"])
+                                .save_file()
+                            {
+                                let now = chrono::Utc::now().timestamp();
+                                let tz = Local::now().offset().local_minus_utc();
+                                let res = this.runtime.history.lock().unwrap().export_csv(
+                                    &dest,
+                                    &this.history_range,
+                                    this.history_granularity,
+                                    now,
+                                    tz,
+                                );
+                                this.status_toast = Some(match res {
+                                    Ok(n) => format!("已导出 {n} 条记录至 {}", dest.display()),
+                                    Err(e) => format!("导出失败：{e}"),
+                                });
+                                cx.notify();
+                            }
+                        }),
+                    )),
+            ),
+    );
+
+    root = root.child(range_bar);
+
+    if let Some(msg) = &this.status_toast {
+        root = root.child(
+            div()
+                .px_3()
+                .py_2()
+                .rounded(px(CTRL_RADIUS))
+                .bg(rgb(tokens.nav_active_bg))
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_primary))
+                .child(msg.clone()),
+        );
+    }
+
+    // 2. Cumulative Upload / Download / Total Traffic cards
+    if let Some(summary) = &this.history_cache {
+        let (avg_up_v, avg_up_u) =
+            format_speed(summary.network.avg_tx_bps, settings.monitoring.speed_unit);
+        let (avg_dn_v, avg_dn_u) =
+            format_speed(summary.network.avg_rx_bps, settings.monitoring.speed_unit);
+        let (max_up_v, max_up_u) =
+            format_speed(summary.network.max_tx_bps, settings.monitoring.speed_unit);
+        let (max_dn_v, max_dn_u) =
+            format_speed(summary.network.max_rx_bps, settings.monitoring.speed_unit);
+
+        root = root.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(CARD_GAP))
+                .child(stat_card(
+                    "累计上传",
+                    format_bytes(summary.network.total_tx_bytes),
+                    format!("均速 {avg_up_v} {avg_up_u} · 峰值 {max_up_v} {max_up_u}"),
+                    tokens.upload,
+                    tokens,
+                ))
+                .child(stat_card(
+                    "累计下载",
+                    format_bytes(summary.network.total_rx_bytes),
+                    format!("均速 {avg_dn_v} {avg_dn_u} · 峰值 {max_dn_v} {max_dn_u}"),
+                    tokens.download,
+                    tokens,
+                ))
+                .child(stat_card(
+                    "总流量",
+                    format_bytes(summary.network.total_bytes),
+                    format!(
+                        "{} · 有效监测 {}",
+                        range_label_zh(&this.history_range),
+                        format_duration_zh(summary.coverage.covered_seconds)
+                    ),
+                    tokens.accent,
+                    tokens,
+                )),
+        );
+    }
+
+    // 3. Quarterly Traffic Heatmap card (GitHub blocks + real 3-month calendar)
+    if let Some(hm) = &this.heatmap_cache {
+        root = root.child(render_quarterly_heatmap(this, hm, settings, tokens, cx));
+
+        // 4. Monitored days, Daily average, Single-day peak cards
+        let peak_sub = hm
+            .peak_day_date
+            .as_ref()
+            .map(|d| format!("发生于 {d}"))
+            .unwrap_or_else(|| "本季度暂无记录".into());
+        root = root.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(CARD_GAP))
+                .child(stat_card(
+                    "本季度有效监测天数",
+                    format!("{} 天", hm.monitored_days),
+                    format!("{} 年第 {} 季度真实入库天数", hm.year, hm.quarter),
+                    tokens.accent,
+                    tokens,
+                ))
+                .child(stat_card(
+                    "本季度日均流量",
+                    format_bytes(hm.avg_daily_bytes),
+                    "仅按有效监测天数计算".into(),
+                    tokens.download,
+                    tokens,
+                ))
+                .child(stat_card(
+                    "本季度单日最高流量",
+                    format_bytes(hm.peak_day_bytes),
+                    peak_sub,
+                    tokens.upload,
+                    tokens,
+                )),
+        );
+
+        // 5. Selected date detail panel (inline below heatmap, no large modal)
+        root = root.child(render_selected_day_detail(this, hm, settings, tokens));
+    }
+
+    // 6. Hardware historical stats (avg and max shown separately, no long slash concatenation)
+    //    + Per-NIC traffic distribution
+    if let Some(summary) = &this.history_cache {
+        root = root.child(render_hardware_and_nic_history(summary, tokens));
+        // 7. Collapsible history detail table
+        root = root.child(render_collapsible_table(this, summary, tokens, cx));
+    }
+
+    root
+}
+
+fn render_quarterly_heatmap(
+    this: &NetPulseWindow,
+    hm: &QuarterHeatmapData,
+    settings: &NetPulseSettings,
+    tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
+) -> impl IntoElement {
+    let today_naive = Local::now().date_naive();
+    let metric = this.heatmap_metric;
+    let levels = tokens.heatmap_levels(metric);
+
+    // Unified quarter scale ceiling
+    let quarter_max = hm
+        .days
+        .values()
+        .map(|d| metric_value_for(d, metric))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+
+    let year = hm.year;
+    let quarter = hm.quarter;
+    let start_month = (quarter - 1) as u32 * 3 + 1;
+
+    // Toolbar: year stepper + Q1..Q4 + metric selector
+    let mut q_btns = div().flex().items_center().gap_1();
+    for q in 1u8..=4 {
+        q_btns = q_btns.child(fluent_button(
+            ("hm-q", q as usize),
+            match q {
+                1 => "Q1",
+                2 => "Q2",
+                3 => "Q3",
+                _ => "Q4",
+            },
+            quarter == q,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.heatmap_quarter = q;
+                this.refresh_heatmap_cache();
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut m_btns = div().flex().items_center().gap_1();
+    for (idx, m) in [
+        HeatmapMetric::Total,
+        HeatmapMetric::Upload,
+        HeatmapMetric::Download,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        m_btns = m_btns.child(fluent_button(
+            ("hm-metric", idx),
+            m.label_zh(),
+            metric == m,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.heatmap_metric = m;
+                cx.notify();
+            }),
+        ));
+    }
+
+    let year_ctl = div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(fluent_button(
+            "hm-year-prev",
+            "‹",
+            false,
+            false,
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                this.heatmap_year -= 1;
+                this.refresh_heatmap_cache();
+                cx.notify();
+            }),
+        ))
+        .child(
+            div()
+                .px_2()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(tokens.text_primary))
+                .child(format!("{year} 年")),
+        )
+        .child(fluent_button(
+            "hm-year-next",
+            "›",
+            false,
+            false,
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                this.heatmap_year += 1;
+                this.refresh_heatmap_cache();
+                cx.notify();
+            }),
+        ));
+
+    // Three months grouped side-by-side in a single card (28 DIP spacing, wraps gracefully)
+    let mut months_row = div().flex().flex_wrap().gap(px(28.0)).pt_2();
+    for offset in 0..3u32 {
+        let month = start_month + offset;
+        let first_day = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today_naive);
+        let leading_blanks = first_day.weekday().num_days_from_monday() as usize;
+        let num_days = days_in_month(year, month) as usize;
+
+        let mut weekday_hdr = div().flex().gap(px(4.0));
+        for wd in WEEKDAYS {
+            weekday_hdr = weekday_hdr.child(
+                div()
+                    .w(px(20.0))
+                    .text_center()
+                    .text_size(px(10.0))
+                    .text_color(rgb(tokens.text_muted))
+                    .child(wd),
+            );
+        }
+
+        let mut weeks_col = div().flex().flex_col().gap(px(4.0));
+        let total_cells = leading_blanks + num_days;
+        let num_rows = total_cells.div_ceil(7);
+
+        for row_idx in 0..num_rows {
+            let mut week_row = div().flex().gap(px(4.0));
+            for col_idx in 0..7 {
+                let cell_i = row_idx * 7 + col_idx;
+                if cell_i < leading_blanks || cell_i >= leading_blanks + num_days {
+                    week_row = week_row.child(div().w(px(20.0)).h(px(20.0)));
+                    continue;
+                }
+                let day_num = (cell_i - leading_blanks + 1) as u32;
+                let date = NaiveDate::from_ymd_opt(year, month, day_num).unwrap_or(today_naive);
+                let date_str = date.format("%Y-%m-%d").to_string();
+                let is_future = date > today_naive;
+                let is_selected = this.selected_heatmap_date.as_deref() == Some(date_str.as_str());
+                let is_hovered = this.hovered_heatmap_date.as_deref() == Some(date_str.as_str());
+
+                let cell_bg = if is_future {
+                    tokens.heatmap_future()
+                } else if let Some(rec) = hm.days.get(&date_str) {
+                    let v = metric_value_for(rec, metric);
+                    if v == 0 {
+                        tokens.heatmap_zero()
+                    } else {
+                        let ratio = (v as f64) / (quarter_max as f64);
+                        if ratio < 0.25 {
+                            levels[0]
+                        } else if ratio < 0.50 {
+                            levels[1]
+                        } else if ratio < 0.78 {
+                            levels[2]
+                        } else {
+                            levels[3]
+                        }
+                    }
+                } else {
+                    tokens.heatmap_nodata()
+                };
+
+                let border_col = if is_selected {
+                    tokens.text_primary
+                } else if is_hovered {
+                    tokens.accent
+                } else if is_future {
+                    tokens.border_subtle
+                } else {
+                    cell_bg
+                };
+
+                let date_for_click = date_str.clone();
+                let date_for_hover = date_str.clone();
+                let cell_id = (year as usize) * 10000 + (month as usize) * 100 + (day_num as usize);
+
+                week_row = week_row.child(
+                    div()
+                        .id(("hm-cell", cell_id))
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(cell_bg))
+                        .border_1()
+                        .border_color(rgb(border_col))
+                        .cursor_pointer()
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.hovered_heatmap_date = Some(date_for_hover.clone());
+                            } else if this.hovered_heatmap_date.as_deref()
+                                == Some(date_for_hover.as_str())
+                            {
+                                this.hovered_heatmap_date = None;
+                            }
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_heatmap_date = Some(date_for_click.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+            weeks_col = weeks_col.child(week_row);
+        }
+
+        months_row = months_row.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.text_primary))
+                        .child(format!("{month} 月")),
+                )
+                .child(weekday_hdr)
+                .child(weeks_col),
+        );
+    }
+
+    // Hover tooltip strip (shows live details when hovering any calendar date)
+    let tooltip_text = if let Some(hdate) = &this.hovered_heatmap_date {
+        if let Some(rec) = hm.days.get(hdate) {
+            let (up_max_v, up_max_u) =
+                format_speed(rec.max_tx_bps, settings.monitoring.speed_unit);
+            let (dn_max_v, dn_max_u) =
+                format_speed(rec.max_rx_bps, settings.monitoring.speed_unit);
+            format!(
+                "{}  |  总流量 {}  ·  上传 {}  ·  下载 {}  ·  监测 {}  ·  峰值 ↑{}{} / ↓{}{}",
+                rec.date,
+                format_bytes(rec.total_bytes),
+                format_bytes(rec.tx_bytes),
+                format_bytes(rec.rx_bytes),
+                format_duration_zh(rec.covered_seconds),
+                up_max_v,
+                up_max_u,
+                dn_max_v,
+                dn_max_u
+            )
+        } else {
+            format!("{hdate}  |  未采集（程序当日未运行或无记录）")
+        }
+    } else {
+        "悬浮热力块查看当日流量详情，单击固定下方明细面板".into()
+    };
+
+    // Legend bar: gradient + explicit status indicators
+    let legend = div()
+        .flex()
+        .flex_wrap()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .pt_2()
+        .border_t_1()
+        .border_color(rgb(tokens.border_subtle))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_secondary))
+                .child(tooltip_text),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_size(px(11.0))
+                .text_color(rgb(tokens.text_secondary))
+                .child(legend_swatch(tokens.heatmap_nodata(), "未采集", tokens))
+                .child(legend_swatch(tokens.heatmap_zero(), "零流量", tokens))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child("少")
+                        .child(div().w(px(12.0)).h(px(12.0)).rounded(px(3.0)).bg(rgb(levels[0])))
+                        .child(div().w(px(12.0)).h(px(12.0)).rounded(px(3.0)).bg(rgb(levels[1])))
+                        .child(div().w(px(12.0)).h(px(12.0)).rounded(px(3.0)).bg(rgb(levels[2])))
+                        .child(div().w(px(12.0)).h(px(12.0)).rounded(px(3.0)).bg(rgb(levels[3])))
+                        .child("多"),
+                ),
+        );
+
+    section_card(tokens)
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child("季度流量热力图"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(tokens.text_secondary))
+                                .child(format!(
+                                    "{year} 年第 {quarter} 季度 · 按统一量程分级展示每日{}",
+                                    metric.label_zh()
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(year_ctl)
+                        .child(q_btns)
+                        .child(m_btns),
+                ),
+        )
+        .child(months_row)
+        .child(legend)
+}
+
+fn legend_swatch(color: u32, label: &'static str, tokens: &DesignTokens) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .w(px(12.0))
+                .h(px(12.0))
+                .rounded(px(3.0))
+                .bg(rgb(color))
+                .border_1()
+                .border_color(rgb(tokens.border_subtle)),
+        )
+        .child(label)
+}
+
+fn render_selected_day_detail(
+    this: &NetPulseWindow,
+    hm: &QuarterHeatmapData,
+    settings: &NetPulseSettings,
+    tokens: &DesignTokens,
+) -> impl IntoElement {
+    let date_key = this
+        .selected_heatmap_date
+        .clone()
+        .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
+
+    let mut card = section_card(tokens).flex().flex_col().gap_3().child(
+        div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(tokens.text_primary))
+                    .child(format!("选中日期详情 · {date_key}")),
+            ),
+    );
+
+    if let Some(rec) = hm.days.get(&date_key) {
+        let (up_max_v, up_max_u) = format_speed(rec.max_tx_bps, settings.monitoring.speed_unit);
+        let (dn_max_v, dn_max_u) = format_speed(rec.max_rx_bps, settings.monitoring.speed_unit);
+
+        card = card.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_4()
+                .child(kv_block("总流量", format_bytes(rec.total_bytes), tokens.accent, tokens))
+                .child(kv_block("上传流量", format_bytes(rec.tx_bytes), tokens.upload, tokens))
+                .child(kv_block("下载流量", format_bytes(rec.rx_bytes), tokens.download, tokens))
+                .child(kv_block(
+                    "有效监测时长",
+                    format_duration_zh(rec.covered_seconds),
+                    tokens.text_primary,
+                    tokens,
+                ))
+                .child(kv_block(
+                    "最高上传速率",
+                    format!("{up_max_v} {up_max_u}"),
+                    tokens.upload,
+                    tokens,
+                ))
+                .child(kv_block(
+                    "最高下载速率",
+                    format!("{dn_max_v} {dn_max_u}"),
+                    tokens.download,
+                    tokens,
+                )),
+        );
+    } else {
+        card = card.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(rgb(tokens.text_muted))
+                .child("该日期在本地数据库中没有采集记录（程序未运行或尚未到达该日期）。"),
+        );
+    }
+
+    card
+}
+
+fn kv_block(label: &str, value: String, accent: u32, tokens: &DesignTokens) -> Div {
+    div()
+        .min_w(px(120.0))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(tokens.text_secondary))
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(accent))
+                .child(value),
+        )
+}
+
+fn render_hardware_and_nic_history(
+    summary: &HistorySummary,
+    tokens: &DesignTokens,
+) -> impl IntoElement {
+    let hw = &summary.hardware;
+    let hw_items = [
+        ("CPU 使用率", hw.cpu_usage.avg, hw.cpu_usage.max, "%", tokens.cpu),
+        ("CPU 温度", hw.cpu_temp.avg, hw.cpu_temp.max, "°C", tokens.cpu_temp),
+        ("内存使用率", hw.memory_usage.avg, hw.memory_usage.max, "%", tokens.mem),
+        ("GPU 使用率", hw.gpu_usage.avg, hw.gpu_usage.max, "%", tokens.gpu),
+        ("显存占用率", hw.vram_usage.avg, hw.vram_usage.max, "%", tokens.vram),
+        ("磁盘温度", hw.disk_temp.avg, hw.disk_temp.max, "°C", tokens.disk),
+    ];
+
+    let mut hw_card = section_card(tokens)
+        .flex_1()
+        .min_w(px(300.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(tokens.text_primary))
+                .child("硬件历史统计"),
+        );
+
+    for (name, avg, max, unit, accent) in hw_items {
+        let avg_str = avg
+            .map(|v| format!("均值 {v:.1}{unit}"))
+            .unwrap_or_else(|| "均值 N/A".into());
+        let max_str = max
+            .map(|v| format!("峰值 {v:.1}{unit}"))
+            .unwrap_or_else(|| "峰值 N/A".into());
+        let ratio = if unit == "%" {
+            avg.unwrap_or(0.0) / 100.0
+        } else {
+            ((avg.unwrap_or(25.0) - 25.0) / 75.0).clamp(0.0, 1.0)
+        };
+        hw_card = hw_card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_primary))
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(div().text_color(rgb(tokens.text_secondary)).child(avg_str))
+                                .child(div().text_color(rgb(tokens.text_primary)).child(max_str)),
+                        ),
+                )
+                .child(progress_bar(
+                    if avg.is_some() { ratio } else { 0.0 },
+                    accent,
+                    3.0,
+                    tokens,
+                )),
+        );
+    }
+
+    let mut nic_card = section_card(tokens)
+        .flex_1()
+        .min_w(px(280.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(tokens.text_primary))
+                .child("网卡流量分布"),
+        );
+
+    if summary.per_nic.is_empty() {
+        nic_card = nic_card.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(rgb(tokens.text_muted))
+                .child("当前筛选区间暂无网卡流量记录"),
+        );
+    } else {
+        let total_all = summary.network.total_bytes.max(1) as f32;
+        for nic in &summary.per_nic {
+            let ratio = (nic.total_bytes as f32 / total_all).clamp(0.0, 1.0);
+            nic_card = nic_card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .text_size(px(12.0))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(tokens.text_primary))
+                                    .child(nic.nic_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(tokens.text_secondary))
+                                    .child(format!(
+                                        "{} ({:.0}%)",
+                                        format_bytes(nic.total_bytes),
+                                        ratio * 100.0
+                                    )),
+                            ),
+                    )
+                    .child(progress_bar(ratio, tokens.download, 4.0, tokens)),
+            );
+        }
+    }
+
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(CARD_GAP))
+        .child(hw_card)
+        .child(nic_card)
+}
+
+fn render_collapsible_table(
+    this: &NetPulseWindow,
+    summary: &HistorySummary,
+    tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
+) -> impl IntoElement {
+    let expanded = this.history_table_expanded;
+
+    let mut gran_bar = div().flex().items_center().gap_1();
+    for (g, label) in [
+        (PeriodGranularity::Day, "按日"),
+        (PeriodGranularity::Month, "按月"),
+        (PeriodGranularity::Year, "按年"),
+    ] {
+        gran_bar = gran_bar.child(fluent_button(
+            ("hist-gran", g as usize),
+            label,
+            this.history_granularity == g,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.history_granularity = g;
+                this.refresh_history_cache();
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut card = section_card(tokens).flex().flex_col().gap_3().child(
+        div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(tokens.text_primary))
+                    .child(format!("历史明细表（共 {} 条）", summary.periods.len())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(gran_bar)
+                    .child(fluent_button(
+                        "hist-toggle-table",
+                        if expanded { "收起明细" } else { "展开明细" },
+                        false,
+                        false,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            this.history_table_expanded = !this.history_table_expanded;
+                            cx.notify();
+                        }),
+                    )),
+            ),
+    );
+
+    if expanded {
+        if summary.periods.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("暂无明细记录"),
+            );
+        } else {
+            for row in summary.periods.iter().take(31) {
+                card = card.child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(tokens.border_subtle))
+                        .text_size(px(12.0))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_primary))
+                                .child(row.period.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .text_color(rgb(tokens.upload))
+                                        .child(format!("↑ {}", format_bytes(row.tx_bytes))),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(rgb(tokens.download))
+                                        .child(format!("↓ {}", format_bytes(row.rx_bytes))),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(tokens.text_primary))
+                                        .child(format!("总计 {}", format_bytes(row.total_bytes))),
+                                ),
+                        ),
+                );
+            }
+        }
+    }
+
+    card
+}

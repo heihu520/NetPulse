@@ -12,9 +12,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
 use crate::model::{
-    CoverageInfo, HardwareHistoryStats, HistoryRange, HistorySummary, MetricAvgMax,
-    NetworkHistoryStats, NicTrafficRow, PeriodBucketRow, PeriodGranularity, RetentionPolicy,
-    SecondSample,
+    CoverageInfo, HardwareHistoryStats, HeatmapDayRecord, HistoryRange, HistorySummary,
+    MetricAvgMax, NetworkHistoryStats, NicTrafficRow, PeriodBucketRow, PeriodGranularity,
+    QuarterHeatmapData, RetentionPolicy, SecondSample,
 };
 use crate::ring::SecondRing;
 use crate::schema::init_schema;
@@ -569,6 +569,84 @@ impl HistoryStore {
                 range_seconds: computed_range_secs,
                 session_count,
             },
+        })
+    }
+
+    /// Queries real daily traffic & hardware records for a given calendar quarter
+    /// (`quarter` in 1..=4). Missing days are intentionally omitted (never fabricated).
+    pub fn query_quarter_heatmap(&mut self, year: i32, quarter: u8) -> Result<QuarterHeatmapData> {
+        self.flush()?;
+        let q = quarter.clamp(1, 4);
+        let start_month = (q - 1) * 3 + 1;
+        let end_month = start_month + 2;
+        let start_date = format!("{year:04}-{start_month:02}-01");
+        let end_date = format!("{year:04}-{end_month:02}-31");
+
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                local_date,
+                tx_bytes, rx_bytes,
+                tx_bps_max, rx_bps_max,
+                sample_seconds,
+                cpu_sum, cpu_cnt, cpu_max,
+                mem_sum, mem_cnt, mem_max
+             FROM metrics_daily
+             WHERE local_date >= ?1 AND local_date <= ?2
+             ORDER BY local_date ASC",
+        )?;
+
+        let mut days = std::collections::BTreeMap::new();
+        let mut total_sum = 0u64;
+        let mut peak_bytes = 0u64;
+        let mut peak_date: Option<String> = None;
+
+        let rows = stmt.query_map(params![start_date, end_date], |r| {
+            let date: String = r.get(0)?;
+            let tx = r.get::<_, i64>(1)?.max(0) as u64;
+            let rx = r.get::<_, i64>(2)?.max(0) as u64;
+            let total = tx.saturating_add(rx);
+            let cpu = avg_max_from_row(r.get(6)?, r.get(7)?, r.get(8)?);
+            let mem = avg_max_from_row(r.get(9)?, r.get(10)?, r.get(11)?);
+            Ok(HeatmapDayRecord {
+                date,
+                tx_bytes: tx,
+                rx_bytes: rx,
+                total_bytes: total,
+                max_tx_bps: r.get::<_, i64>(3)?.max(0) as u64,
+                max_rx_bps: r.get::<_, i64>(4)?.max(0) as u64,
+                covered_seconds: r.get::<_, i64>(5)?.max(0) as u64,
+                cpu_avg: cpu.avg,
+                cpu_max: cpu.max,
+                mem_avg: mem.avg,
+                mem_max: mem.max,
+            })
+        })?;
+
+        for row in rows {
+            let rec = row?;
+            total_sum = total_sum.saturating_add(rec.total_bytes);
+            if rec.total_bytes >= peak_bytes {
+                peak_bytes = rec.total_bytes;
+                peak_date = Some(rec.date.clone());
+            }
+            days.insert(rec.date.clone(), rec);
+        }
+
+        let monitored_days = days.len() as u32;
+        let avg_daily_bytes = if monitored_days > 0 {
+            total_sum / monitored_days as u64
+        } else {
+            0
+        };
+
+        Ok(QuarterHeatmapData {
+            year,
+            quarter: q,
+            days,
+            monitored_days,
+            avg_daily_bytes,
+            peak_day_date: peak_date,
+            peak_day_bytes: peak_bytes,
         })
     }
 

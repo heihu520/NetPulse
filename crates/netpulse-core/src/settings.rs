@@ -173,6 +173,8 @@ impl ColorPalette {
 pub struct DisplaySettings {
     pub modules: Vec<ModuleItemConfig>,
     pub font_size_dip: f32,
+    /// Taskbar numeric font weight (600 = SemiBold, 700 = Bold).
+    pub font_weight: u16,
     pub module_width_dip: f32,
     pub module_gap_dip: f32,
     pub progress_height_dip: f32,
@@ -198,10 +200,11 @@ impl Default for DisplaySettings {
         });
         Self {
             modules,
-            font_size_dip: 10.0,
-            module_width_dip: 36.0,
-            module_gap_dip: 6.0,
-            progress_height_dip: 2.0,
+            font_size_dip: 10.5,
+            font_weight: 700,
+            module_width_dip: 44.0,
+            module_gap_dip: 8.0,
+            progress_height_dip: 2.5,
             acrylic_opacity: 0.0, // 0.0 = seamlessly inherits native Win11 taskbar Acrylic
             theme: ThemeMode::System,
             light_palette: ColorPalette::light_default(),

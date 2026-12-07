@@ -4,9 +4,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod design;
+#[cfg(windows)]
+mod history_view;
+#[cfg(windows)]
 mod main_window;
 #[cfg(windows)]
 mod runtime;
+#[cfg(windows)]
+mod settings_view;
 #[cfg(windows)]
 mod system_integration;
 #[cfg(windows)]

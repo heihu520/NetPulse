@@ -35,7 +35,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use crate::runtime::AppRuntime;
-use crate::system_integration::resolve_dark_mode;
 use crate::taskbar_render::TaskbarPainter;
 
 const CLASS_NAME: PCWSTR = w!("NetPulseTaskbarWidget");
@@ -51,6 +50,8 @@ struct TaskbarState {
     last_pos: (i32, i32),
     last_refresh_hz: u32,
     animating: bool,
+    last_live_gen: u64,
+    last_settings_gen: u64,
     dragging: bool,
     drag_start_x: i32,
     drag_start_offset_dip: i32,
@@ -116,6 +117,8 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>) {
         last_pos: (0, 0),
         last_refresh_hz: 120,
         animating: true,
+        last_live_gen: 0,
+        last_settings_gen: 0,
         dragging: false,
         drag_start_x: 0,
         drag_start_offset_dip: 0,
@@ -162,18 +165,28 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>) {
         let target_hz = (*state_ptr).last_refresh_hz.clamp(60, 240);
         let active_frame_dur = Duration::from_micros(1_000_000 / target_hz as u64);
 
-        // Drive 120Hz+ smooth frames while animating; relax to 12Hz poll when settled
-        let should_tick = if (*state_ptr).animating {
+        let cur_live_gen = rt_handle.live_gen.load(Ordering::Acquire);
+        let cur_settings_gen = rt_handle.settings_gen.load(Ordering::Acquire);
+        let data_changed = cur_live_gen != (*state_ptr).last_live_gen
+            || cur_settings_gen != (*state_ptr).last_settings_gen;
+
+        // Immediately repaint on any new sample or settings change; drive 120Hz+ while
+        // animating; relax to 20Hz idle check when settled to minimize CPU.
+        let should_tick = if data_changed {
+            (*state_ptr).last_live_gen = cur_live_gen;
+            (*state_ptr).last_settings_gen = cur_settings_gen;
+            true
+        } else if (*state_ptr).animating {
             (*state_ptr).last_frame.elapsed() >= active_frame_dur
         } else {
-            last_idle_poll.elapsed() >= Duration::from_millis(80)
+            last_idle_poll.elapsed() >= Duration::from_millis(50)
         };
 
         if should_tick {
             last_idle_poll = Instant::now();
             update_and_paint(&mut *state_ptr);
         } else {
-            let sleep_ms = if (*state_ptr).animating { 2 } else { 15 };
+            let sleep_ms = if (*state_ptr).animating { 2 } else { 12 };
             thread::sleep(Duration::from_millis(sleep_ms));
         }
     }
@@ -374,7 +387,10 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
     let bar_height_dip = tray_h as f32 / scale;
 
     let live = state.runtime.live.read().unwrap().to_taskbar_telemetry();
-    let is_dark = resolve_dark_mode(settings.display.theme, true);
+    // Taskbar widget ALWAYS adapts independently to the Windows taskbar's own light/dark
+    // theme (`SystemUsesLightTheme`), so switching the main window to Light mode never
+    // creates a washed-out white strip on a dark taskbar.
+    let is_dark = crate::system_integration::taskbar_uses_dark_theme();
     let plan = build_taskbar_layout(&settings, &live, is_dark, bar_height_dip);
 
     if plan.total_width_dip <= 1.0 {
@@ -391,6 +407,7 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
         &plan,
         scale,
         settings.display.font_size_dip,
+        settings.display.font_weight,
         settings.display.acrylic_opacity,
         is_dark,
     );

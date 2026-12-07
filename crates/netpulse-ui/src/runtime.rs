@@ -4,7 +4,8 @@
 #![cfg(windows)]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -89,8 +90,13 @@ pub struct AppRuntime {
     pub history: Mutex<HistoryStore>,
     pub main_window_open: AtomicBool,
     pub shutdown: AtomicBool,
+    /// Monotonic counter incremented on every new telemetry sample so taskbar never misses updates.
+    pub live_gen: AtomicU64,
+    /// Monotonic counter incremented on every settings change so taskbar repaints immediately.
+    pub settings_gen: AtomicU64,
     power_resumed: AtomicBool,
     latency: Mutex<LatencyStats>,
+    thermal_c: Mutex<Option<f32>>,
 }
 
 impl AppRuntime {
@@ -103,24 +109,38 @@ impl AppRuntime {
             hour_retention_days: settings.history.hour_retention_days,
             memory_seconds: 300,
         };
-        let history = HistoryStore::open(&db_path, policy).unwrap_or_else(|_| {
+        let mut history = HistoryStore::open(&db_path, policy).unwrap_or_else(|_| {
             HistoryStore::open(data_dir.join("netpulse_history.db"), policy)
                 .expect("open fallback history sqlite db")
         });
+
+        let now_utc = Utc::now().timestamp();
+        let tz_offset = Local::now().offset().local_minus_utc();
+        let initial_today = history.today_traffic(now_utc, tz_offset).unwrap_or((0, 0));
 
         let runtime = Arc::new(Self {
             data_dir,
             settings_path,
             settings: RwLock::new(settings),
-            live: RwLock::new(LiveTelemetry::default()),
+            live: RwLock::new(LiveTelemetry {
+                today_tx_bytes: initial_today.0,
+                today_rx_bytes: initial_today.1,
+                ..Default::default()
+            }),
             history: Mutex::new(history),
             main_window_open: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            live_gen: AtomicU64::new(1),
+            settings_gen: AtomicU64::new(1),
             power_resumed: AtomicBool::new(false),
             latency: Mutex::new(LatencyStats::default()),
+            thermal_c: Mutex::new(None),
         });
 
-        Self::spawn_sampler(Arc::clone(&runtime));
+        let (hist_tx, hist_rx) = mpsc::channel::<SecondSample>();
+        Self::spawn_history_writer(Arc::clone(&runtime), hist_rx);
+        Self::spawn_thermal_prober(Arc::clone(&runtime));
+        Self::spawn_sampler(Arc::clone(&runtime), hist_tx, initial_today);
         Self::spawn_latency_prober(Arc::clone(&runtime));
         runtime
     }
@@ -135,8 +155,9 @@ impl AppRuntime {
             mutate(&mut s);
             s.clone()
         };
+        self.settings_gen.fetch_add(1, Ordering::Release);
         let _ = snapshot.save(&self.settings_path);
-        if let Ok(mut hist) = self.history.lock() {
+        if let Ok(mut hist) = self.history.try_lock() {
             hist.set_policy(RetentionPolicy {
                 minute_retention_days: snapshot.history.minute_retention_days,
                 hour_retention_days: snapshot.history.hour_retention_days,
@@ -162,18 +183,73 @@ impl AppRuntime {
         hist.query_summary(range, granularity, now_utc, tz_offset)
     }
 
-    fn spawn_sampler(rt: Arc<Self>) {
+    pub fn query_quarter_heatmap(
+        &self,
+        year: i32,
+        quarter: u8,
+    ) -> netpulse_history::Result<netpulse_history::QuarterHeatmapData> {
+        let mut hist = self.history.lock().unwrap();
+        hist.query_quarter_heatmap(year, quarter)
+    }
+
+    /// Dedicated SQLite writer thread: decouples disk I/O from live telemetry sampling
+    /// so heavy queries or CSV exports never freeze the taskbar.
+    fn spawn_history_writer(rt: Arc<Self>, rx: mpsc::Receiver<SecondSample>) {
+        thread::Builder::new()
+            .name("netpulse-history-writer".into())
+            .spawn(move || {
+                let mut last_prune = Instant::now();
+                while let Ok(sample) = rx.recv() {
+                    if rt.shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let ts = sample.timestamp_utc;
+                    if let Ok(mut hist) = rt.history.lock() {
+                        let _ = hist.record(sample);
+                        if last_prune.elapsed() > Duration::from_secs(3600) {
+                            let _ = hist.prune_expired(ts);
+                            last_prune = Instant::now();
+                        }
+                    }
+                }
+                rt.flush_history();
+            })
+            .expect("spawn netpulse-history-writer thread");
+    }
+
+    /// Dedicated thermal probe thread so PDH thermal queries never stall CPU/network sampling.
+    fn spawn_thermal_prober(rt: Arc<Self>) {
+        thread::Builder::new()
+            .name("netpulse-thermal".into())
+            .spawn(move || {
+                let probe = crate::system_integration::PdhThermalProbe::new();
+                while !rt.shutdown.load(Ordering::Relaxed) {
+                    if let Some(p) = &probe {
+                        let reading = p.sample_celsius();
+                        *rt.thermal_c.lock().unwrap() = reading;
+                    }
+                    for _ in 0..20 {
+                        if rt.shutdown.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            })
+            .expect("spawn netpulse-thermal thread");
+    }
+
+    fn spawn_sampler(rt: Arc<Self>, hist_tx: Sender<SecondSample>, initial_today: (u64, u64)) {
         thread::Builder::new()
             .name("netpulse-sampler".into())
             .spawn(move || {
                 let mut sys_tracker = SystemTracker::new();
                 let mut hw_tracker = HardwareTracker::new();
                 let mut net_proc = NetworkRateProcessor::new();
-                let thermal_probe = crate::system_integration::PdhThermalProbe::new();
-                let mut last_thermal_at = Instant::now() - Duration::from_secs(10);
-                let mut cached_thermal_c: Option<f32> = None;
                 let mut last_tick = Instant::now();
-                let mut last_prune = Instant::now();
+                let mut today_date = Local::now().format("%Y-%m-%d").to_string();
+                let mut today_tx = initial_today.0;
+                let mut today_rx = initial_today.1;
 
                 // Prime system CPU counter baseline
                 let _ = sys_tracker.sample();
@@ -220,6 +296,16 @@ impl AppRuntime {
                         settings.monitoring.upload_fixed_max_bps,
                         settings.monitoring.download_fixed_max_bps,
                     );
+
+                    // Track today's cumulative bytes lock-free in memory
+                    let cur_date = Local::now().format("%Y-%m-%d").to_string();
+                    if cur_date != today_date {
+                        today_date = cur_date;
+                        today_tx = 0;
+                        today_rx = 0;
+                    }
+                    today_tx = today_tx.saturating_add(net_agg.tx_bytes_delta);
+                    today_rx = today_rx.saturating_add(net_agg.rx_bytes_delta);
 
                     // Select GPU
                     let chosen_gpu = if !settings.monitoring.selected_gpu.is_empty() {
@@ -282,26 +368,17 @@ impl AppRuntime {
                         0.0
                     };
 
-                    // CPU temperature: prefer Argus kernel sensors; fall back to Windows PDH thermal zone
-                    // when no privileged sensor service is installed.
-                    let mut cpu_temp_c = hw
+                    // CPU temperature: prefer Argus kernel sensors; fallback to async PDH thermal thread
+                    let cpu_temp_c = hw
                         .cpu_sensors
                         .as_ref()
                         .and_then(|s| s.package_celsius)
-                        .filter(|v| v.is_finite() && *v > 0.0 && *v < 150.0);
-                    if cpu_temp_c.is_none() && active.cpu_temp {
-                        if last_thermal_at.elapsed() >= Duration::from_secs(2) {
-                            cached_thermal_c = thermal_probe
-                                .as_ref()
-                                .and_then(|p| p.sample_celsius());
-                            last_thermal_at = Instant::now();
-                        }
-                        cpu_temp_c = cached_thermal_c;
-                    }
+                        .filter(|v| v.is_finite() && *v > 0.0 && *v < 150.0)
+                        .or_else(|| *rt.thermal_c.lock().unwrap());
 
                     let cpu_power_w = hw.power.package.or(hw.power.cores);
 
-                    // Record into SQLite tiered history engine (batched per minute)
+                    // Non-blocking enqueue to SQLite history writer thread
                     let now_utc = Utc::now().timestamp();
                     let tz_offset = Local::now().offset().local_minus_utc();
                     let sec_sample = SecondSample {
@@ -335,17 +412,7 @@ impl AppRuntime {
                         total_tx_bps: net_agg.tx_bps,
                         total_rx_bps: net_agg.rx_bps,
                     };
-
-                    let (today_tx, today_rx) = if let Ok(mut hist) = rt.history.lock() {
-                        let _ = hist.record(sec_sample);
-                        if last_prune.elapsed() > Duration::from_secs(3600) {
-                            let _ = hist.prune_expired(now_utc);
-                            last_prune = Instant::now();
-                        }
-                        hist.today_traffic(now_utc, tz_offset).unwrap_or((0, 0))
-                    } else {
-                        (0, 0)
-                    };
+                    let _ = hist_tx.send(sec_sample);
 
                     let latency = *rt.latency.lock().unwrap();
 
@@ -381,9 +448,8 @@ impl AppRuntime {
                     };
 
                     *rt.live.write().unwrap() = snapshot;
+                    rt.live_gen.fetch_add(1, Ordering::Release);
                 }
-
-                rt.flush_history();
             })
             .expect("spawn netpulse-sampler thread");
     }

@@ -201,9 +201,17 @@ impl TaskbarPainter {
         plan: &TaskbarLayoutPlan,
         dpi_scale: f32,
         font_size_dip: f32,
+        font_weight: u16,
         acrylic_opacity: f32,
         is_dark: bool,
     ) -> (i32, i32, &[u8]) {
+        let num_weight = if font_weight >= 700 {
+            DWRITE_FONT_WEIGHT_BOLD
+        } else if font_weight >= 600 {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_MEDIUM
+        };
         let scale = dpi_scale.clamp(1.0, 3.0);
         let width = (plan.total_width_dip * scale).ceil().max(1.0) as i32;
         let height = (plan.height_dip * scale).ceil().max(1.0) as i32;
@@ -287,9 +295,9 @@ impl TaskbarPainter {
                         height,
                     );
 
-                    // Row 2 (Middle): tabular value + smaller clear unit
-                    let val_y = title_y + title_px * 1.18;
-                    let val_w = self.measure_text(value, value_px, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+                    // Row 2 (Middle): bold tabular value + smaller clear unit on unified baseline
+                    let val_y = title_y + title_px * 1.16;
+                    let val_w = self.measure_text(value, value_px, num_weight);
                     self.draw_text(
                         value,
                         sx,
@@ -297,7 +305,7 @@ impl TaskbarPainter {
                         sw,
                         value_px * 1.25,
                         value_px,
-                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        num_weight,
                         DWRITE_TEXT_ALIGNMENT_LEADING,
                         ink,
                         0.98,
@@ -430,7 +438,7 @@ impl TaskbarPainter {
                             (text_w - unit_w - 2.5 * scale).max(8.0),
                             net_px * 1.25,
                             net_px,
-                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            num_weight,
                             DWRITE_TEXT_ALIGNMENT_TRAILING,
                             ink,
                             0.98,
@@ -438,8 +446,8 @@ impl TaskbarPainter {
                             height,
                         );
 
-                        // Thin 2 DIP dynamic progress bar directly under speed numbers
-                        let net_bar_h = (2.0 * scale).max(2.0);
+                        // Thin 2-3 DIP dynamic progress bar directly under speed numbers (same width for both rows)
+                        let net_bar_h = (plan.progress_height_dip * scale).clamp(2.0, 3.0 * scale);
                         let net_bar_y = ry + row_h - net_bar_h - 1.5 * scale;
                         let track_rect = [text_left, net_bar_y, sx + sw, net_bar_y + net_bar_h];
                         fill_rounded_rect(
@@ -634,10 +642,12 @@ impl TaskbarPainter {
             // Draw via GDI-compatible ClearType/greyscale into mem_dc with DirectWrite font metrics
             use windows::Win32::Graphics::Gdi::{
                 CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
-                DEFAULT_PITCH, FW_MEDIUM, FW_SEMIBOLD, GetTextExtentPoint32W, OUT_DEFAULT_PRECIS,
-                SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+                DEFAULT_PITCH, FW_BOLD, FW_MEDIUM, FW_SEMIBOLD, GetTextExtentPoint32W,
+                OUT_DEFAULT_PRECIS, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
             };
-            let gdi_weight = if weight == DWRITE_FONT_WEIGHT_SEMI_BOLD {
+            let gdi_weight = if weight == DWRITE_FONT_WEIGHT_BOLD {
+                FW_BOLD.0
+            } else if weight == DWRITE_FONT_WEIGHT_SEMI_BOLD {
                 FW_SEMIBOLD.0
             } else {
                 FW_MEDIUM.0

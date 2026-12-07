@@ -208,3 +208,34 @@ pub struct HistorySummary {
     pub periods: Vec<PeriodBucketRow>,
     pub coverage: CoverageInfo,
 }
+
+/// Real per-day record for the quarterly traffic heatmap (never fabricated).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatmapDayRecord {
+    pub date: String,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub total_bytes: u64,
+    pub max_tx_bps: u64,
+    pub max_rx_bps: u64,
+    pub covered_seconds: u64,
+    pub cpu_avg: Option<f32>,
+    pub cpu_max: Option<f32>,
+    pub mem_avg: Option<f32>,
+    pub mem_max: Option<f32>,
+}
+
+/// Quarterly heatmap response containing only days with actual database records.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuarterHeatmapData {
+    pub year: i32,
+    pub quarter: u8,
+    /// Map of `YYYY-MM-DD` -> real recorded daily telemetry.
+    pub days: std::collections::BTreeMap<String, HeatmapDayRecord>,
+    pub monitored_days: u32,
+    pub avg_daily_bytes: u64,
+    pub peak_day_date: Option<String>,
+    pub peak_day_bytes: u64,
+}

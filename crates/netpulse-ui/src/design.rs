@@ -1,0 +1,606 @@
+//! Unified Design Tokens and shared Windows 11 Fluent Design UI components.
+//! All pages share these tokens and primitives — no per-page ad-hoc styling.
+
+#![cfg(windows)]
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use netpulse_core::{NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TemperatureUnit, ThemeMode};
+use netpulse_history::HistoryRange;
+
+use crate::system_integration::resolve_dark_mode;
+
+// Spacing & geometry tokens (in logical DIPs)
+pub const PAGE_PAD: f32 = 24.0;
+pub const CARD_PAD: f32 = 16.0;
+pub const CARD_GAP: f32 = 16.0;
+pub const CARD_RADIUS: f32 = 12.0;
+pub const CTRL_RADIUS: f32 = 8.0;
+
+/// Heatmap metric selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeatmapMetric {
+    Total,
+    Upload,
+    Download,
+}
+
+impl HeatmapMetric {
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Total => "总流量",
+            Self::Upload => "上传",
+            Self::Download => "下载",
+        }
+    }
+}
+
+/// Centralized theme tokens for Light & Dark Fluent Design surfaces.
+#[derive(Debug, Clone, Copy)]
+pub struct DesignTokens {
+    pub dark: bool,
+    pub page_bg: u32,
+    pub sidebar_bg: u32,
+    pub card_bg: u32,
+    pub surface_subtle: u32,
+    pub nav_active_bg: u32,
+    pub border_subtle: u32,
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_muted: u32,
+    pub track_bg: u32,
+    pub accent: u32,
+    pub danger: u32,
+    // Metric colors
+    pub cpu: u32,
+    pub cpu_temp: u32,
+    pub mem: u32,
+    pub gpu: u32,
+    pub vram: u32,
+    pub disk: u32,
+    pub upload: u32,
+    pub download: u32,
+    pub battery: u32,
+}
+
+impl DesignTokens {
+    pub fn from_settings(s: &NetPulseSettings) -> Self {
+        let dark = resolve_dark_mode(s.display.theme, false);
+        let p = if dark {
+            &s.display.dark_palette
+        } else {
+            &s.display.light_palette
+        };
+        if dark {
+            Self {
+                dark: true,
+                page_bg: 0x191F28,
+                sidebar_bg: 0x141A22,
+                card_bg: 0x252E39,
+                surface_subtle: 0x2D3744,
+                nav_active_bg: 0x28384A,
+                border_subtle: 0x313C4B,
+                text_primary: 0xEDF2F7,
+                text_secondary: 0x9BA8B8,
+                text_muted: 0x6B7A8C,
+                track_bg: 0x34404E,
+                accent: p.cpu,
+                danger: 0xE05A5A,
+                cpu: p.cpu,
+                cpu_temp: p.cpu_temp,
+                mem: p.memory,
+                gpu: p.gpu,
+                vram: p.vram,
+                disk: p.disk,
+                upload: p.upload,
+                download: p.download,
+                battery: p.battery,
+            }
+        } else {
+            Self {
+                dark: false,
+                page_bg: 0xF0F4F8,
+                sidebar_bg: 0xE6ECF3,
+                card_bg: 0xFFFFFF,
+                surface_subtle: 0xEEF3F8,
+                nav_active_bg: 0xD9E8F6,
+                border_subtle: 0xE1E8F0,
+                text_primary: 0x233342,
+                text_secondary: 0x5B6E80,
+                text_muted: 0x8B9CAC,
+                track_bg: 0xE4EBF2,
+                accent: p.cpu,
+                danger: 0xC83E3E,
+                cpu: p.cpu,
+                cpu_temp: p.cpu_temp,
+                mem: p.memory,
+                gpu: p.gpu,
+                vram: p.vram,
+                disk: p.disk,
+                upload: p.upload,
+                download: p.download,
+                battery: p.battery,
+            }
+        }
+    }
+
+    /// Returns 4-level gradient colors [L1, L2, L3, L4] for the quarterly heatmap.
+    pub const fn heatmap_levels(&self, metric: HeatmapMetric) -> [u32; 4] {
+        match (self.dark, metric) {
+            // Total traffic: fresh green gradient
+            (true, HeatmapMetric::Total) => [0x1D4735, 0x246E4E, 0x2F9E6B, 0x4ED192],
+            (false, HeatmapMetric::Total) => [0xCBEEDB, 0x8EDBB3, 0x48BC83, 0x1F8F5A],
+            // Upload: emerald gradient
+            (true, HeatmapMetric::Upload) => [0x174540, 0x1D6A61, 0x269688, 0x3EC7B5],
+            (false, HeatmapMetric::Upload) => [0xC7EDE8, 0x86D8CE, 0x3FB5A7, 0x1B8073],
+            // Download: ocean blue gradient
+            (true, HeatmapMetric::Download) => [0x1B3E57, 0x215E87, 0x2A86C2, 0x4BB2F0],
+            (false, HeatmapMetric::Download) => [0xCBE4F6, 0x8BC4EC, 0x459CD8, 0x1F72AD],
+        }
+    }
+
+    /// Cell color for zero-traffic recorded day.
+    pub const fn heatmap_zero(&self) -> u32 {
+        if self.dark { 0x2F3B4A } else { 0xDCE5EE }
+    }
+
+    /// Cell color for unmonitored (no DB record) day.
+    pub const fn heatmap_nodata(&self) -> u32 {
+        if self.dark { 0x1D252F } else { 0xEFF3F8 }
+    }
+
+    /// Cell color for future calendar dates.
+    pub const fn heatmap_future(&self) -> u32 {
+        if self.dark { 0x181E27 } else { 0xF5F8FB }
+    }
+}
+
+// ---------- Chinese localization helpers (never expose internal enum names) ----------
+
+pub const fn theme_label_zh(m: ThemeMode) -> &'static str {
+    match m {
+        ThemeMode::System => "跟随系统",
+        ThemeMode::Light => "浅色模式",
+        ThemeMode::Dark => "深色模式",
+    }
+}
+
+pub const fn anchor_label_zh(a: TaskbarAnchor) -> &'static str {
+    match a {
+        TaskbarAnchor::TrayLeft => "系统托盘左侧",
+        TaskbarAnchor::StartLeft => "任务栏左侧",
+    }
+}
+
+pub const fn nic_mode_label_zh(m: NicSelectionMode) -> &'static str {
+    match m {
+        NicSelectionMode::AutoActive => "自动识别联网网卡（排除虚拟网卡）",
+        NicSelectionMode::SelectedPhysical => "监控选中的物理网卡",
+        NicSelectionMode::ManualSingle => "手动指定单个网卡",
+        NicSelectionMode::VirtualOnly => "仅监控虚拟网卡",
+    }
+}
+
+pub const fn temp_unit_label_zh(u: TemperatureUnit) -> &'static str {
+    match u {
+        TemperatureUnit::Celsius => "摄氏度 (°C)",
+        TemperatureUnit::Fahrenheit => "华氏度 (°F)",
+    }
+}
+
+pub const fn speed_unit_label_zh(u: SpeedUnit) -> &'static str {
+    match u {
+        SpeedUnit::BytesPerSec => "字节/秒 (B/s)",
+        SpeedUnit::BitsPerSec => "比特/秒 (bps)",
+    }
+}
+
+pub const fn scale_mode_label_zh(m: ScaleMode) -> &'static str {
+    match m {
+        ScaleMode::Auto => "自动对数量程",
+        ScaleMode::Fixed => "固定量程上限",
+    }
+}
+
+pub const fn range_label_zh(r: &HistoryRange) -> &'static str {
+    match r {
+        HistoryRange::Today => "今日",
+        HistoryRange::Yesterday => "昨日",
+        HistoryRange::Last7Days => "最近 7 天",
+        HistoryRange::ThisWeek => "本周",
+        HistoryRange::ThisMonth => "本月",
+        HistoryRange::ThisYear => "本年",
+        HistoryRange::AllTime => "全部历史",
+        HistoryRange::Custom { .. } => "自定义范围",
+    }
+}
+
+pub fn format_duration_zh(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds} 秒")
+    } else if seconds < 3600 {
+        format!("{} 分钟", seconds / 60)
+    } else {
+        let h = seconds / 3600;
+        let m = (seconds % 3600) / 60;
+        if m == 0 {
+            format!("{h} 小时")
+        } else {
+            format!("{h} 小时 {m} 分")
+        }
+    }
+}
+
+// ---------- Shared Fluent UI Components ----------
+
+/// Standard 12-DIP rounded card container differentiated by surface hierarchy.
+pub fn section_card(tokens: &DesignTokens) -> Div {
+    div()
+        .p(px(CARD_PAD))
+        .rounded(px(CARD_RADIUS))
+        .bg(rgb(tokens.card_bg))
+        .border_1()
+        .border_color(rgb(tokens.border_subtle))
+}
+
+/// Thin rounded progress bar (2-4 DIP).
+pub fn progress_bar(ratio: f32, accent: u32, height_dip: f32, tokens: &DesignTokens) -> Div {
+    let clamped = ratio.clamp(0.0, 1.0);
+    div()
+        .w_full()
+        .h(px(height_dip))
+        .rounded_full()
+        .bg(rgb(tokens.track_bg))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(clamped))
+                .rounded_full()
+                .bg(rgb(accent)),
+        )
+}
+
+/// Linear-style icon badge (unified minimal geometry across all cards & nav).
+pub fn icon_badge(glyph: &'static str, accent: u32, tokens: &DesignTokens) -> Div {
+    div()
+        .w(px(24.0))
+        .h(px(24.0))
+        .rounded(px(6.0))
+        .bg(rgb(tokens.surface_subtle))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(accent))
+        .child(glyph)
+}
+
+/// Shared primary monitoring card:
+/// Icon + Metric Name -> Bold 28-30 DIP Value + same-baseline Unit -> Thin Progress Bar -> Footer
+pub fn metric_card(
+    glyph: &'static str,
+    title: &str,
+    value: String,
+    unit: &str,
+    ratio: f32,
+    accent: u32,
+    footer: String,
+    unavailable: bool,
+    tokens: &DesignTokens,
+) -> Div {
+    let val_color = if unavailable {
+        tokens.text_muted
+    } else {
+        tokens.text_primary
+    };
+    section_card(tokens)
+        .flex_1()
+        .min_w(px(200.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon_badge(glyph, accent, tokens))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.text_primary))
+                        .child(title.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(28.0))
+                        .line_height(px(32.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(val_color))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(unit.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(progress_bar(
+                    if unavailable { 0.0 } else { ratio },
+                    accent,
+                    3.0,
+                    tokens,
+                ))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(footer),
+                ),
+        )
+}
+
+/// Compact secondary statistic card (22 DIP bold figure) used in History & Overview.
+pub fn stat_card(
+    title: &str,
+    value: String,
+    subtitle: String,
+    accent: u32,
+    tokens: &DesignTokens,
+) -> Div {
+    section_card(tokens)
+        .flex_1()
+        .min_w(px(170.0))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(accent)))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(title.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(22.0))
+                .line_height(px(26.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(tokens.text_primary))
+                .child(value),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_secondary))
+                .child(subtitle),
+        )
+}
+
+/// Windows 11 style capsule toggle switch for boolean settings.
+pub fn toggle_switch(
+    id: impl Into<ElementId>,
+    checked: bool,
+    tokens: &DesignTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let track_color = if checked {
+        tokens.accent
+    } else {
+        tokens.surface_subtle
+    };
+    let border_color = if checked {
+        tokens.accent
+    } else {
+        tokens.text_muted
+    };
+    let knob_color = if checked {
+        0xFFFFFF
+    } else {
+        tokens.text_secondary
+    };
+
+    div()
+        .id(id)
+        .w(px(40.0))
+        .h(px(22.0))
+        .rounded_full()
+        .bg(rgb(track_color))
+        .border_1()
+        .border_color(rgb(border_color))
+        .px(px(3.0))
+        .flex()
+        .items_center()
+        .when(checked, |d| d.justify_end())
+        .when(!checked, |d| d.justify_start())
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(knob_color)))
+}
+
+/// Compact pill / chip button for segmented selectors and actions.
+pub fn fluent_button(
+    id: impl Into<ElementId>,
+    label: &str,
+    active: bool,
+    danger: bool,
+    tokens: &DesignTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let bg = if danger {
+        tokens.danger
+    } else if active {
+        tokens.nav_active_bg
+    } else {
+        tokens.surface_subtle
+    };
+    let fg = if danger {
+        0xFFFFFF
+    } else if active {
+        tokens.accent
+    } else {
+        tokens.text_primary
+    };
+    let border = if active {
+        tokens.accent
+    } else {
+        tokens.border_subtle
+    };
+    div()
+        .id(id)
+        .px(px(12.0))
+        .py(px(6.0))
+        .rounded(px(CTRL_RADIUS))
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .text_size(px(12.0))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(rgb(fg))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label.to_string())
+}
+
+/// Continuous slider with track, fill bar, and crisp - / + fine step controls.
+pub fn fluent_slider(
+    id_base: &'static str,
+    ratio: f32,
+    value_text: String,
+    tokens: &DesignTokens,
+    on_dec: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let clamped = ratio.clamp(0.0, 1.0);
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .id((id_base, 1usize))
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgb(tokens.surface_subtle))
+                .border_1()
+                .border_color(rgb(tokens.border_subtle))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(on_dec)
+                .child("−"),
+        )
+        .child(
+            div()
+                .w(px(120.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(rgb(tokens.track_bg))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(clamped))
+                        .rounded_full()
+                        .bg(rgb(tokens.accent)),
+                ),
+        )
+        .child(
+            div()
+                .id((id_base, 2usize))
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgb(tokens.surface_subtle))
+                .border_1()
+                .border_color(rgb(tokens.border_subtle))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(on_inc)
+                .child("+"),
+        )
+        .child(
+            div()
+                .w(px(62.0))
+                .text_right()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tokens.text_secondary))
+                .child(value_text),
+        )
+}
+
+/// Standard Windows 11 native settings row (left title/description, right control).
+pub fn setting_row(
+    title: &str,
+    description: &str,
+    control: impl IntoElement,
+    tokens: &DesignTokens,
+) -> Div {
+    div()
+        .w_full()
+        .py(px(10.0))
+        .border_b_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tokens.text_primary))
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(description.to_string()),
+                ),
+        )
+        .child(control)
+}
