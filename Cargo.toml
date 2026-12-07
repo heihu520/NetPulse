@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/argus-core", "crates/argus-service", "crates/argus-app", "crates/argus-view-logic", "crates/argus-update-signature", "src-gpui"]
+members = ["crates/argus-core", "crates/argus-service", "crates/argus-app", "crates/argus-view-logic", "crates/argus-update-signature", "crates/netpulse-history", "src-gpui"]
 default-members = ["src-gpui"]
 exclude = ["vendor/gpui-pre", "vendor/gpui-pre-windows"]
 
