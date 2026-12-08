@@ -290,18 +290,23 @@ impl TaskbarPainter {
         }
 
         let ink = if is_dark {
-            hex_rgb(0xEDF2F7)
+            hex_rgb(0xF1F5F9)
         } else {
-            hex_rgb(0x1E293B)
+            hex_rgb(0x141A22)
         };
-        let unit_alpha = if is_dark { 0.74 } else { 0.68 };
+        let muted_title = if is_dark {
+            hex_rgb(0x9AA3B0)
+        } else {
+            hex_rgb(0x525D6B)
+        };
+        let unit_alpha = if is_dark { 0.66 } else { 0.62 };
         let track_rgb = if is_dark {
             hex_rgb(0xFFFFFF)
         } else {
             hex_rgb(0x000000)
         };
-        let track_alpha = if is_dark { 0.14 } else { 0.11 };
-        let bar_h = (3.0 * scale).max(2.5);
+        let track_alpha = if is_dark { 0.13 } else { 0.10 };
+        let bar_h = (plan.progress_height_dip * scale).max(2.0);
         let bar_r = bar_h * 0.5;
 
         let num_w = if font_weight >= 800 {
@@ -311,17 +316,17 @@ impl TaskbarPainter {
         } else {
             FW_SEMIBOLD.0 as i32
         };
-        let title_w = FW_BOLD.0 as i32;
+        let title_w = FW_SEMIBOLD.0 as i32;
         let unit_w_fw = FW_SEMIBOLD.0 as i32;
 
         let hw_bar_px = plan.hw_bar_width_dip * scale;
         let net_bar_px = plan.net_bar_width_dip * scale;
 
-        let title_px = (font_size_dip * 0.84 * scale).clamp(8.5, 22.0);
-        let value_px = (font_size_dip * 1.12 * scale).clamp(10.5, 28.0);
-        let unit_px = (font_size_dip * 0.82 * scale).clamp(8.5, 20.0);
-        let net_px = (font_size_dip * 0.98 * scale).clamp(9.5, 24.0);
-        let net_unit_px = (font_size_dip * 0.78 * scale).clamp(8.0, 19.0);
+        let title_px = (font_size_dip * 0.78 * scale).clamp(8.5, 20.0);
+        let value_px = (font_size_dip * 1.06 * scale).clamp(10.0, 26.0);
+        let unit_px = (font_size_dip * 0.76 * scale).clamp(8.0, 19.0);
+        let net_px = (font_size_dip * 0.94 * scale).clamp(9.5, 23.0);
+        let net_unit_px = (font_size_dip * 0.74 * scale).clamp(8.0, 18.0);
 
         // Vertically centered 3-row hardware stack so title, value & bar stay tightly grouped
         // at any font size (9.0..13.5 DIP) without leaving a hollow gap above the progress bar.
@@ -435,26 +440,65 @@ impl TaskbarPainter {
                             }
                         }
                         TaskbarStyle::MinimalTwoLine => {
-                            let big_val_px = (font_size_dip * 1.24 * scale).clamp(11.5, 30.0);
+                            let big_val_px = (font_size_dip * 1.18 * scale).clamp(11.0, 28.0);
                             let two_h = title_px * 1.15 + 2.0 * scale + big_val_px * 1.15;
                             let m_title_y = (((height as f32) - two_h) * 0.5).max(3.0 * scale);
                             let m_val_y = m_title_y + title_px * 1.15 + 2.0 * scale;
-                            self.draw_gdi_text(
-                                title,
-                                sx,
-                                m_title_y,
-                                sw,
-                                title_px * 1.35,
-                                title_px,
-                                title_w,
-                                TextAlign::Center,
-                                false,
-                                true,
-                                accent,
-                                0.96,
-                                width,
-                                height,
-                            );
+                            let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
+                                muted_title
+                            } else {
+                                accent
+                            };
+                            if plan.muted_titles {
+                                let tw = self.measure_gdi_text_yahei(title, title_px, title_w);
+                                let dot_sz = (3.4 * scale).max(3.0);
+                                let dot_gap = 2.5 * scale;
+                                let tot = dot_sz + dot_gap + tw;
+                                let dx = sx + ((sw - tot) * 0.5).max(0.0);
+                                let dy = m_title_y + (title_px * 1.15 - dot_sz) * 0.5;
+                                fill_rounded_rect(
+                                    &mut self.pixels,
+                                    width,
+                                    height,
+                                    [dx, dy, dx + dot_sz, dy + dot_sz],
+                                    dot_sz * 0.5,
+                                    accent,
+                                    0.95,
+                                );
+                                self.draw_gdi_text(
+                                    title,
+                                    dx + dot_sz + dot_gap,
+                                    m_title_y,
+                                    tw + 2.0 * scale,
+                                    title_px * 1.35,
+                                    title_px,
+                                    title_w,
+                                    TextAlign::Left,
+                                    false,
+                                    true,
+                                    t_color,
+                                    0.94,
+                                    width,
+                                    height,
+                                );
+                            } else {
+                                self.draw_gdi_text(
+                                    title,
+                                    sx,
+                                    m_title_y,
+                                    sw,
+                                    title_px * 1.35,
+                                    title_px,
+                                    title_w,
+                                    TextAlign::Center,
+                                    false,
+                                    true,
+                                    t_color,
+                                    0.94,
+                                    width,
+                                    height,
+                                );
+                            }
                             let val_measured = self.measure_gdi_text(value, big_val_px, num_w, true);
                             let unit_measured = if unit.is_empty() {
                                 0.0
@@ -502,22 +546,61 @@ impl TaskbarPainter {
                             }
                         }
                         TaskbarStyle::Dashboard | TaskbarStyle::Stacked2xN => {
-                            self.draw_gdi_text(
-                                title,
-                                sx,
-                                hw_title_y,
-                                sw,
-                                title_px * 1.35,
-                                title_px,
-                                title_w,
-                                TextAlign::Center,
-                                false,
-                                true,
-                                accent,
-                                0.96,
-                                width,
-                                height,
-                            );
+                            let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
+                                muted_title
+                            } else {
+                                accent
+                            };
+                            if plan.muted_titles {
+                                let tw = self.measure_gdi_text_yahei(title, title_px, title_w);
+                                let dot_sz = (3.4 * scale).max(3.0);
+                                let dot_gap = 2.5 * scale;
+                                let tot = dot_sz + dot_gap + tw;
+                                let dx = sx + ((sw - tot) * 0.5).max(0.0);
+                                let dy = hw_title_y + (title_px * 1.15 - dot_sz) * 0.5;
+                                fill_rounded_rect(
+                                    &mut self.pixels,
+                                    width,
+                                    height,
+                                    [dx, dy, dx + dot_sz, dy + dot_sz],
+                                    dot_sz * 0.5,
+                                    accent,
+                                    0.95,
+                                );
+                                self.draw_gdi_text(
+                                    title,
+                                    dx + dot_sz + dot_gap,
+                                    hw_title_y,
+                                    tw + 2.0 * scale,
+                                    title_px * 1.35,
+                                    title_px,
+                                    title_w,
+                                    TextAlign::Left,
+                                    false,
+                                    true,
+                                    t_color,
+                                    0.94,
+                                    width,
+                                    height,
+                                );
+                            } else {
+                                self.draw_gdi_text(
+                                    title,
+                                    sx,
+                                    hw_title_y,
+                                    sw,
+                                    title_px * 1.35,
+                                    title_px,
+                                    title_w,
+                                    TextAlign::Center,
+                                    false,
+                                    true,
+                                    t_color,
+                                    0.96,
+                                    width,
+                                    height,
+                                );
+                            }
 
                             let val_measured = self.measure_gdi_text(value, value_px, num_w, true);
                             let unit_measured = if unit.is_empty() {
@@ -614,9 +697,25 @@ impl TaskbarPainter {
                             };
                         let y_val = ry + (row_h - st_val_px * 1.15) * 0.5;
                         let y_lbl = y_val + (st_val_px - st_lbl_px) * 0.55;
+                        let dot_sz = (3.2 * scale).max(2.8);
+                        let dy = y_lbl + (st_lbl_px * 1.15 - dot_sz) * 0.5;
+                        fill_rounded_rect(
+                            &mut self.pixels,
+                            width,
+                            height,
+                            [sx, dy, sx + dot_sz, dy + dot_sz],
+                            dot_sz * 0.5,
+                            accent,
+                            0.95,
+                        );
+                        let lbl_color = if plan.muted_titles && item.alert == AlertLevel::Normal {
+                            muted_title
+                        } else {
+                            accent
+                        };
                         self.draw_gdi_text(
                             item.title,
-                            sx,
+                            sx + dot_sz + 2.5 * scale,
                             y_lbl,
                             sw * 0.48,
                             st_lbl_px * 1.35,
@@ -625,8 +724,8 @@ impl TaskbarPainter {
                             TextAlign::Left,
                             false,
                             true,
-                            accent,
-                            0.95,
+                            lbl_color,
+                            0.94,
                             width,
                             height,
                         );
@@ -774,13 +873,13 @@ impl TaskbarPainter {
                         }
                     } else {
                         let show_bars = plan.style != TaskbarStyle::MinimalTwoLine;
-                        let pad_v = 3.5 * scale;
+                        let pad_v = 4.0 * scale;
                         let row_h = ((height as f32) - pad_v * 2.0) * 0.5;
-                        let badge_sz = (16.0 * scale).min(row_h * 0.82);
-                        let badge_r = 4.0 * scale;
-                        let badge_alpha = if is_dark { 0.20 } else { 0.15 };
-                        let text_left = sx + badge_sz + 4.0 * scale;
-                        let text_w = (sw - badge_sz - 4.0 * scale).max(36.0 * scale);
+                        let badge_sz = (14.5 * scale).min(row_h * 0.78);
+                        let badge_r = 3.5 * scale;
+                        let badge_alpha = if is_dark { 0.14 } else { 0.12 };
+                        let text_left = sx + badge_sz + 3.5 * scale;
+                        let text_w = (sw - badge_sz - 3.5 * scale).max(36.0 * scale);
                         let bar_w = net_bar_px.min(text_w).max(32.0 * scale);
                         let bar_x = text_left;
 

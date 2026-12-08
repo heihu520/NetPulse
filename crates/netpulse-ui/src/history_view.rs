@@ -18,7 +18,7 @@ use netpulse_history::{
 
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, fluent_button, format_duration_zh,
-    progress_bar, range_label_zh, section_card, stat_card,
+    progress_bar, range_label_zh, section_card, seg_item, segmented_group, stat_card,
 };
 use crate::main_window::NetPulseWindow;
 
@@ -67,15 +67,14 @@ pub fn render_history_page(
         HistoryRange::AllTime,
     ];
 
-    let mut range_bar = div().flex().flex_wrap().items_center().gap_2();
+    let mut range_bar = segmented_group(tokens);
     for (idx, r) in ranges.into_iter().enumerate() {
         let active = this.history_range == r;
         let label = range_label_zh(&r);
-        range_bar = range_bar.child(fluent_button(
+        range_bar = range_bar.child(seg_item(
             ("hist-range", idx),
             label,
             active,
-            false,
             tokens,
             cx.listener(move |this, _, _, cx| {
                 this.history_range = r.clone();

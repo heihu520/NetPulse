@@ -12,9 +12,10 @@ use std::time::Duration;
 
 use chrono::{Datelike, Local};
 use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
-    NetPulseSettings, NicSelectionMode, TemperatureUnit, format_bytes, format_speed,
+    NetPulseSettings, NicSelectionMode, TemperatureUnit, TouchGuardMode, format_bytes, format_speed,
 };
 use netpulse_history::{HistoryRange, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -24,9 +25,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::design::{
-    CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, NetPulseAssets, PAGE_PAD, fluent_button,
-    hardware_card, icon_badge, metric_card, nic_mode_label_zh, progress_bar, section_card,
-    svg_icon, svg_icon_badge, touch_guard_label_zh,
+    CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, NetPulseAssets, PAGE_PAD,
+    argus_overview_strip_card, fluent_button, hardware_card, icon_badge, metric_card,
+    nic_mode_label_zh, progress_bar, section_card, seg_item, segmented_group, svg_icon,
+    touch_guard_label_zh,
 };
 use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry};
@@ -446,76 +448,38 @@ impl NetPulseWindow {
         }
     }
 
-    fn render_sidebar(&self, tokens: &DesignTokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut nav = div()
-            .w(px(196.0))
-            .h_full()
-            .bg(rgb(tokens.sidebar_bg))
-            .border_r_1()
-            .border_color(rgb(tokens.border_subtle))
-            .px_3()
-            .py_4()
-            .flex()
-            .flex_col()
-            .gap_1();
-
-        // Brand header
-        nav = nav.child(
-            div()
-                .px_3()
-                .pb_4()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(svg_icon_badge(IconName::Activity, tokens.accent, tokens))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(tokens.text_primary))
-                                .child("NetPulse"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(tokens.text_secondary))
-                                .child("系统与网络监控"),
-                        ),
-                ),
-        );
-
+    /// Argus-style horizontal top navigation bar (42 DIP) with 2px mint-emerald active underline.
+    fn render_top_nav(
+        &self,
+        settings: &NetPulseSettings,
+        tokens: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut tabs = div().h_full().flex().items_center().gap(px(4.0));
         for page in NavPage::ALL {
             let active = self.page == page;
-            let bg = if active {
-                rgb(tokens.nav_active_bg)
-            } else {
-                rgba(0x00000000)
-            };
-            let fg_rgb = if active {
+            let icon_c = if active {
                 tokens.accent
             } else {
                 tokens.text_secondary
             };
-            let text_fg = if active {
-                rgb(tokens.text_primary)
+            let text_c = if active {
+                tokens.text_primary
             } else {
-                rgb(tokens.text_secondary)
+                tokens.text_secondary
             };
-            nav = nav.child(
+            let hover_bg = if tokens.dark { 0x1A1F27 } else { 0xE7EDF5 };
+
+            tabs = tabs.child(
                 div()
-                    .id(("nav", page as usize))
-                    .px_3()
-                    .py_2()
-                    .rounded(px(CTRL_RADIUS))
-                    .bg(bg)
+                    .id(("top-nav", page as usize))
+                    .h_full()
+                    .px(px(13.0))
                     .flex()
-                    .items_center()
-                    .gap_3()
+                    .flex_col()
+                    .justify_between()
                     .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.page = page;
                         this.status_toast = None;
@@ -525,122 +489,365 @@ impl NetPulseWindow {
                         }
                         cx.notify();
                     }))
-                    .child(svg_icon(page.icon_name(), 15.0, fg_rgb))
+                    .child(div().h(px(2.0)))
                     .child(
                         div()
-                            .text_size(px(13.5))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(svg_icon(page.icon_name(), 14.0, icon_c))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgb(text_c))
+                                    .child(page.label()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(2.0))
+                            .rounded_full()
+                            .bg(if active {
+                                rgb(tokens.accent)
                             } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(text_fg)
-                            .child(page.label()),
+                                rgba(0x00000000)
+                            }),
                     ),
             );
         }
 
-        // Compact lock, touch-guard, version/update badge & staleness indicator at bottom-left
-        let settings = self.runtime.settings_snapshot();
         let guard_mode = settings.taskbar.touch_guard;
         let locked = settings.taskbar.lock_position;
-        let stale = self.runtime.is_data_stale();
-        let upd_badge = match self.runtime.update_state_snapshot() {
-            crate::updater::UpdateState::Available(info) => {
-                Some((format!("新版本 v{}", info.version), true))
-            }
-            crate::updater::UpdateState::ReadyToInstall { info, .. } => {
-                Some((format!("重启更新 v{}", info.version), true))
-            }
-            _ => Some((format!("v{}", crate::updater::CURRENT_VERSION), false)),
-        };
+        let pill_hover = if tokens.dark { 0x242A34 } else { 0xE3EAF3 };
 
-        let mut footer = div()
-            .mt_auto()
-            .px_2()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(tokens.border_subtle))
+        let right_tools = div()
             .flex()
-            .flex_col()
-            .gap_1()
+            .items_center()
+            .gap(px(6.0))
             .child(
                 div()
+                    .id("top-pill-guard")
+                    .px(px(9.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(tokens.surface_subtle))
+                    .border_1()
+                    .border_color(rgb(tokens.border_subtle))
                     .flex()
-                    .justify_between()
                     .items_center()
-                    .text_size(px(11.5))
-                    .child(div().text_color(rgb(tokens.text_secondary)).child("防误触"))
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(pill_hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            let next = match s.taskbar.touch_guard {
+                                TouchGuardMode::SmartGuard => TouchGuardMode::FullPassthrough,
+                                TouchGuardMode::FullPassthrough => TouchGuardMode::FreeInteract,
+                                TouchGuardMode::FreeInteract => TouchGuardMode::SmartGuard,
+                            };
+                            s.taskbar.touch_guard = next;
+                            s.taskbar.mouse_passthrough = next == TouchGuardMode::FullPassthrough;
+                        });
+                        cx.notify();
+                    }))
+                    .child(svg_icon(IconName::Shield, 12.5, tokens.accent))
                     .child(
                         div()
-                            .text_color(rgb(tokens.accent))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(tokens.text_secondary))
                             .child(touch_guard_label_zh(guard_mode)),
                     ),
             )
-            .child(status_indicator("锁定", locked, tokens));
-
-        if let Some((ver_label, has_new)) = upd_badge {
-            footer = footer.child(
+            .child(
                 div()
-                    .id("sidebar-ver-badge")
-                    .mt_1()
-                    .px_2()
-                    .py(px(3.0))
+                    .id("top-pill-lock")
+                    .px(px(9.0))
+                    .py(px(4.0))
                     .rounded(px(6.0))
-                    .bg(rgb(if has_new {
-                        tokens.nav_active_bg
+                    .bg(rgb(tokens.surface_subtle))
+                    .border_1()
+                    .border_color(rgb(if locked {
+                        tokens.border_subtle
                     } else {
-                        tokens.surface_subtle
+                        tokens.accent
                     }))
                     .flex()
-                    .justify_between()
                     .items_center()
-                    .text_size(px(11.0))
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(pill_hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.lock_position = !s.taskbar.lock_position;
+                        });
+                        cx.notify();
+                    }))
+                    .child(svg_icon(
+                        IconName::Lock,
+                        12.5,
+                        if locked {
+                            tokens.text_secondary
+                        } else {
+                            tokens.accent
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if locked {
+                                tokens.text_secondary
+                            } else {
+                                tokens.accent
+                            }))
+                            .child(if locked { "位置已锁" } else { "可拖动" }),
+                    ),
+            );
+
+        div()
+            .w_full()
+            .h(px(42.0))
+            .flex_shrink_0()
+            .px(px(16.0))
+            .bg(rgb(tokens.sidebar_bg))
+            .border_b_1()
+            .border_color(rgb(tokens.border_subtle))
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(tokens.nav_active_bg))
+                                    .border_1()
+                                    .border_color(rgb(tokens.border_subtle))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(svg_icon(IconName::Activity, 14.0, tokens.accent)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(tokens.text_primary))
+                                    .child("NetPulse"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.0))
+                            .h(px(16.0))
+                            .bg(rgb(tokens.border_subtle)),
+                    )
+                    .child(tabs),
+            )
+            .child(right_tools)
+    }
+
+    /// Argus-style compact bottom status bar (28 DIP).
+    fn render_status_bar(
+        &self,
+        live: &LiveTelemetry,
+        settings: &NetPulseSettings,
+        tokens: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (ver_label, has_new) = match self.runtime.update_state_snapshot() {
+            crate::updater::UpdateState::Available(info) => {
+                (format!("发现新版本 v{} · 点击更新", info.version), true)
+            }
+            crate::updater::UpdateState::ReadyToInstall { info, .. } => {
+                (format!("v{} 已就绪 · 点击重启更新", info.version), true)
+            }
+            _ => (format!("v{}", crate::updater::CURRENT_VERSION), false),
+        };
+        let today_total = live.today_tx_bytes.saturating_add(live.today_rx_bytes);
+        let latency_str = if !settings.monitoring.latency_probe_enabled {
+            "延迟探测已关".to_string()
+        } else {
+            match (live.latency.avg_rtt_ms, live.latency.packet_loss_pct) {
+                (Some(rtt), Some(loss)) => format!("延迟 {rtt:.0} ms · 丢包 {loss:.1}%"),
+                _ => "延迟探测中".into(),
+            }
+        };
+        let refresh_str = if settings.monitoring.interval_ms < 1000 {
+            format!("每 {:.1} 秒刷新", settings.monitoring.interval_ms as f32 / 1000.0)
+        } else {
+            format!("每 {} 秒刷新", settings.monitoring.interval_ms / 1000)
+        };
+        let stale = self.runtime.is_data_stale();
+        let tb_on = settings.taskbar.enabled;
+
+        let mut left = div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .text_size(px(11.5))
+            .text_color(rgb(tokens.text_muted))
+            .child(
+                div()
+                    .id("status-ver-btn")
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded(px(4.0))
+                    .bg(if has_new {
+                        rgb(tokens.nav_active_bg)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .text_color(rgb(if has_new {
+                        tokens.accent
+                    } else {
+                        tokens.text_secondary
+                    }))
+                    .font_weight(if has_new {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = NavPage::Settings;
                         this.settings_tab = SettingsTab::System;
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .text_color(rgb(if has_new {
-                                tokens.upload
-                            } else {
-                                tokens.text_muted
-                            }))
-                            .font_weight(if has_new {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(ver_label),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(tokens.accent))
-                            .child(if has_new { "更新 →" } else { "检查" }),
-                    ),
-            );
-        }
+                    .child(ver_label),
+            )
+            .child(div().child(format!("今日流量 {}", format_bytes(today_total))))
+            .child(div().child(format!("网卡 {}", live.network.active_adapter_name)))
+            .child(div().child(latency_str));
 
         if stale {
-            footer = footer.child(
+            left = left.child(
                 div()
-                    .mt_1()
-                    .px_2()
-                    .py_1()
+                    .px(px(6.0))
+                    .py(px(1.0))
                     .rounded(px(4.0))
                     .bg(rgb(tokens.danger))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(0xFFFFFF))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child("采样数据已过期"),
             );
         }
 
-        nav.child(footer)
+        let right = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .text_size(px(11.5))
+            .child(
+                div()
+                    .id("status-refresh-btn")
+                    .px(px(7.0))
+                    .py(px(1.5))
+                    .rounded(px(4.0))
+                    .bg(rgb(tokens.surface_subtle))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = NavPage::Settings;
+                        this.settings_tab = SettingsTab::Monitoring;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(5.5))
+                            .h(px(5.5))
+                            .rounded_full()
+                            .bg(rgb(tokens.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(tokens.text_secondary))
+                            .child(refresh_str),
+                    ),
+            )
+            .child(
+                div()
+                    .id("status-taskbar-toggle")
+                    .px(px(8.0))
+                    .py(px(1.5))
+                    .rounded(px(4.0))
+                    .bg(rgb(if tb_on {
+                        tokens.nav_active_bg
+                    } else {
+                        tokens.surface_subtle
+                    }))
+                    .border_1()
+                    .border_color(rgb(if tb_on {
+                        tokens.border_subtle
+                    } else {
+                        tokens.text_muted
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.enabled = !s.taskbar.enabled;
+                        });
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(5.5))
+                            .h(px(5.5))
+                            .rounded_full()
+                            .bg(rgb(if tb_on {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(if tb_on {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            }))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(if tb_on { "任务栏监控中" } else { "任务栏已隐藏" }),
+                    ),
+            );
+
+        div()
+            .w_full()
+            .h(px(28.0))
+            .flex_shrink_0()
+            .px(px(16.0))
+            .bg(rgb(tokens.sidebar_bg))
+            .border_t_1()
+            .border_color(rgb(tokens.border_subtle))
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(left)
+            .child(right)
     }
 
     fn render_overview(
@@ -664,203 +871,291 @@ impl NetPulseWindow {
             .map(|c| ((c - 25.0) / 75.0).clamp(0.0, 1.0))
             .unwrap_or(0.0);
 
-        let (gpu_val, gpu_unit, gpu_na) = match live.active_gpu_usage {
-            Some(v) => (format!("{v:.0}"), "%", false),
-            None => ("N/A".into(), "", true),
+        let (gpu_val, gpu_unit) = match live.active_gpu_usage {
+            Some(v) => (format!("{v:.0}"), "%"),
+            None => ("N/A".into(), ""),
         };
         let (vram_val, vram_unit, vram_na) = match live.active_vram_usage {
             Some(v) => (format!("{v:.0}"), "%", false),
             None => ("N/A".into(), "", true),
         };
-        let (disk_val, disk_unit, disk_na) = match live.active_disk_usage {
-            Some(v) => (format!("{v:.0}"), "%", false),
-            None => ("N/A".into(), "", true),
+        let (disk_val, disk_unit) = match live.active_disk_usage {
+            Some(v) => (format!("{v:.0}"), "%"),
+            None => ("0".into(), "%"),
         };
+
+        let cpu_sub = format!(
+            "{}  {}  {}",
+            live.cpu_mhz
+                .map(|m| format!("{:.2} GHz", m as f32 / 1000.0))
+                .unwrap_or_else(|| "频率 N/A".into()),
+            fmt_temp(live.cpu_temp_c, settings.monitoring.temperature_unit),
+            live.cpu_power_w
+                .map(|w| format!("{w:.0} W"))
+                .unwrap_or_else(|| String::new()),
+        );
+        let mem_total_str = format_bytes(live.mem_total_bytes);
+        let mem_used_gb = live.mem_used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        let disk_rw_bps = live
+            .active_disk_read_bps
+            .saturating_add(live.active_disk_write_bps);
+        let (disk_io_v, disk_io_u) = format_speed(disk_rw_bps, netpulse_core::SpeedUnit::BytesPerSec);
+        let gpu_sub = format!(
+            "{}  {}",
+            fmt_temp(live.active_gpu_temp_c, settings.monitoring.temperature_unit),
+            live.active_gpu_power_w
+                .map(|w| format!("{w:.0} W"))
+                .unwrap_or_else(|| "显卡负载".into()),
+        );
+        let today_total = live.today_tx_bytes.saturating_add(live.today_rx_bytes);
 
         let latency_str = match (live.latency.avg_rtt_ms, live.latency.packet_loss_pct) {
             (Some(rtt), Some(loss)) => format!("延迟 {rtt:.0} ms · 丢包 {loss:.1}%"),
-            _ => "延迟探测中".into(),
+            _ => "实时监控中".into(),
         };
+
+        // Top 5-card Argus sparkline overview strip (Screenshot 1 aesthetic)
+        let argus_strip = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .gap(px(10.0))
+            .child(argus_overview_strip_card(
+                "CPU",
+                "100%",
+                format!("{:.0}", live.cpu_usage),
+                "%",
+                cpu_sub.trim().to_string(),
+                &live.sparklines.cpu,
+                tokens.cpu,
+                tokens,
+            ))
+            .child(argus_overview_strip_card(
+                "内存",
+                &mem_total_str,
+                format!("{mem_used_gb:.1}"),
+                &format!("GB / {:.0}%", live.mem_usage_pct),
+                format!("可用 {}", format_bytes(live.mem_avail_bytes)),
+                &live.sparklines.mem,
+                tokens.mem,
+                tokens,
+            ))
+            .child(argus_overview_strip_card(
+                "磁盘",
+                &format!("活动 {disk_val}{disk_unit}"),
+                disk_io_v,
+                disk_io_u,
+                format!(
+                    "读 {}/s · 写 {}/s",
+                    format_bytes(live.active_disk_read_bps),
+                    format_bytes(live.active_disk_write_bps)
+                ),
+                &live.sparklines.disk,
+                tokens.disk,
+                tokens,
+            ))
+            .child(argus_overview_strip_card(
+                "网络",
+                &live.network.active_adapter_name,
+                dn_v.clone(),
+                dn_u,
+                format!("收 {dn_v} {dn_u} · 发 {up_v} {up_u}"),
+                &live.sparklines.net,
+                tokens.upload,
+                tokens,
+            ))
+            .child(argus_overview_strip_card(
+                "GPU",
+                "100%",
+                gpu_val,
+                gpu_unit,
+                gpu_sub.trim().to_string(),
+                &live.sparklines.gpu,
+                tokens.gpu,
+                tokens,
+            ));
 
         div()
             .flex()
             .flex_col()
             .gap(px(CARD_GAP))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_baseline()
-                    .child(
-                        div()
-                            .text_size(px(24.0))
-                            .line_height(px(30.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(tokens.text_primary))
-                            .child("总览"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(tokens.text_secondary))
-                            .child(format!(
-                                "{} · {}",
-                                live.network.active_adapter_name, latency_str
-                            )),
-                    ),
-            )
-            // Real-time dual-channel network card (Upload emerald / Download ocean blue)
+            .child(argus_strip)
+            // Real-time dual-channel network throughput & daily summary card
             .child(
                 section_card(tokens)
                     .flex()
-                    .flex_wrap()
-                    .gap(px(24.0))
+                    .flex_col()
+                    .gap(px(14.0))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(240.0))
                             .flex()
-                            .flex_col()
-                            .gap_2()
+                            .justify_between()
+                            .items_center()
                             .child(
                                 div()
                                     .flex()
-                                    .justify_between()
                                     .items_center()
+                                    .gap(px(8.0))
+                                    .child(svg_icon(IconName::ArrowUpDown, 15.0, tokens.accent))
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(icon_badge("↑", tokens.upload, tokens))
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(tokens.text_primary))
-                                                    .child("实时上传"),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_size(px(24.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(tokens.text_primary))
-                                                    .child(up_v),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(tokens.text_secondary))
-                                                    .child(up_u),
-                                            ),
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(tokens.text_primary))
+                                            .child("实时双通道网络与今日流量"),
                                     ),
                             )
-                            .child(progress_bar(
-                                live.network.upload_ratio,
-                                tokens.upload,
-                                3.0,
-                                tokens,
-                            ))
                             .child(
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(rgb(tokens.text_secondary))
-                                    .child(format!("今日累计上传 {}", format_bytes(live.today_tx_bytes))),
+                                    .child(format!(
+                                        "{} · {} · 今日总计 {}",
+                                        live.network.active_adapter_name,
+                                        latency_str,
+                                        format_bytes(today_total)
+                                    )),
                             ),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(240.0))
                             .flex()
-                            .flex_col()
-                            .gap_2()
+                            .flex_wrap()
+                            .gap(px(24.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(240.0))
                                     .flex()
-                                    .justify_between()
-                                    .items_center()
+                                    .flex_col()
+                                    .gap_2()
                                     .child(
                                         div()
                                             .flex()
+                                            .justify_between()
                                             .items_center()
-                                            .gap_2()
-                                            .child(icon_badge("↓", tokens.download, tokens))
                                             .child(
                                                 div()
-                                                    .text_size(px(14.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(tokens.text_primary))
-                                                    .child("实时下载"),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_size(px(24.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(tokens.text_primary))
-                                                    .child(dn_v),
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(icon_badge("↑", tokens.upload, tokens))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(tokens.text_primary))
+                                                            .child("实时上传"),
+                                                    ),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(tokens.text_secondary))
-                                                    .child(dn_u),
+                                                    .flex()
+                                                    .items_baseline()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(22.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(tokens.text_primary))
+                                                            .child(up_v),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(tokens.text_secondary))
+                                                            .child(up_u),
+                                                    ),
                                             ),
+                                    )
+                                    .child(progress_bar(
+                                        live.network.upload_ratio,
+                                        tokens.upload,
+                                        2.5,
+                                        tokens,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(tokens.text_secondary))
+                                            .child(format!(
+                                                "今日累计上传 {}",
+                                                format_bytes(live.today_tx_bytes)
+                                            )),
                                     ),
                             )
-                            .child(progress_bar(
-                                live.network.download_ratio,
-                                tokens.download,
-                                3.0,
-                                tokens,
-                            ))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(tokens.text_secondary))
-                                    .child(format!("今日累计下载 {}", format_bytes(live.today_rx_bytes))),
+                                    .flex_1()
+                                    .min_w(px(240.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(icon_badge("↓", tokens.download, tokens))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(tokens.text_primary))
+                                                            .child("实时下载"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_baseline()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(22.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(tokens.text_primary))
+                                                            .child(dn_v),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(tokens.text_secondary))
+                                                            .child(dn_u),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(progress_bar(
+                                        live.network.download_ratio,
+                                        tokens.download,
+                                        2.5,
+                                        tokens,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(tokens.text_secondary))
+                                            .child(format!(
+                                                "今日累计下载 {}",
+                                                format_bytes(live.today_rx_bytes)
+                                            )),
+                                    ),
                             ),
                     ),
             )
-            // Equal-height row 1: CPU / CPU Temp / Memory
+            // Secondary detail row: CPU Temp / VRAM / System Hardware Summary
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(CARD_GAP))
-                    .child(metric_card(
-                        "▣",
-                        "CPU",
-                        format!("{:.0}", live.cpu_usage),
-                        "%",
-                        live.cpu_usage / 100.0,
-                        tokens.cpu,
-                        format!(
-                            "频率 {} · 功耗 {}",
-                            live.cpu_mhz
-                                .map(|m| format!("{:.2} GHz", m as f32 / 1000.0))
-                                .unwrap_or_else(|| "N/A".into()),
-                            live.cpu_power_w
-                                .map(|w| format!("{w:.1} W"))
-                                .unwrap_or_else(|| "N/A".into()),
-                        ),
-                        false,
-                        tokens,
-                    ))
                     .child(metric_card(
                         "◎",
                         "CPU 温度",
@@ -871,53 +1166,21 @@ impl NetPulseWindow {
                         if temp_na {
                             "当前传感器不可用".into()
                         } else {
-                            "实时系统热区读数".into()
+                            format!(
+                                "处理器 {}",
+                                if live.cpu_name.trim().is_empty() {
+                                    "实时热区读数"
+                                } else {
+                                    live.cpu_name.trim()
+                                }
+                            )
                         },
                         temp_na,
                         tokens,
                     ))
                     .child(metric_card(
-                        "▤",
-                        "内存",
-                        format!("{:.0}", live.mem_usage_pct),
-                        "%",
-                        live.mem_usage_pct / 100.0,
-                        tokens.mem,
-                        format!(
-                            "已用 {} · 共 {}",
-                            format_bytes(live.mem_used_bytes),
-                            format_bytes(live.mem_total_bytes)
-                        ),
-                        false,
-                        tokens,
-                    )),
-            )
-            // Equal-height row 2: GPU / VRAM / Disk
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(CARD_GAP))
-                    .child(metric_card(
-                        "◇",
-                        "GPU",
-                        gpu_val,
-                        gpu_unit,
-                        live.active_gpu_usage.unwrap_or(0.0) / 100.0,
-                        tokens.gpu,
-                        format!(
-                            "温度 {} · 功耗 {}",
-                            fmt_temp(live.active_gpu_temp_c, settings.monitoring.temperature_unit),
-                            live.active_gpu_power_w
-                                .map(|w| format!("{w:.1} W"))
-                                .unwrap_or_else(|| "N/A".into()),
-                        ),
-                        gpu_na,
-                        tokens,
-                    ))
-                    .child(metric_card(
                         "▥",
-                        "显存",
+                        "显存占用",
                         vram_val,
                         vram_unit,
                         live.active_vram_usage.unwrap_or(0.0) / 100.0,
@@ -929,25 +1192,25 @@ impl NetPulseWindow {
                                 format_bytes(live.active_vram_total_bytes)
                             )
                         } else {
-                            "显存信息不可用".into()
+                            "专用显存信息不可用".into()
                         },
                         vram_na,
                         tokens,
                     ))
                     .child(metric_card(
                         "◫",
-                        "磁盘",
-                        disk_val,
-                        disk_unit,
-                        live.active_disk_usage.unwrap_or(0.0) / 100.0,
+                        "磁盘温度与状态",
+                        fmt_temp_parts(live.active_disk_temp_c, settings.monitoring.temperature_unit).0,
+                        fmt_temp_parts(live.active_disk_temp_c, settings.monitoring.temperature_unit).1,
+                        live.active_disk_temp_c
+                            .map(|c| ((c - 20.0) / 60.0).clamp(0.0, 1.0))
+                            .unwrap_or(0.0),
                         tokens.disk,
-                        format!(
-                            "温度 {} · 读 {}/s · 写 {}/s",
-                            fmt_temp(live.active_disk_temp_c, settings.monitoring.temperature_unit),
-                            format_bytes(live.active_disk_read_bps),
-                            format_bytes(live.active_disk_write_bps),
-                        ),
-                        disk_na,
+                        live.disks
+                            .first()
+                            .map(|d| d.info.model.clone())
+                            .unwrap_or_else(|| "主存储设备".into()),
+                        live.active_disk_temp_c.is_none(),
                         tokens,
                     )),
             )
@@ -1158,18 +1421,17 @@ impl NetPulseWindow {
         tokens: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut mode_bar = div().flex().flex_wrap().gap_2();
+        let mut mode_seg = segmented_group(tokens);
         for mode in [
             NicSelectionMode::AutoActive,
             NicSelectionMode::SelectedPhysical,
             NicSelectionMode::ManualSingle,
             NicSelectionMode::VirtualOnly,
         ] {
-            mode_bar = mode_bar.child(fluent_button(
+            mode_seg = mode_seg.child(seg_item(
                 ("net-mode", mode as usize),
                 nic_mode_label_zh(mode),
                 settings.monitoring.nic_mode == mode,
-                false,
                 tokens,
                 cx.listener(move |this, _, _, cx| {
                     this.runtime.update_settings(|s| {
@@ -1180,50 +1442,145 @@ impl NetPulseWindow {
             ));
         }
 
-        let mut list_card = section_card(tokens).flex().flex_col().gap_3().child(
-            div()
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(tokens.text_primary))
-                .child("网络适配器列表"),
-        );
-
-        let max_rate = live
+        // Sort adapters: active/included & non-zero traffic physical adapters FIRST;
+        // zero-traffic virtual adapters (WAN Miniport / vSwitch) collapsed by default!
+        let included_ids: Vec<&str> = live
             .network
-            .all_adapters
+            .included_adapters
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+
+        let mut sorted_nics: Vec<_> =
+            live.network.all_adapters.iter().collect();
+        sorted_nics.sort_by(|a, b| {
+            let a_inc = included_ids.contains(&a.id.as_str());
+            let b_inc = included_ids.contains(&b.id.as_str());
+            let a_tot = a.rx_bps.saturating_add(a.tx_bps);
+            let b_tot = b.rx_bps.saturating_add(b.tx_bps);
+            b_inc
+                .cmp(&a_inc)
+                .then_with(|| (!b.is_virtual).cmp(&(!a.is_virtual)))
+                .then_with(|| b_tot.cmp(&a_tot))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        let hidden_virtual_count = sorted_nics
+            .iter()
+            .filter(|nic| {
+                nic.is_virtual
+                    && nic.rx_bps == 0
+                    && nic.tx_bps == 0
+                    && !included_ids.contains(&nic.id.as_str())
+                    && !settings.monitoring.selected_nics.contains(&nic.id)
+            })
+            .count();
+
+        let show_idle_virtual = self.show_zero_traffic_nics
+            || settings.monitoring.nic_mode == NicSelectionMode::VirtualOnly;
+
+        let mut list_card = section_card(tokens)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(tokens.text_primary))
+                                    .child("网络适配器列表"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(tokens.text_secondary))
+                                    .child(format!(
+                                        "当前主网卡：{}",
+                                        live.network.active_adapter_name
+                                    )),
+                            ),
+                    )
+                    .when(hidden_virtual_count > 0, |d| {
+                        d.child(fluent_button(
+                            "toggle-idle-virtual-nics",
+                            &if self.show_zero_traffic_nics {
+                                format!("隐藏空闲虚拟网卡 ({hidden_virtual_count})")
+                            } else {
+                                format!("显示空闲虚拟网卡 ({hidden_virtual_count})")
+                            },
+                            self.show_zero_traffic_nics,
+                            false,
+                            tokens,
+                            cx.listener(|this, _, _, cx| {
+                                this.show_zero_traffic_nics = !this.show_zero_traffic_nics;
+                                cx.notify();
+                            }),
+                        ))
+                    }),
+            );
+
+        let max_rate = sorted_nics
             .iter()
             .map(|a| a.rx_bps.saturating_add(a.tx_bps))
             .max()
             .unwrap_or(1)
             .max(1);
 
-        if live.network.all_adapters.is_empty() {
+        let visible_nics: Vec<_> = sorted_nics
+            .iter()
+            .filter(|nic| {
+                show_idle_virtual
+                    || !nic.is_virtual
+                    || nic.rx_bps > 0
+                    || nic.tx_bps > 0
+                    || included_ids.contains(&nic.id.as_str())
+                    || settings.monitoring.selected_nics.contains(&nic.id)
+            })
+            .collect();
+
+        if visible_nics.is_empty() {
             list_card = list_card.child(
                 div()
                     .text_size(px(13.0))
                     .text_color(rgb(tokens.text_muted))
-                    .child("当前无已连接的网络适配器"),
+                    .child("当前无活跃的物理网络适配器（可点击右上角显示空闲虚拟网卡）"),
             );
         } else {
-            for (idx, nic) in live.network.all_adapters.iter().enumerate() {
+            for (idx, &&nic) in visible_nics.iter().enumerate() {
                 let (up_v, up_u) = format_speed(nic.tx_bps, settings.monitoring.speed_unit);
                 let (dn_v, dn_u) = format_speed(nic.rx_bps, settings.monitoring.speed_unit);
-                let share = (nic.rx_bps.saturating_add(nic.tx_bps) as f32) / (max_rate as f32);
+                let tot_bps = nic.rx_bps.saturating_add(nic.tx_bps);
+                let share = if tot_bps == 0 {
+                    0.0
+                } else {
+                    (tot_bps as f32) / (max_rate as f32)
+                };
                 let nic_id = nic.id.clone();
                 let selected = settings.monitoring.selected_nics.contains(&nic_id);
+                let is_active_monitored = included_ids.contains(&nic.id.as_str());
 
                 list_card = list_card.child(
                     div()
                         .id(("nic-row", idx))
                         .p_3()
                         .rounded(px(CTRL_RADIUS))
-                        .bg(rgb(if selected {
+                        .bg(rgb(if selected || is_active_monitored {
                             tokens.nav_active_bg
                         } else {
                             tokens.surface_subtle
                         }))
                         .border_1()
-                        .border_color(rgb(if selected {
+                        .border_color(rgb(if selected || is_active_monitored {
                             tokens.accent
                         } else {
                             tokens.border_subtle
@@ -1268,7 +1625,7 @@ impl NetPulseWindow {
                                         .child(
                                             div()
                                                 .px_2()
-                                                .py(px(2.0))
+                                                .py(px(1.5))
                                                 .rounded(px(4.0))
                                                 .bg(rgb(tokens.card_bg))
                                                 .text_size(px(11.0))
@@ -1278,7 +1635,22 @@ impl NetPulseWindow {
                                                 } else {
                                                     "物理网卡"
                                                 }),
-                                        ),
+                                        )
+                                        .when(is_active_monitored, |d| {
+                                            d.child(
+                                                div()
+                                                    .px_2()
+                                                    .py(px(1.5))
+                                                    .rounded(px(4.0))
+                                                    .bg(rgb(tokens.card_bg))
+                                                    .border_1()
+                                                    .border_color(rgb(tokens.accent))
+                                                    .text_size(px(11.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(tokens.accent))
+                                                    .child("监控中"),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -1305,7 +1677,7 @@ impl NetPulseWindow {
                                 .text_color(rgb(tokens.text_secondary))
                                 .child(nic.description.clone()),
                         )
-                        .child(progress_bar(share, tokens.download, 3.0, tokens)),
+                        .child(progress_bar(share, tokens.download, 2.5, tokens)),
                 );
             }
         }
@@ -1316,50 +1688,23 @@ impl NetPulseWindow {
             .gap(px(CARD_GAP))
             .child(
                 div()
-                    .text_size(px(24.0))
-                    .line_height(px(30.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(tokens.text_primary))
-                    .child("网络监控"),
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .line_height(px(26.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(tokens.text_primary))
+                            .child("网络监控"),
+                    )
+                    .child(mode_seg),
             )
-            .child(mode_bar)
             .child(list_card)
     }
-}
-
-fn status_indicator(label: &'static str, active: bool, tokens: &DesignTokens) -> Div {
-    div()
-        .flex()
-        .justify_between()
-        .items_center()
-        .text_size(px(11.5))
-        .child(div().text_color(rgb(tokens.text_secondary)).child(label))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(rgb(if active {
-                            tokens.upload
-                        } else {
-                            tokens.text_muted
-                        })),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(if active {
-                            tokens.text_primary
-                        } else {
-                            tokens.text_muted
-                        }))
-                        .child(if active { "开" } else { "关" }),
-                ),
-        )
 }
 
 fn fmt_temp(c: Option<f32>, unit: TemperatureUnit) -> String {
@@ -1414,11 +1759,33 @@ impl Render for NetPulseWindow {
             }
         };
 
+        let is_settings = self.page == NavPage::Settings;
+        let main_body: AnyElement = if is_settings {
+            div()
+                .id("settings-full-area")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(content)
+                .into_any_element()
+        } else {
+            div()
+                .id("main-scroll-content")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .p(px(PAGE_PAD))
+                .child(content)
+                .into_any_element()
+        };
+
         div()
             .id("netpulse-main-root")
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
+            .flex_col()
             .bg(rgb(tokens.page_bg))
             .text_color(rgb(tokens.text_primary))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
@@ -1501,16 +1868,9 @@ impl Render for NetPulseWindow {
                     cx.notify();
                 }
             }))
-            .child(self.render_sidebar(&tokens, cx))
-            .child(
-                div()
-                    .id("main-scroll-content")
-                    .flex_1()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .p(px(PAGE_PAD))
-                    .child(content),
-            )
+            .child(self.render_top_nav(&settings, &tokens, cx))
+            .child(main_body)
+            .child(self.render_status_bar(&live, &settings, &tokens, cx))
     }
 }
 
@@ -1528,7 +1888,7 @@ pub fn run_gpui_app(
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
                 None,
-                size(px(980.0), px(660.0)),
+                size(px(1040.0), px(680.0)),
                 cx,
             )),
             focus: !start_minimized,

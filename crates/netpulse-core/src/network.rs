@@ -128,10 +128,12 @@ impl RateScaler {
             }
         };
 
-        // Smooth logarithmic scaling gives vivid, responsive motion across both KB/s
-        // background traffic and MB/s bursts while still reaching 1.0 at ceiling.
-        let num = (1.0 + current_bps as f64).ln();
-        let den = (1.0 + ceiling).ln().max(1.0);
+        // Perceptual KB/s logarithmic scaling:
+        // < 1 KB/s stays tiny (~2-5%), 10 KB/s ~35%, 100 KB/s ~65%, >= ceiling = 100%.
+        let kb = current_bps as f64 / 1024.0;
+        let ceil_kb = (ceiling / 1024.0).max(128.0);
+        let num = (1.0 + kb).ln();
+        let den = (1.0 + ceil_kb).ln().max(1.0);
         (num / den).clamp(0.0, 1.0) as f32
     }
 }
@@ -156,8 +158,8 @@ impl NetworkRateProcessor {
     pub fn new() -> Self {
         Self {
             prev_counters: HashMap::new(),
-            upload_scaler: RateScaler::new(32 * 1024),   // 32 KB/s responsive auto floor
-            download_scaler: RateScaler::new(64 * 1024), // 64 KB/s responsive auto floor
+            upload_scaler: RateScaler::new(512 * 1024),   // 512 KB/s perceptual auto floor
+            download_scaler: RateScaler::new(1024 * 1024), // 1 MB/s perceptual auto floor
             rebaseline_next: false,
         }
     }

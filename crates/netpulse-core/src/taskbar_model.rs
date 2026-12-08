@@ -88,6 +88,7 @@ pub struct TaskbarSlot {
 #[derive(Debug, Clone)]
 pub struct TaskbarLayoutPlan {
     pub style: TaskbarStyle,
+    pub muted_titles: bool,
     pub colored_numbers: bool,
     pub total_width_dip: f32,
     pub height_dip: f32,
@@ -137,11 +138,11 @@ pub fn format_bytes_parts(bytes: u64, compact: bool) -> (String, &'static str) {
 
 pub fn compact_speed_unit(u: &'static str) -> &'static str {
     match u {
-        "B/s" => "B",
+        "B/s" => "B/s",
         "KB/s" => "K/s",
         "MB/s" => "M/s",
         "GB/s" => "G/s",
-        "bps" => "b",
+        "bps" => "bps",
         "Kbps" => "Kb",
         "Mbps" => "Mb",
         "Gbps" => "Gb",
@@ -524,10 +525,11 @@ pub fn build_taskbar_layout(
 
     TaskbarLayoutPlan {
         style,
+        muted_titles: settings.display.muted_titles,
         colored_numbers: settings.display.colored_numbers,
         total_width_dip: total_width,
         height_dip: bar_height_dip.clamp(32.0, 64.0),
-        progress_height_dip: 3.0,
+        progress_height_dip: settings.display.progress_height_dip.clamp(2.0, 3.0),
         hw_bar_width_dip: hw_bar_w,
         net_bar_width_dip: net_bar_w.min((net_width - 20.0).max(32.0)).max(32.0),
         slots,

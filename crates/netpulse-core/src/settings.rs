@@ -310,31 +310,31 @@ impl ColorPalette {
 
     pub const fn light_default() -> Self {
         Self {
-            today_traffic: 0x0E9F8E,
-            cpu: 0x279AC7,
-            cpu_temp: 0x38B5BF,
-            memory: 0x947BD5,
-            gpu: 0x58A86E,
-            vram: 0xDC83A8,
-            disk: 0xD5A348,
-            upload: 0x218675,
-            download: 0x247BA5,
-            battery: 0x58A86E,
+            today_traffic: 0x0D9488,
+            cpu: 0x0284C7,
+            cpu_temp: 0x0891B2,
+            memory: 0x7C3AED,
+            gpu: 0xDB2777,
+            vram: 0xE11D48,
+            disk: 0xD97706,
+            upload: 0x059669,
+            download: 0x0284C7,
+            battery: 0x16A34A,
         }
     }
 
     pub const fn dark_default() -> Self {
         Self {
-            today_traffic: 0x3AD5C0,
-            cpu: 0x4EC3F0,
-            cpu_temp: 0x5CD8E2,
-            memory: 0xB49DF2,
-            gpu: 0x74C98B,
-            vram: 0xF29FC1,
-            disk: 0xEFC168,
-            upload: 0x39B39E,
-            download: 0x46A4D4,
-            battery: 0x74C98B,
+            today_traffic: 0x2DD4BF,
+            cpu: 0x38BDF8,
+            cpu_temp: 0x22D3EE,
+            memory: 0xA78BFA,
+            gpu: 0xF472B6,
+            vram: 0xFB7185,
+            disk: 0xFBBF24,
+            upload: 0x34D399,
+            download: 0x38BDF8,
+            battery: 0x4ADE80,
         }
     }
 
@@ -404,6 +404,8 @@ pub struct DisplaySettings {
     pub color_preset: ColorPreset,
     /// Abbreviate units (`KB/s` -> `K/s`, `MB` -> `M`) for tighter taskbar fit.
     pub compact_units: bool,
+    /// Use Argus-style refined neutral gray titles + colored micro-dot instead of full neon text.
+    pub muted_titles: bool,
     /// Colorize numeric values with metric accent instead of neutral ink.
     pub colored_numbers: bool,
     pub font_size_dip: f32,
@@ -440,14 +442,15 @@ impl Default for DisplaySettings {
             density: LayoutDensity::Standard,
             color_preset: ColorPreset::FluentNeon,
             compact_units: false,
+            muted_titles: true,
             colored_numbers: false,
-            font_size_dip: 11.0,
-            font_weight: 800,
+            font_size_dip: 10.5,
+            font_weight: 700,
             module_width_dip: 44.0,
-            module_gap_dip: 7.0,
-            hw_bar_width_dip: 28.0,
-            net_bar_width_dip: 50.0,
-            progress_height_dip: 3.0,
+            module_gap_dip: 8.0,
+            hw_bar_width_dip: 26.0,
+            net_bar_width_dip: 46.0,
+            progress_height_dip: 2.5,
             acrylic_opacity: 0.0,
             theme: ThemeMode::System,
             light_palette: ColorPalette::light_default(),
@@ -777,10 +780,16 @@ impl Default for SystemSettings {
     }
 }
 
+fn default_zero_u32() -> u32 {
+    0
+}
+
 /// Complete NetPulse settings root.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NetPulseSettings {
+    #[serde(default = "default_zero_u32")]
+    pub schema_version: u32,
     pub display: DisplaySettings,
     pub taskbar: TaskbarSettings,
     pub tray: TraySettings,
@@ -791,8 +800,25 @@ pub struct NetPulseSettings {
     pub system: SystemSettings,
 }
 
+impl Default for NetPulseSettings {
+    fn default() -> Self {
+        Self {
+            schema_version: 3,
+            display: DisplaySettings::default(),
+            taskbar: TaskbarSettings::default(),
+            tray: TraySettings::default(),
+            monitoring: MonitoringSettings::default(),
+            thresholds: ThresholdSettings::default(),
+            history: HistorySettings::default(),
+            webdav: WebDavSettings::default(),
+            system: SystemSettings::default(),
+        }
+    }
+}
+
 impl NetPulseSettings {
     pub fn load_or_default(path: impl AsRef<Path>) -> Self {
+        let existed = path.as_ref().exists();
         let mut s: Self = match fs::read_to_string(path.as_ref()) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
             Err(_) => Self::default(),
@@ -814,6 +840,20 @@ impl NetPulseSettings {
         }
         if s.webdav.device_id.trim().is_empty() {
             s.webdav.device_id = WebDavSettings::default().device_id;
+        }
+        // One-time v0.3.0 Argus Obsidian aesthetic migration for existing v0.2.x users
+        if existed && s.schema_version < 3 {
+            let preset = s.display.color_preset;
+            s.display.apply_color_preset(preset);
+            s.display.muted_titles = true;
+            if s.display.font_weight >= 800 {
+                s.display.font_weight = 700;
+            }
+            s.display.progress_height_dip = 2.5;
+            s.schema_version = 3;
+            let _ = s.save(path.as_ref());
+        } else if s.schema_version < 3 {
+            s.schema_version = 3;
         }
         s
     }

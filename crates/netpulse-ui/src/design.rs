@@ -24,21 +24,40 @@ gpui_kit::assets::icon_assets!(
         AppWindow,
         ArrowUpDown,
         BatteryMedium,
+        Bell,
+        Blocks,
+        Contrast,
         Cpu,
         Database,
         Download,
+        Eye,
         Gauge,
+        Globe,
         Gpu,
         HardDrive,
+        Layers,
         LayoutDashboard,
+        LayoutGrid,
+        Lock,
         LogOut,
         MemoryStick,
+        Monitor,
+        MousePointer2,
         Network,
+        PanelBottom,
         Pin,
         PinOff,
+        RotateCcw,
         RotateCcwClock,
+        RotateCw,
         Settings,
+        Shield,
+        Sparkles,
+        Timer,
+        Trash,
+        Type,
         X,
+        Zap,
     ]
 );
 
@@ -142,18 +161,19 @@ impl DesignTokens {
         if dark {
             Self {
                 dark: true,
-                page_bg: 0x191F28,
-                sidebar_bg: 0x141A22,
-                card_bg: 0x252E39,
-                surface_subtle: 0x2D3744,
-                nav_active_bg: 0x28384A,
-                border_subtle: 0x313C4B,
-                text_primary: 0xEDF2F7,
-                text_secondary: 0x9BA8B8,
-                text_muted: 0x6B7A8C,
-                track_bg: 0x34404E,
-                accent: p.cpu,
-                danger: 0xE05A5A,
+                // Argus Obsidian Neutral Dark surfaces (zero muddy blue-gray cast)
+                page_bg: 0x13161B,
+                sidebar_bg: 0x0F1216,
+                card_bg: 0x1B1F26,
+                surface_subtle: 0x222730,
+                nav_active_bg: 0x262D38,
+                border_subtle: 0x272D37,
+                text_primary: 0xF0F3F7,
+                text_secondary: 0x98A1AE,
+                text_muted: 0x67707D,
+                track_bg: 0x2B323D,
+                accent: 0x10E88A,
+                danger: 0xEF5350,
                 cpu: p.cpu,
                 cpu_temp: p.cpu_temp,
                 mem: p.memory,
@@ -167,18 +187,18 @@ impl DesignTokens {
         } else {
             Self {
                 dark: false,
-                page_bg: 0xF0F4F8,
-                sidebar_bg: 0xE6ECF3,
+                page_bg: 0xF3F5F8,
+                sidebar_bg: 0xE9EDF2,
                 card_bg: 0xFFFFFF,
-                surface_subtle: 0xEEF3F8,
-                nav_active_bg: 0xD9E8F6,
-                border_subtle: 0xE1E8F0,
-                text_primary: 0x233342,
-                text_secondary: 0x5B6E80,
-                text_muted: 0x8B9CAC,
-                track_bg: 0xE4EBF2,
-                accent: p.cpu,
-                danger: 0xC83E3E,
+                surface_subtle: 0xEDF0F5,
+                nav_active_bg: 0xE1E7F0,
+                border_subtle: 0xDFE4EC,
+                text_primary: 0x18202A,
+                text_secondary: 0x566270,
+                text_muted: 0x85909E,
+                track_bg: 0xE2E7EE,
+                accent: 0x0D9488,
+                danger: 0xDC2626,
                 cpu: p.cpu,
                 cpu_temp: p.cpu_temp,
                 mem: p.memory,
@@ -706,7 +726,8 @@ pub fn toggle_switch(
         .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(knob_color)))
 }
 
-/// Compact pill / chip button for segmented selectors and actions.
+/// Compact pill / chip button with Argus-style restrained elevated active state
+/// (clean neutral highlight instead of harsh glowing neon borders).
 pub fn fluent_button(
     id: impl Into<ElementId>,
     label: &str,
@@ -718,27 +739,36 @@ pub fn fluent_button(
     let bg = if danger {
         tokens.danger
     } else if active {
-        tokens.nav_active_bg
+        if tokens.dark { 0x2D3542 } else { 0xDCE5EF }
     } else {
         tokens.surface_subtle
+    };
+    let hover_bg = if danger {
+        tokens.danger
+    } else if tokens.dark {
+        0x323B49
+    } else {
+        0xE3EAF3
     };
     let fg = if danger {
         0xFFFFFF
     } else if active {
-        tokens.accent
-    } else {
         tokens.text_primary
+    } else {
+        tokens.text_secondary
     };
-    let border = if active {
-        tokens.accent
+    let border = if danger {
+        tokens.danger
+    } else if active {
+        if tokens.dark { 0x3F4A5C } else { 0xB8C6D8 }
     } else {
         tokens.border_subtle
     };
     div()
         .id(id)
-        .px(px(12.0))
-        .py(px(6.0))
-        .rounded(px(CTRL_RADIUS))
+        .px(px(11.0))
+        .py(px(5.0))
+        .rounded(px(6.0))
         .bg(rgb(bg))
         .border_1()
         .border_color(rgb(border))
@@ -750,8 +780,209 @@ pub fn fluent_button(
         })
         .text_color(rgb(fg))
         .cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover_bg)))
         .on_click(on_click)
         .child(label.to_string())
+}
+
+/// Argus-style unified segmented control shell (e.g. `[ 跟随系统 | 浅色 | 深色 ]`).
+pub fn segmented_group(tokens: &DesignTokens) -> Div {
+    div()
+        .p(px(2.5))
+        .rounded(px(7.0))
+        .bg(rgb(tokens.page_bg))
+        .border_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+}
+
+/// Single option button inside `segmented_group`.
+pub fn seg_item(
+    id: impl Into<ElementId>,
+    label: &str,
+    active: bool,
+    tokens: &DesignTokens,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_bg = if tokens.dark { 0x252B35 } else { 0xE8EEF5 };
+    div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(4.5))
+        .rounded(px(5.0))
+        .bg(if active {
+            rgb(tokens.nav_active_bg)
+        } else {
+            rgba(0x00000000)
+        })
+        .text_size(px(12.0))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(rgb(if active {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        }))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover_bg)))
+        .on_click(on_click)
+        .child(label.to_string())
+}
+
+/// Independent Argus-style Settings Card (Screenshot 2):
+/// Left 16px Lucide icon + Title & subtitle -> Right aligned control.
+pub fn argus_setting_card(
+    icon: IconName,
+    title: &str,
+    description: &str,
+    control: impl IntoElement,
+    tokens: &DesignTokens,
+) -> Div {
+    div()
+        .w_full()
+        .px(px(16.0))
+        .py(px(12.0))
+        .rounded(px(8.0))
+        .bg(rgb(tokens.card_bg))
+        .border_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(svg_icon(icon, 16.0, tokens.text_secondary))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_primary))
+                                .child(title.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(tokens.text_secondary))
+                                .child(description.to_string()),
+                        ),
+                ),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
+/// Argus Screenshot 1 top overview metric strip card with colored dot, ceiling scale,
+/// bold value, subtle subline, and crisp 24-bar bottom waveform sparkline.
+#[allow(clippy::too_many_arguments)]
+pub fn argus_overview_strip_card(
+    title: &str,
+    ceiling: &str,
+    value: String,
+    unit: &str,
+    subline: String,
+    samples: &[f32],
+    accent: u32,
+    tokens: &DesignTokens,
+) -> Div {
+    let mut spark = div().w_full().h(px(24.0)).flex().items_end().gap(px(1.5));
+    let count = 24usize;
+    let start = samples.len().saturating_sub(count);
+    let pad = count.saturating_sub(samples.len());
+    for _ in 0..pad {
+        spark = spark.child(div().flex_1().h(px(2.0)).rounded_t(px(1.0)).bg(rgb(tokens.track_bg)));
+    }
+    for &v in &samples[start..] {
+        let h = (v.clamp(0.0, 1.0) * 22.0).max(2.0);
+        spark = spark.child(div().flex_1().h(px(h)).rounded_t(px(1.5)).bg(rgb(accent)));
+    }
+
+    div()
+        .flex_1()
+        .min_w(px(155.0))
+        .px(px(14.0))
+        .py(px(12.0))
+        .rounded(px(8.0))
+        .bg(rgb(tokens.card_bg))
+        .border_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(accent)))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_secondary))
+                                .child(title.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(tokens.text_muted))
+                        .child(ceiling.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(3.0))
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .text_size(px(24.0))
+                        .line_height(px(28.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.text_primary))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(unit.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(rgb(tokens.text_muted))
+                .child(subline),
+        )
+        .child(spark)
 }
 
 /// Continuous slider with track, fill bar, and crisp - / + fine step controls.

@@ -46,12 +46,13 @@ pub struct TopProcessItem {
     pub mem_bytes: u64,
 }
 
-/// Compact normalized [0..1] sparkline history (28 recent ticks) for the tray quick panel.
+/// Compact normalized [0..1] sparkline history (28 recent ticks) for Overview & Tray panel.
 #[derive(Debug, Clone, Default)]
 pub struct SparklineHistory {
     pub cpu: Vec<f32>,
     pub mem: Vec<f32>,
     pub gpu: Vec<f32>,
+    pub disk: Vec<f32>,
     pub net: Vec<f32>,
 }
 
@@ -944,6 +945,7 @@ impl AppRuntime {
                 let mut cpu_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut mem_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut gpu_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut disk_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut net_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut last_tick = Instant::now();
                 let mut last_auto_sync = Instant::now();
@@ -1138,6 +1140,13 @@ impl AppRuntime {
                     push_ring(&mut cpu_ring, sys.cpu / 100.0);
                     push_ring(&mut mem_ring, mem_usage / 100.0);
                     push_ring(&mut gpu_ring, gpu_usage.unwrap_or(0.0) / 100.0);
+                    let disk_io_ratio = ((disk_read.saturating_add(disk_write) as f32)
+                        / (120.0 * 1024.0 * 1024.0))
+                        .clamp(0.0, 1.0);
+                    push_ring(
+                        &mut disk_ring,
+                        (disk_usage.unwrap_or(0.0) / 100.0).max(disk_io_ratio),
+                    );
                     push_ring(
                         &mut net_ring,
                         net_agg.download_ratio.max(net_agg.upload_ratio),
@@ -1187,6 +1196,7 @@ impl AppRuntime {
                             cpu: cpu_ring.iter().copied().collect(),
                             mem: mem_ring.iter().copied().collect(),
                             gpu: gpu_ring.iter().copied().collect(),
+                            disk: disk_ring.iter().copied().collect(),
                             net: net_ring.iter().copied().collect(),
                         },
                         top_cpu_procs,
