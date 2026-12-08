@@ -285,7 +285,6 @@ fn render_panel_card(
     settings: &netpulse_core::NetPulseSettings,
     tokens: &DesignTokens,
 ) -> Div {
-    let card_bg = if tokens.dark { 0x232B36 } else { 0xFFFFFF };
     let alert_of = |k: TaskbarModuleKind| live.alerts.get(&k).copied().unwrap_or(AlertLevel::Normal);
 
     let (icon_name, title, right_sub, main_val, accent, spark): (
@@ -371,9 +370,9 @@ fn render_panel_card(
         .min_w(px(148.0))
         .p(px(10.0))
         .rounded(px(10.0))
-        .bg(rgb(card_bg))
+        .bg(rgba(tokens.card_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .flex_col()
         .justify_between()
@@ -426,9 +425,9 @@ impl Render for TrayMenuView {
         let tokens = DesignTokens::from_settings(&settings);
 
         let surface_bg = if tokens.dark {
-            rgba(0x1B212BF4)
+            rgba(0x10141BA6)
         } else {
-            rgba(0xF5F8FCF6)
+            rgba(0xF6F8FBB8)
         };
         let chip_bg = if tokens.dark { 0x262F3C } else { 0xE7EEF6 };
         let cards = settings.tray.panel_cards;

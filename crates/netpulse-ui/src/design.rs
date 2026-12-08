@@ -126,16 +126,22 @@ impl HeatmapMetric {
 #[derive(Debug, Clone, Copy)]
 pub struct DesignTokens {
     pub dark: bool,
-    pub page_bg: u32,
-    pub sidebar_bg: u32,
     pub card_bg: u32,
     pub surface_subtle: u32,
     pub nav_active_bg: u32,
     pub border_subtle: u32,
+    // Translucent Acrylic Glass RGBA tokens (RRGGBBAA) inspired by Argus resources/theme.json
+    pub page_bg_rgba: u32,
+    pub bar_bg_rgba: u32,
+    pub card_bg_rgba: u32,
+    pub surface_subtle_rgba: u32,
+    pub nav_active_bg_rgba: u32,
+    pub hover_bg_rgba: u32,
+    pub border_subtle_rgba: u32,
+    pub seg_bg_rgba: u32,
     pub text_primary: u32,
     pub text_secondary: u32,
     pub text_muted: u32,
-    pub track_bg: u32,
     pub accent: u32,
     pub danger: u32,
     // Metric colors
@@ -161,17 +167,22 @@ impl DesignTokens {
         if dark {
             Self {
                 dark: true,
-                // Argus Obsidian Neutral Dark surfaces (zero muddy blue-gray cast)
-                page_bg: 0x13161B,
-                sidebar_bg: 0x0F1216,
+                // Argus Obsidian Neutral Dark + Translucent Acrylic Glass layers
                 card_bg: 0x1B1F26,
                 surface_subtle: 0x222730,
                 nav_active_bg: 0x262D38,
                 border_subtle: 0x272D37,
-                text_primary: 0xF0F3F7,
-                text_secondary: 0x98A1AE,
-                text_muted: 0x67707D,
-                track_bg: 0x2B323D,
+                page_bg_rgba: 0x0C10162E,       // ~18% obsidian tint over Win11 Acrylic glass
+                bar_bg_rgba: 0x080B104E,        // ~30% frosted dark tint for top/left/bottom bars
+                card_bg_rgba: 0xFFFFFF0C,       // ~4.7% translucent glass card (Argus layer)
+                surface_subtle_rgba: 0xFFFFFF12,// ~7% translucent control fill
+                nav_active_bg_rgba: 0xFFFFFF1C, // ~11% elevated active pill (Argus control-checked)
+                hover_bg_rgba: 0xFFFFFF18,      // ~9.4% hover sheen
+                border_subtle_rgba: 0xFFFFFF16, // ~8.6% hairline glass border (Argus stroke)
+                seg_bg_rgba: 0x00000042,        // recessed translucent groove for segmented controls
+                text_primary: 0xF1F4F8,
+                text_secondary: 0xA6AEBC,
+                text_muted: 0x737C8A,
                 accent: 0x10E88A,
                 danger: 0xEF5350,
                 cpu: p.cpu,
@@ -187,16 +198,21 @@ impl DesignTokens {
         } else {
             Self {
                 dark: false,
-                page_bg: 0xF3F5F8,
-                sidebar_bg: 0xE9EDF2,
                 card_bg: 0xFFFFFF,
                 surface_subtle: 0xEDF0F5,
                 nav_active_bg: 0xE1E7F0,
                 border_subtle: 0xDFE4EC,
+                page_bg_rgba: 0xF4F7FA48,       // ~28% light frosted tint over Acrylic
+                bar_bg_rgba: 0xFFFFFF6E,        // ~43% light frosted bar
+                card_bg_rgba: 0xFFFFFF8C,       // ~55% frosted white glass card
+                surface_subtle_rgba: 0xFFFFFFB5,// ~71% translucent control
+                nav_active_bg_rgba: 0xFFFFFFE6, // ~90% crisp active pill
+                hover_bg_rgba: 0x0000000D,      // ~5% hover
+                border_subtle_rgba: 0x00000016, // ~8.6% subtle hairline
+                seg_bg_rgba: 0x00000010,        // soft recessed light groove
                 text_primary: 0x18202A,
-                text_secondary: 0x566270,
-                text_muted: 0x85909E,
-                track_bg: 0xE2E7EE,
+                text_secondary: 0x525E6C,
+                text_muted: 0x7F8A98,
                 accent: 0x0D9488,
                 danger: 0xDC2626,
                 cpu: p.cpu,
@@ -364,7 +380,7 @@ pub fn format_duration_zh(seconds: u64) -> String {
 
 // ---------- Shared Fluent UI Components ----------
 
-/// Standard 12-DIP rounded card container differentiated by surface hierarchy.
+/// Standard 12-DIP rounded translucent glass card container over Windows 11 Acrylic.
 pub fn section_card(tokens: &DesignTokens) -> Div {
     div()
         .w_full()
@@ -372,19 +388,20 @@ pub fn section_card(tokens: &DesignTokens) -> Div {
         .overflow_hidden()
         .p(px(CARD_PAD))
         .rounded(px(CARD_RADIUS))
-        .bg(rgb(tokens.card_bg))
+        .bg(rgba(tokens.card_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
 }
 
 /// Thin rounded progress bar (2-4 DIP).
 pub fn progress_bar(ratio: f32, accent: u32, height_dip: f32, tokens: &DesignTokens) -> Div {
     let clamped = ratio.clamp(0.0, 1.0);
+    let track = if tokens.dark { 0xFFFFFF18 } else { 0x00000018 };
     div()
         .w_full()
         .h(px(height_dip))
         .rounded_full()
-        .bg(rgb(tokens.track_bg))
+        .bg(rgba(track))
         .overflow_hidden()
         .child(
             div()
@@ -401,7 +418,7 @@ pub fn icon_badge(glyph: &'static str, accent: u32, tokens: &DesignTokens) -> Di
         .w(px(24.0))
         .h(px(24.0))
         .rounded(px(6.0))
-        .bg(rgb(tokens.surface_subtle))
+        .bg(rgba(tokens.surface_subtle_rgba))
         .flex()
         .items_center()
         .justify_center()
@@ -729,8 +746,7 @@ pub fn toggle_switch(
         .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(knob_color)))
 }
 
-/// Compact pill / chip button with Argus-style restrained elevated active state
-/// (clean neutral highlight instead of harsh glowing neon borders).
+/// Compact pill / chip button with Argus translucent frosted glass highlight.
 pub fn fluent_button(
     id: impl Into<ElementId>,
     label: &str,
@@ -740,18 +756,16 @@ pub fn fluent_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let bg = if danger {
-        tokens.danger
+        (tokens.danger << 8) | 0xFF
     } else if active {
-        if tokens.dark { 0x2D3542 } else { 0xDCE5EF }
+        tokens.nav_active_bg_rgba
     } else {
-        tokens.surface_subtle
+        tokens.surface_subtle_rgba
     };
     let hover_bg = if danger {
-        tokens.danger
-    } else if tokens.dark {
-        0x323B49
+        (tokens.danger << 8) | 0xFF
     } else {
-        0xE3EAF3
+        tokens.hover_bg_rgba
     };
     let fg = if danger {
         0xFFFFFF
@@ -761,20 +775,20 @@ pub fn fluent_button(
         tokens.text_secondary
     };
     let border = if danger {
-        tokens.danger
+        (tokens.danger << 8) | 0xFF
     } else if active {
-        if tokens.dark { 0x3F4A5C } else { 0xB8C6D8 }
+        if tokens.dark { 0xFFFFFF30 } else { 0x0000002A }
     } else {
-        tokens.border_subtle
+        tokens.border_subtle_rgba
     };
     div()
         .id(id)
         .px(px(11.0))
         .py(px(5.0))
         .rounded(px(6.0))
-        .bg(rgb(bg))
+        .bg(rgba(bg))
         .border_1()
-        .border_color(rgb(border))
+        .border_color(rgba(border))
         .text_size(px(12.0))
         .font_weight(if active {
             FontWeight::SEMIBOLD
@@ -783,19 +797,19 @@ pub fn fluent_button(
         })
         .text_color(rgb(fg))
         .cursor_pointer()
-        .hover(move |s| s.bg(rgb(hover_bg)))
+        .hover(move |s| s.bg(rgba(hover_bg)))
         .on_click(on_click)
         .child(label.to_string())
 }
 
-/// Argus-style unified segmented control shell (e.g. `[ 跟随系统 | 浅色 | 深色 ]`).
+/// Argus-style unified translucent segmented control shell (`[ 跟随系统 | 浅色 | 深色 ]`).
 pub fn segmented_group(tokens: &DesignTokens) -> Div {
     div()
         .p(px(2.5))
         .rounded(px(7.0))
-        .bg(rgb(tokens.page_bg))
+        .bg(rgba(tokens.seg_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .items_center()
         .gap(px(2.0))
@@ -809,14 +823,14 @@ pub fn seg_item(
     tokens: &DesignTokens,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = if tokens.dark { 0x252B35 } else { 0xE8EEF5 };
+    let hover_bg = tokens.hover_bg_rgba;
     div()
         .id(id)
         .px(px(10.0))
         .py(px(4.5))
         .rounded(px(5.0))
         .bg(if active {
-            rgb(tokens.nav_active_bg)
+            rgba(tokens.nav_active_bg_rgba)
         } else {
             rgba(0x00000000)
         })
@@ -832,12 +846,12 @@ pub fn seg_item(
             tokens.text_secondary
         }))
         .cursor_pointer()
-        .hover(move |s| s.bg(rgb(hover_bg)))
+        .hover(move |s| s.bg(rgba(hover_bg)))
         .on_click(on_click)
         .child(label.to_string())
 }
 
-/// Independent Argus-style Settings Card (Screenshot 2):
+/// Independent Argus-style translucent Glass Settings Card:
 /// Left 16px Lucide icon + Title & subtitle -> Right aligned control.
 pub fn argus_setting_card(
     icon: IconName,
@@ -853,9 +867,9 @@ pub fn argus_setting_card(
         .px(px(16.0))
         .py(px(12.0))
         .rounded(px(8.0))
-        .bg(rgb(tokens.card_bg))
+        .bg(rgba(tokens.card_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .justify_between()
         .items_center()
@@ -911,9 +925,9 @@ pub fn argus_setting_block(
         .px(px(16.0))
         .py(px(12.0))
         .rounded(px(8.0))
-        .bg(rgb(tokens.card_bg))
+        .bg(rgba(tokens.card_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -967,8 +981,15 @@ pub fn argus_overview_strip_card(
     let count = 24usize;
     let start = samples.len().saturating_sub(count);
     let pad = count.saturating_sub(samples.len());
+    let empty_bar = if tokens.dark { 0xFFFFFF14 } else { 0x00000012 };
     for _ in 0..pad {
-        spark = spark.child(div().flex_1().h(px(2.0)).rounded_t(px(1.0)).bg(rgb(tokens.track_bg)));
+        spark = spark.child(
+            div()
+                .flex_1()
+                .h(px(2.0))
+                .rounded_t(px(1.0))
+                .bg(rgba(empty_bar)),
+        );
     }
     for &v in &samples[start..] {
         let h = (v.clamp(0.0, 1.0) * 22.0).max(2.0);
@@ -981,9 +1002,9 @@ pub fn argus_overview_strip_card(
         .px(px(14.0))
         .py(px(12.0))
         .rounded(px(8.0))
-        .bg(rgb(tokens.card_bg))
+        .bg(rgba(tokens.card_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .flex_col()
         .justify_between()
@@ -1057,6 +1078,7 @@ pub fn fluent_slider(
     on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let clamped = ratio.clamp(0.0, 1.0);
+    let track = if tokens.dark { 0xFFFFFF1A } else { 0x00000018 };
     div()
         .flex()
         .items_center()
@@ -1067,9 +1089,9 @@ pub fn fluent_slider(
                 .w(px(24.0))
                 .h(px(24.0))
                 .rounded(px(6.0))
-                .bg(rgb(tokens.surface_subtle))
+                .bg(rgba(tokens.surface_subtle_rgba))
                 .border_1()
-                .border_color(rgb(tokens.border_subtle))
+                .border_color(rgba(tokens.border_subtle_rgba))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1084,7 +1106,7 @@ pub fn fluent_slider(
                 .w(px(120.0))
                 .h(px(6.0))
                 .rounded_full()
-                .bg(rgb(tokens.track_bg))
+                .bg(rgba(track))
                 .overflow_hidden()
                 .child(
                     div()
@@ -1100,9 +1122,9 @@ pub fn fluent_slider(
                 .w(px(24.0))
                 .h(px(24.0))
                 .rounded(px(6.0))
-                .bg(rgb(tokens.surface_subtle))
+                .bg(rgba(tokens.surface_subtle_rgba))
                 .border_1()
-                .border_color(rgb(tokens.border_subtle))
+                .border_color(rgba(tokens.border_subtle_rgba))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1136,7 +1158,7 @@ pub fn setting_row(
         .overflow_hidden()
         .py(px(10.0))
         .border_b_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .justify_between()
         .items_center()

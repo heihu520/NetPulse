@@ -176,13 +176,13 @@ pub fn build_taskbar_layout(
         .max(18.0);
     let net_bar_w = settings.display.net_bar_width_dip.clamp(36.0, 64.0);
     let net_content_min = if compact {
-        (font_dip * 3.8).max(net_bar_w)
+        (font_dip * 3.6).max(net_bar_w)
     } else {
-        (font_dip * 4.35).max(net_bar_w)
+        (font_dip * 4.1).max(net_bar_w)
     };
     let net_width = match style {
         TaskbarStyle::SingleLine => (font_dip * 9.8).clamp(84.0, 128.0),
-        _ => (16.0 + 4.0 + net_content_min).clamp(58.0, 88.0),
+        _ => (13.5 + 3.5 + net_content_min).clamp(54.0, 84.0),
     };
     let gap = settings.display.module_gap_dip.clamp(0.0, 16.0);
     let pad_x = 4.0f32;

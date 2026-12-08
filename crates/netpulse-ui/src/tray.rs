@@ -19,8 +19,9 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM}
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BOLD, FW_EXTRABOLD, GetTextExtentPoint32W,
-    HBITMAP, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BOLD, FW_EXTRABOLD, GdiFlush,
+    GetTextExtentPoint32W, HBITMAP, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT, TextOutW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
@@ -148,7 +149,7 @@ unsafe fn run_tray_loop(runtime: Arc<AppRuntime>, tx: Sender<TrayCommand>) {
     };
 
     add_tray_icon(hwnd, (*state_ptr).brand_icon);
-    let _ = SetTimer(Some(hwnd), TIMER_REFRESH_ICON, 800, None);
+    let _ = SetTimer(Some(hwnd), TIMER_REFRESH_ICON, 200, None);
     let _ = SetTimer(Some(hwnd), TIMER_HOVER_CHECK, 180, None);
 
     let mut msg = MSG::default();
@@ -277,6 +278,7 @@ unsafe fn build_dynamic_tray_icon(state: &TrayState) -> Option<HICON> {
             let _ = GetTextExtentPoint32W(dc, &wide, &mut sz);
             let tx = ((SZ - sz.cx) / 2).max(0);
             let _ = TextOutW(dc, tx, y_top, &wide);
+            let _ = GdiFlush();
             SelectObject(dc, old_f);
             SelectObject(dc, old_bmp);
             let _ = DeleteObject(hfont.into());
@@ -360,7 +362,8 @@ unsafe fn build_dynamic_tray_icon(state: &TrayState) -> Option<HICON> {
                     (short, (tot as f64 / budget).clamp(0.0, 1.0) as f32, pal.today_traffic)
                 }
             };
-            let font_px = if label.len() <= 2 { 20 } else if label.len() == 3 { 15 } else { 12 };
+            let ch_len = label.chars().count();
+            let font_px = if ch_len <= 2 { 20 } else if ch_len == 3 { 15 } else { 12 };
             let y_top = if font_px >= 18 { 2 } else { 5 };
             draw_text_centered(&mut pixels, &label, y_top, font_px, ink_rgb);
             // Bottom 4px Argus-style progress bar
@@ -412,14 +415,7 @@ unsafe fn build_dynamic_tray_icon(state: &TrayState) -> Option<HICON> {
     let dst = std::slice::from_raw_parts_mut(color_bits.cast::<[u8; 4]>(), (SZ * SZ) as usize);
     dst.copy_from_slice(&pixels);
 
-    let mask_bytes = vec![0u8; ((SZ * SZ) / 8) as usize];
-    let hbm_mask = windows::Win32::Graphics::Gdi::CreateBitmap(
-        SZ,
-        SZ,
-        1,
-        1,
-        Some(mask_bytes.as_ptr().cast()),
-    );
+    let hbm_mask = windows::Win32::Graphics::Gdi::CreateBitmap(SZ, SZ, 1, 1, None);
     let icon_info = ICONINFO {
         fIcon: true.into(),
         xHotspot: 0,
@@ -470,7 +466,10 @@ unsafe fn refresh_tray_icon(hwnd: HWND, state: &mut TrayState) {
     let tip_u16: Vec<u16> = tip_text.encode_utf16().collect();
     let copy_len = tip_u16.len().min(nid.szTip.len());
     nid.szTip[..copy_len].copy_from_slice(&tip_u16[..copy_len]);
-    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    if !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
+        // Re-register if Explorer restarted or initial icon was evicted
+        add_tray_icon(hwnd, icon_to_use);
+    }
 
     // Always destroy the previous dynamic HICON immediately to keep GDI handle count flat!
     if let Some(old) = state.dynamic_icon.take() {

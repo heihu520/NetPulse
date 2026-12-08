@@ -12,7 +12,7 @@ use netpulse_core::{
     AlertLevel, ColorPalette, ColorPreset, FlyoutTrigger, LayoutDensity, NetPulseSettings,
     NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TaskbarModuleKind, TaskbarStyle,
     TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind,
-    build_taskbar_layout, format_bytes,
+    build_taskbar_layout, compact_speed_unit, format_bytes, format_bytes_parts, format_speed,
 };
 
 use crate::design::{
@@ -76,21 +76,21 @@ pub fn render_settings_page(
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
-    // 1. Left Argus vertical sub-navigation rail (Screenshot 2)
+    // 1. Left Argus vertical sub-navigation rail (translucent frosted glass)
     let mut rail = div()
         .w(px(188.0))
         .h_full()
         .flex_shrink_0()
-        .bg(rgb(tokens.sidebar_bg))
+        .bg(rgba(tokens.bar_bg_rgba))
         .border_r_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .px(px(10.0))
         .py(px(14.0))
         .flex()
         .flex_col()
         .gap(px(4.0));
 
-    let hover_bg = if tokens.dark { 0x1A1F27 } else { 0xE7EDF5 };
+    let hover_bg = tokens.hover_bg_rgba;
 
     for tab in SettingsTab::ALL {
         let active = this.settings_tab == tab;
@@ -112,7 +112,7 @@ pub fn render_settings_page(
                 .h(px(36.0))
                 .rounded(px(6.0))
                 .bg(if active {
-                    rgb(tokens.nav_active_bg)
+                    rgba(tokens.nav_active_bg_rgba)
                 } else {
                     rgba(0x00000000)
                 })
@@ -120,7 +120,7 @@ pub fn render_settings_page(
                 .items_center()
                 .gap(px(9.0))
                 .cursor_pointer()
-                .when(!active, |d| d.hover(move |s| s.bg(rgb(hover_bg))))
+                .when(!active, |d| d.hover(move |s| s.bg(rgba(hover_bg))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_tab = tab;
                     this.confirm_clear_history = false;
@@ -205,8 +205,10 @@ pub fn render_settings_page(
 
     let body: AnyElement = match this.settings_tab {
         SettingsTab::Display => render_tab_display(settings, tokens, cx).into_any_element(),
-        SettingsTab::Appearance => render_tab_appearance(settings, tokens, cx).into_any_element(),
-        SettingsTab::Taskbar => render_tab_taskbar(settings, tokens, cx).into_any_element(),
+        SettingsTab::Appearance => {
+            render_tab_appearance(this, settings, tokens, cx).into_any_element()
+        }
+        SettingsTab::Taskbar => render_tab_taskbar(settings, live, tokens, cx).into_any_element(),
         SettingsTab::Monitoring => render_tab_monitoring(settings, tokens, cx).into_any_element(),
         SettingsTab::Data => render_tab_data(this, settings, tokens, cx).into_any_element(),
         SettingsTab::System => render_tab_system(this, settings, tokens, cx).into_any_element(),
@@ -525,12 +527,13 @@ fn render_taskbar_preview(
 
     div()
         .w_full()
+        .min_w_0()
         .px(px(16.0))
         .py(px(12.0))
         .rounded(px(8.0))
-        .bg(rgb(tokens.card_bg))
+        .bg(rgba(tokens.card_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .flex_col()
         .gap_2()
@@ -897,6 +900,7 @@ fn render_tab_display(
 }
 
 fn render_tab_appearance(
+    this: &NetPulseWindow,
     settings: &NetPulseSettings,
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
@@ -931,7 +935,8 @@ fn render_tab_appearance(
             tokens,
             cx.listener(move |this, _, _, cx| {
                 this.runtime.update_settings(|s| {
-                    s.display.style = st;
+                    // Turnkey 1-click preset: sets harmonious font size, weight, spacing & bars!
+                    s.display.apply_style_preset(st);
                 });
                 cx.notify();
             }),
@@ -948,17 +953,17 @@ fn render_tab_appearance(
                 .px(px(10.0))
                 .py(px(6.0))
                 .rounded(px(6.0))
-                .bg(rgb(if active {
-                    tokens.nav_active_bg
+                .bg(rgba(if active {
+                    tokens.nav_active_bg_rgba
                 } else {
-                    tokens.surface_subtle
+                    tokens.surface_subtle_rgba
                 }))
                 .border_1()
-                .border_color(rgb(if active {
-                    tokens.accent
+                .border_color(if active {
+                    rgb(tokens.accent)
                 } else {
-                    tokens.border_subtle
-                }))
+                    rgba(tokens.border_subtle_rgba)
+                })
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -996,45 +1001,6 @@ fn render_tab_appearance(
         );
     }
 
-    let preset_card = div()
-        .w_full()
-        .px(px(16.0))
-        .py(px(12.0))
-        .rounded(px(8.0))
-        .bg(rgb(tokens.card_bg))
-        .border_1()
-        .border_color(rgb(tokens.border_subtle))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .child(svg_icon(IconName::Sparkles, 16.0, tokens.text_secondary))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(tokens.text_primary))
-                                .child("监控配色方案"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(tokens.text_secondary))
-                                .child("6 套深浅自适应色板（柔和饱和度，仅超阈值时亮起琥珀/红告警）"),
-                        ),
-                ),
-        )
-        .child(preset_opts);
-
     let mut density_seg = segmented_group(tokens);
     for (d, label) in [
         (LayoutDensity::Compact, "极紧"),
@@ -1056,7 +1022,7 @@ fn render_tab_appearance(
     }
 
     let mut weight_seg = segmented_group(tokens);
-    for (w, label) in [(600u16, "半粗 (600)"), (700, "标准加粗 (700)"), (800, "特粗 (800)")] {
+    for (w, label) in [(600u16, "半粗"), (700, "标准加粗"), (800, "特粗")] {
         weight_seg = weight_seg.child(seg_item(
             ("app-fw", w as usize),
             label,
@@ -1071,246 +1037,340 @@ fn render_tab_appearance(
         ));
     }
 
-    div()
+    let mut root = div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(8.0))
         .child(argus_setting_card(
             IconName::Contrast,
             "主窗口主题",
-            "任务栏组件独立适配系统任务栏明暗，不受此选项影响",
+            "原生 Windows 11 高透亚克力毛玻璃（任务栏组件独立跟随系统任务栏明暗）",
             theme_seg,
             tokens,
         ))
         .child(argus_setting_card(
             IconName::LayoutGrid,
-            "任务栏布局样式",
-            "经典仪表盘 / 极简双行 / 2×N 双排堆叠 / 单行横排",
+            "任务栏一键风格预设",
+            "内置 4 套精调排版比例（自动同步最佳字号、间距与对齐参数，无需手动微调）",
             style_seg,
             tokens,
         ))
-        .child(preset_card)
-        .child(argus_setting_card(
+        .child(argus_setting_block(
             IconName::Sparkles,
-            "柔和中性标题 + 彩点",
-            "推荐开启：标题使用低干扰中性灰并配 3.5 DIP 精致彩点，告别刺眼霓虹字",
-            toggle_switch(
-                "sw-muted-titles",
-                settings.display.muted_titles,
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.muted_titles = !s.display.muted_titles;
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::Eye,
-            "任务栏数值彩色显示",
-            "开启后数字同步采用指标色；关闭则保持高对比纯白/深灰数字（推荐关闭）",
-            toggle_switch(
-                "sw-color-num",
-                settings.display.colored_numbers,
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.colored_numbers = !s.display.colored_numbers;
-                    });
-                    cx.notify();
-                }),
-            ),
+            "监控配色方案",
+            "6 套深浅自适应柔和色板（仅在超阈值告警时高亮琥珀/绯红）",
+            preset_opts,
             tokens,
         ))
         .child(argus_setting_card(
             IconName::Layers,
             "任务栏布局密度",
-            "一键切换紧凑、标准（推荐）或舒展排版参数",
+            "一键切换紧凑、标准（推荐）或舒展排版尺寸",
             density_seg,
             tokens,
         ))
-        .child(argus_setting_card(
-            IconName::Type,
-            "精简单位写法",
-            "将 KB/s 缩写为 K/s、MB 缩写为 M（B/s 保持不变），节省横向空间",
-            toggle_switch(
-                "sw-compact-unit",
-                settings.display.compact_units,
+        .child(
+            div()
+                .id("toggle-adv-appearance")
+                .w_full()
+                .px(px(16.0))
+                .py(px(11.0))
+                .rounded(px(8.0))
+                .bg(rgba(tokens.card_bg_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .justify_between()
+                .items_center()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_advanced_appearance = !this.show_advanced_appearance;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(svg_icon(IconName::Settings, 15.0, tokens.text_secondary))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.5))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(tokens.text_primary))
+                                        .child("高级尺寸与排版微调（可选）"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(tokens.text_muted))
+                                        .child("展开后可精细调节字号、字重、模块宽距、进度条长度与标题样式"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(fluent_button(
+                            "app-reset-preset",
+                            "一键恢复精致默认",
+                            false,
+                            false,
+                            tokens,
+                            cx.listener(|this, _, _, cx| {
+                                this.runtime.update_settings(|s| {
+                                    let st = s.display.style;
+                                    s.display.apply_style_preset(st);
+                                });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(tokens.text_secondary))
+                                .child(if this.show_advanced_appearance {
+                                    "收起 ▴"
+                                } else {
+                                    "展开 ▾"
+                                }),
+                        ),
+                ),
+        );
+
+    if this.show_advanced_appearance {
+        root = root
+            .child(argus_setting_card(
+                IconName::Sparkles,
+                "柔和中性标题 + 彩点",
+                "推荐开启：标题使用低干扰中性灰并配精致彩点，告别刺眼霓虹字",
+                toggle_switch(
+                    "sw-muted-titles",
+                    settings.display.muted_titles,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.muted_titles = !s.display.muted_titles;
+                        });
+                        cx.notify();
+                    }),
+                ),
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.compact_units = !s.display.compact_units;
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::Type,
-            "任务栏数字字重",
-            "推荐 700（标准加粗），兼顾无衬线数字清晰度与呼吸感",
-            weight_seg,
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::Type,
-            "任务栏字号",
-            "调整任务栏数值与标题整体基准字号（9.0 ~ 13.5 DIP）",
-            fluent_slider(
-                "sl-fontsize",
-                (settings.display.font_size_dip - 9.0) / 4.5,
-                format!("{:.1} DIP", settings.display.font_size_dip),
+            ))
+            .child(argus_setting_card(
+                IconName::Eye,
+                "任务栏数值彩色显示",
+                "开启后数字同步采用指标色；关闭则保持高对比纯白/深灰数字",
+                toggle_switch(
+                    "sw-color-num",
+                    settings.display.colored_numbers,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.colored_numbers = !s.display.colored_numbers;
+                        });
+                        cx.notify();
+                    }),
+                ),
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.font_size_dip = (s.display.font_size_dip - 0.5).clamp(9.0, 13.5);
-                    });
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.font_size_dip = (s.display.font_size_dip + 0.5).clamp(9.0, 13.5);
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::PanelBottom,
-            "模块宽度",
-            "单个硬件监控槽位基准宽度（30 ~ 60 DIP）",
-            fluent_slider(
-                "sl-modw",
-                (settings.display.module_width_dip - 30.0) / 30.0,
-                format!("{:.0} DIP", settings.display.module_width_dip),
+            ))
+            .child(argus_setting_card(
+                IconName::Type,
+                "精简单位写法",
+                "将 KB/s 缩写为 K/s、MB 缩写为 M（B/s 保持不变），节省横向空间",
+                toggle_switch(
+                    "sw-compact-unit",
+                    settings.display.compact_units,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.compact_units = !s.display.compact_units;
+                        });
+                        cx.notify();
+                    }),
+                ),
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.module_width_dip =
-                            (s.display.module_width_dip - 2.0).clamp(30.0, 60.0);
-                    });
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.module_width_dip =
-                            (s.display.module_width_dip + 2.0).clamp(30.0, 60.0);
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::PanelBottom,
-            "模块间距",
-            "相邻监控模块之间的留白宽度（0 ~ 16 DIP）",
-            fluent_slider(
-                "sl-gap",
-                settings.display.module_gap_dip / 16.0,
-                format!("{:.0} DIP", settings.display.module_gap_dip),
+            ))
+            .child(argus_setting_card(
+                IconName::Type,
+                "任务栏数字字重",
+                "推荐 700（标准加粗），兼顾无衬线数字清晰度与呼吸感",
+                weight_seg,
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.module_gap_dip = (s.display.module_gap_dip - 1.0).clamp(0.0, 16.0);
-                    });
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.module_gap_dip = (s.display.module_gap_dip + 1.0).clamp(0.0, 16.0);
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::Gauge,
-            "硬件进度条长度",
-            "底部纤细进度条横向长度（建议 24 ~ 30 DIP）",
-            fluent_slider(
-                "sl-hwbar",
-                (settings.display.hw_bar_width_dip - 20.0) / 20.0,
-                format!("{:.0} DIP", settings.display.hw_bar_width_dip),
+            ))
+            .child(argus_setting_card(
+                IconName::Type,
+                "任务栏字号",
+                "调整任务栏数值与标题整体基准字号（9.0 ~ 13.5 DIP）",
+                fluent_slider(
+                    "sl-fontsize",
+                    (settings.display.font_size_dip - 9.0) / 4.5,
+                    format!("{:.1} DIP", settings.display.font_size_dip),
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.font_size_dip =
+                                (s.display.font_size_dip - 0.5).clamp(9.0, 13.5);
+                        });
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.font_size_dip =
+                                (s.display.font_size_dip + 0.5).clamp(9.0, 13.5);
+                        });
+                        cx.notify();
+                    }),
+                ),
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.hw_bar_width_dip =
-                            (s.display.hw_bar_width_dip - 2.0).clamp(20.0, 40.0);
-                    });
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.hw_bar_width_dip =
-                            (s.display.hw_bar_width_dip + 2.0).clamp(20.0, 40.0);
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::ArrowUpDown,
-            "网络进度条长度",
-            "上传与下载进度条等宽长度（建议 42 ~ 54 DIP）",
-            fluent_slider(
-                "sl-netbar",
-                (settings.display.net_bar_width_dip - 36.0) / 28.0,
-                format!("{:.0} DIP", settings.display.net_bar_width_dip),
+            ))
+            .child(argus_setting_card(
+                IconName::PanelBottom,
+                "模块宽度",
+                "单个硬件监控槽位基准宽度（30 ~ 60 DIP）",
+                fluent_slider(
+                    "sl-modw",
+                    (settings.display.module_width_dip - 30.0) / 30.0,
+                    format!("{:.0} DIP", settings.display.module_width_dip),
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.module_width_dip =
+                                (s.display.module_width_dip - 2.0).clamp(30.0, 60.0);
+                        });
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.module_width_dip =
+                                (s.display.module_width_dip + 2.0).clamp(30.0, 60.0);
+                        });
+                        cx.notify();
+                    }),
+                ),
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.net_bar_width_dip =
-                            (s.display.net_bar_width_dip - 2.0).clamp(36.0, 64.0);
-                    });
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.net_bar_width_dip =
-                            (s.display.net_bar_width_dip + 2.0).clamp(36.0, 64.0);
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(argus_setting_card(
-            IconName::Contrast,
-            "独立底板透明度",
-            "0% 为完全透明融入原生任务栏毛玻璃（推荐）",
-            fluent_slider(
-                "sl-opacity",
-                settings.display.acrylic_opacity / 0.6,
-                format!("{:.0}%", settings.display.acrylic_opacity * 100.0),
+            ))
+            .child(argus_setting_card(
+                IconName::PanelBottom,
+                "模块间距",
+                "相邻监控模块之间的留白宽度（0 ~ 16 DIP）",
+                fluent_slider(
+                    "sl-gap",
+                    settings.display.module_gap_dip / 16.0,
+                    format!("{:.0} DIP", settings.display.module_gap_dip),
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.module_gap_dip =
+                                (s.display.module_gap_dip - 1.0).clamp(0.0, 16.0);
+                        });
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.module_gap_dip =
+                                (s.display.module_gap_dip + 1.0).clamp(0.0, 16.0);
+                        });
+                        cx.notify();
+                    }),
+                ),
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.acrylic_opacity =
-                            (s.display.acrylic_opacity - 0.1).clamp(0.0, 0.6);
-                    });
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.acrylic_opacity =
-                            (s.display.acrylic_opacity + 0.1).clamp(0.0, 0.6);
-                    });
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
+            ))
+            .child(argus_setting_card(
+                IconName::Gauge,
+                "硬件进度条长度",
+                "底部纤细进度条横向长度（建议 24 ~ 30 DIP）",
+                fluent_slider(
+                    "sl-hwbar",
+                    (settings.display.hw_bar_width_dip - 20.0) / 20.0,
+                    format!("{:.0} DIP", settings.display.hw_bar_width_dip),
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.hw_bar_width_dip =
+                                (s.display.hw_bar_width_dip - 2.0).clamp(20.0, 40.0);
+                        });
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.hw_bar_width_dip =
+                                (s.display.hw_bar_width_dip + 2.0).clamp(20.0, 40.0);
+                        });
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ))
+            .child(argus_setting_card(
+                IconName::ArrowUpDown,
+                "网络进度条长度",
+                "上传与下载进度条等宽长度（建议 44 ~ 54 DIP）",
+                fluent_slider(
+                    "sl-netbar",
+                    (settings.display.net_bar_width_dip - 36.0) / 28.0,
+                    format!("{:.0} DIP", settings.display.net_bar_width_dip),
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.net_bar_width_dip =
+                                (s.display.net_bar_width_dip - 2.0).clamp(36.0, 64.0);
+                        });
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.net_bar_width_dip =
+                                (s.display.net_bar_width_dip + 2.0).clamp(36.0, 64.0);
+                        });
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ))
+            .child(argus_setting_card(
+                IconName::Contrast,
+                "独立底板透明度",
+                "0% 为完全透明融入原生任务栏毛玻璃（推荐）",
+                fluent_slider(
+                    "sl-opacity",
+                    settings.display.acrylic_opacity / 0.6,
+                    format!("{:.0}%", settings.display.acrylic_opacity * 100.0),
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.acrylic_opacity =
+                                (s.display.acrylic_opacity - 0.1).clamp(0.0, 0.6);
+                        });
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.acrylic_opacity =
+                                (s.display.acrylic_opacity + 0.1).clamp(0.0, 0.6);
+                        });
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ));
+    }
+
+    root
 }
 
 fn render_tab_taskbar(
     settings: &NetPulseSettings,
+    live: &LiveTelemetry,
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
@@ -1546,10 +1606,11 @@ fn render_tab_taskbar(
             ),
             tokens,
         ))
+        .child(render_tray_live_preview_card(settings, live, tokens, cx))
         .child(argus_setting_card(
             IconName::Activity,
             "系统托盘图标样式",
-            "默认图标 / Argus 风格数字+底部进度条 / 双行微缩实时网速",
+            "默认图标 / Argus 风格数字+底部进度条 / 双行微缩实时网速（实时生效于右下角通知区）",
             tray_style_seg,
             tokens,
         ))
@@ -1600,6 +1661,241 @@ fn render_tab_taskbar(
                 }),
             ),
             tokens,
+        ))
+}
+
+/// Live preview of the Windows system tray icon & 1-click button to pop open the
+/// Argus-style 4-card tray quick panel so every click in the Tray section gives instant feedback.
+fn render_tray_live_preview_card(
+    settings: &NetPulseSettings,
+    live: &LiveTelemetry,
+    tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
+) -> Div {
+    let preview_dark = crate::system_integration::taskbar_uses_dark_theme();
+    let pal = if preview_dark {
+        &settings.display.dark_palette
+    } else {
+        &settings.display.light_palette
+    };
+    let tray_bg = if preview_dark { 0x161B22 } else { 0xE2E8F0 };
+    let ink = if preview_dark { 0xF1F5F9 } else { 0x0F172A };
+    let track = if preview_dark { 0x334155 } else { 0x94A3B8 };
+
+    let icon_preview: AnyElement = match settings.tray.icon_style {
+        TrayIconStyle::Brand => div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg_icon(IconName::Activity, 18.0, tokens.accent))
+            .into_any_element(),
+        TrayIconStyle::MetricBar => {
+            let (short, ratio, accent) = match settings.tray.icon_metric {
+                TrayMetricKind::Cpu => (
+                    format!("{:.0}", live.cpu_usage.clamp(0.0, 99.0)),
+                    live.cpu_usage / 100.0,
+                    pal.cpu,
+                ),
+                TrayMetricKind::Memory => (
+                    format!("{:.0}", live.mem_usage_pct.clamp(0.0, 99.0)),
+                    live.mem_usage_pct / 100.0,
+                    pal.memory,
+                ),
+                TrayMetricKind::Gpu => {
+                    let v = live.active_gpu_usage.unwrap_or(0.0);
+                    (format!("{:.0}", v.clamp(0.0, 99.0)), v / 100.0, pal.gpu)
+                }
+                TrayMetricKind::CpuTemp => {
+                    let c = live.cpu_temp_c.unwrap_or(0.0);
+                    (
+                        live.cpu_temp_c
+                            .map(|t| format!("{t:.0}°"))
+                            .unwrap_or_else(|| "--".into()),
+                        ((c - 25.0) / 75.0).clamp(0.0, 1.0),
+                        pal.cpu_temp,
+                    )
+                }
+                TrayMetricKind::Download | TrayMetricKind::Network => {
+                    let (v, u) = format_speed(live.network.rx_bps, SpeedUnit::BytesPerSec);
+                    let s = format!(
+                        "{}{}",
+                        v.split('.').next().unwrap_or(&v),
+                        compact_speed_unit(u).chars().next().unwrap_or('B')
+                    );
+                    (s, live.network.download_ratio, pal.download)
+                }
+                TrayMetricKind::Upload => {
+                    let (v, u) = format_speed(live.network.tx_bps, SpeedUnit::BytesPerSec);
+                    let s = format!(
+                        "{}{}",
+                        v.split('.').next().unwrap_or(&v),
+                        compact_speed_unit(u).chars().next().unwrap_or('B')
+                    );
+                    (s, live.network.upload_ratio, pal.upload)
+                }
+                TrayMetricKind::TodayTraffic => {
+                    let tot = live.today_tx_bytes.saturating_add(live.today_rx_bytes);
+                    let (v, u) = format_bytes_parts(tot, true);
+                    let s = format!("{}{u}", v.split('.').next().unwrap_or(&v));
+                    let budget = (settings.monitoring.daily_traffic_budget_gb.max(0.5) as f64)
+                        * 1_073_741_824.0;
+                    (s, (tot as f64 / budget).clamp(0.0, 1.0) as f32, pal.today_traffic)
+                }
+            };
+            div()
+                .size_full()
+                .px(px(3.0))
+                .py(px(3.0))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(if short.chars().count() <= 2 { 13.0 } else { 10.0 }))
+                        .line_height(px(15.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(ink))
+                        .child(short),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(3.5))
+                        .rounded_full()
+                        .bg(rgb(track))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(ratio.clamp(0.0, 1.0)))
+                                .rounded_full()
+                                .bg(rgb(accent)),
+                        ),
+                )
+                .into_any_element()
+        }
+        TrayIconStyle::DualNetSpeed => {
+            let (uv, uu) = format_speed(live.network.tx_bps, SpeedUnit::BytesPerSec);
+            let (dv, du) = format_speed(live.network.rx_bps, SpeedUnit::BytesPerSec);
+            let up_s = format!(
+                "{}{}",
+                uv.split('.').next().unwrap_or(&uv),
+                compact_speed_unit(uu).chars().next().unwrap_or('B')
+            );
+            let dn_s = format!(
+                "{}{}",
+                dv.split('.').next().unwrap_or(&dv),
+                compact_speed_unit(du).chars().next().unwrap_or('B')
+            );
+            div()
+                .size_full()
+                .py(px(2.0))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .line_height(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(pal.upload))
+                        .child(up_s),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .line_height(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(pal.download))
+                        .child(dn_s),
+                )
+                .into_any_element()
+        }
+    };
+
+    let mode_summary = match settings.tray.icon_style {
+        TrayIconStyle::Brand => "当前托盘图标：默认品牌图标".to_string(),
+        TrayIconStyle::MetricBar => format!(
+            "当前托盘图标：数字 + 进度条（{}）",
+            settings.tray.icon_metric.label_zh()
+        ),
+        TrayIconStyle::DualNetSpeed => "当前托盘图标：双行微缩实时网速".to_string(),
+    };
+
+    div()
+        .w_full()
+        .min_w_0()
+        .px(px(16.0))
+        .py(px(12.0))
+        .rounded(px(8.0))
+        .bg(rgba(tokens.card_bg_rgba))
+        .border_1()
+        .border_color(rgba(tokens.border_subtle_rgba))
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .flex_shrink_0()
+                        .rounded(px(7.0))
+                        .bg(rgb(tray_bg))
+                        .border_1()
+                        .border_color(rgba(tokens.border_subtle_rgba))
+                        .overflow_hidden()
+                        .child(icon_preview),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child(mode_summary),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(tokens.text_secondary))
+                                .child("生效于任务栏右下角系统托盘区（若被收进 ^ 折叠菜单，拖出即可常驻）"),
+                        ),
+                ),
+        )
+        .child(fluent_button(
+            "tr-preview-panel-btn",
+            "预览托盘右键面板",
+            true,
+            false,
+            tokens,
+            cx.listener(|this, _, _, _cx| {
+                let mut pt = windows::Win32::Foundation::POINT::default();
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+                }
+                let _ = this.tray_tx.send(crate::tray::TrayCommand::ShowTrayMenu {
+                    screen_x: pt.x,
+                    screen_y: pt.y,
+                });
+            }),
         ))
 }
 

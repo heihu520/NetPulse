@@ -108,11 +108,12 @@ pub struct NetPulseWindow {
     pub hovered_heatmap_date: Option<String>,
     pub confirm_clear_history: bool,
     pub confirm_reset_defaults: bool,
+    pub show_advanced_appearance: bool,
     pub status_toast: Option<String>,
     pub active_webdav_field: Option<WebDavField>,
     pub webdav_pwd_draft: String,
     pub focus_handle: FocusHandle,
-    tray_tx: Sender<TrayCommand>,
+    pub tray_tx: Sender<TrayCommand>,
     tray_menu: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
     tray_hover: Option<(AnyWindowHandle, Entity<TrayHoverView>)>,
     traffic_flyout: Option<(AnyWindowHandle, Entity<TrafficFlyoutView>)>,
@@ -137,7 +138,7 @@ impl NetPulseWindow {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
             apply_window_icon_once(hwnd);
-            apply_window_backdrop(hwnd, initial_dark, false);
+            apply_window_backdrop(hwnd, initial_dark, true);
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
 
@@ -178,6 +179,7 @@ impl NetPulseWindow {
             hovered_heatmap_date: None,
             confirm_clear_history: false,
             confirm_reset_defaults: false,
+            show_advanced_appearance: false,
             status_toast: None,
             active_webdav_field: None,
             webdav_pwd_draft: String::new(),
@@ -468,7 +470,7 @@ impl NetPulseWindow {
             } else {
                 tokens.text_secondary
             };
-            let hover_bg = if tokens.dark { 0x1A1F27 } else { 0xE7EDF5 };
+            let hover_bg = tokens.hover_bg_rgba;
 
             tabs = tabs.child(
                 div()
@@ -479,7 +481,7 @@ impl NetPulseWindow {
                     .flex_col()
                     .justify_between()
                     .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(hover_bg)))
+                    .hover(move |s| s.bg(rgba(hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.page = page;
                         this.status_toast = None;
@@ -524,7 +526,7 @@ impl NetPulseWindow {
 
         let guard_mode = settings.taskbar.touch_guard;
         let locked = settings.taskbar.lock_position;
-        let pill_hover = if tokens.dark { 0x242A34 } else { 0xE3EAF3 };
+        let pill_hover = tokens.hover_bg_rgba;
 
         let right_tools = div()
             .flex()
@@ -536,14 +538,14 @@ impl NetPulseWindow {
                     .px(px(9.0))
                     .py(px(4.0))
                     .rounded(px(6.0))
-                    .bg(rgb(tokens.surface_subtle))
+                    .bg(rgba(tokens.surface_subtle_rgba))
                     .border_1()
-                    .border_color(rgb(tokens.border_subtle))
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .flex()
                     .items_center()
                     .gap(px(5.0))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(pill_hover)))
+                    .hover(move |s| s.bg(rgba(pill_hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             let next = match s.taskbar.touch_guard {
@@ -571,18 +573,18 @@ impl NetPulseWindow {
                     .px(px(9.0))
                     .py(px(4.0))
                     .rounded(px(6.0))
-                    .bg(rgb(tokens.surface_subtle))
+                    .bg(rgba(tokens.surface_subtle_rgba))
                     .border_1()
-                    .border_color(rgb(if locked {
-                        tokens.border_subtle
+                    .border_color(if locked {
+                        rgba(tokens.border_subtle_rgba)
                     } else {
-                        tokens.accent
-                    }))
+                        rgb(tokens.accent)
+                    })
                     .flex()
                     .items_center()
                     .gap(px(5.0))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(pill_hover)))
+                    .hover(move |s| s.bg(rgba(pill_hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.taskbar.lock_position = !s.taskbar.lock_position;
@@ -616,9 +618,9 @@ impl NetPulseWindow {
             .h(px(42.0))
             .flex_shrink_0()
             .px(px(16.0))
-            .bg(rgb(tokens.sidebar_bg))
+            .bg(rgba(tokens.bar_bg_rgba))
             .border_b_1()
-            .border_color(rgb(tokens.border_subtle))
+            .border_color(rgba(tokens.border_subtle_rgba))
             .flex()
             .justify_between()
             .items_center()
@@ -638,9 +640,9 @@ impl NetPulseWindow {
                                     .w(px(24.0))
                                     .h(px(24.0))
                                     .rounded(px(6.0))
-                                    .bg(rgb(tokens.nav_active_bg))
+                                    .bg(rgba(tokens.nav_active_bg_rgba))
                                     .border_1()
-                                    .border_color(rgb(tokens.border_subtle))
+                                    .border_color(rgba(tokens.border_subtle_rgba))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -840,9 +842,9 @@ impl NetPulseWindow {
             .h(px(28.0))
             .flex_shrink_0()
             .px(px(16.0))
-            .bg(rgb(tokens.sidebar_bg))
+            .bg(rgba(tokens.bar_bg_rgba))
             .border_t_1()
-            .border_color(rgb(tokens.border_subtle))
+            .border_color(rgba(tokens.border_subtle_rgba))
             .flex()
             .justify_between()
             .items_center()
@@ -1737,7 +1739,7 @@ impl Render for NetPulseWindow {
         if self.last_applied_dark != Some(tokens.dark)
             && let Some(raw) = self.hwnd
         {
-            apply_window_backdrop(HWND(raw as *mut _), tokens.dark, false);
+            apply_window_backdrop(HWND(raw as *mut _), tokens.dark, true);
             self.last_applied_dark = Some(tokens.dark);
         }
 
@@ -1790,7 +1792,7 @@ impl Render for NetPulseWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(tokens.page_bg))
+            .bg(rgba(tokens.page_bg_rgba))
             .text_color(rgb(tokens.text_primary))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
                 let Some(field) = this.active_webdav_field else {
@@ -1898,7 +1900,7 @@ pub fn run_gpui_app(
             focus: !start_minimized,
             show: !start_minimized,
             window_min_size: Some(size(px(760.0), px(520.0))),
-            window_background: WindowBackgroundAppearance::MicaBackdrop,
+            window_background: WindowBackgroundAppearance::Blurred,
             ..Default::default()
         };
 

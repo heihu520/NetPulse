@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BLACK, FW_BOLD, FW_EXTRABOLD,
-    FW_SEMIBOLD, GetTextExtentPoint32W, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT, TextOutW,
+    FW_SEMIBOLD, GetTextExtentPoint32W, GetTextMetricsW, HFONT, OUT_DEFAULT_PRECIS, SelectObject,
+    SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -320,23 +320,31 @@ impl TaskbarPainter {
         let unit_w_fw = FW_SEMIBOLD.0 as i32;
 
         let hw_bar_px = plan.hw_bar_width_dip * scale;
-        let net_bar_px = plan.net_bar_width_dip * scale;
 
         let title_px = (font_size_dip * 0.78 * scale).clamp(8.5, 20.0);
         let value_px = (font_size_dip * 1.06 * scale).clamp(10.0, 26.0);
         let unit_px = (font_size_dip * 0.76 * scale).clamp(8.0, 19.0);
-        let net_px = (font_size_dip * 0.94 * scale).clamp(9.5, 23.0);
+        let net_px = (font_size_dip * 0.96 * scale).clamp(9.5, 23.0);
         let net_unit_px = (font_size_dip * 0.74 * scale).clamp(8.0, 18.0);
 
-        // Vertically centered 3-row hardware stack so title, value & bar stay tightly grouped
-        // at any font size (9.0..13.5 DIP) without leaving a hollow gap above the progress bar.
-        let gap_title_val = 1.5 * scale;
+        // Exact GDI font metrics for mathematical baseline & optical dot centering
+        let (t_lead, t_asc, _) = self.measure_font_metrics(title_px, title_w, true);
+        let (v_lead, v_asc, _) = self.measure_font_metrics(value_px, num_w, false);
+        let (_, u_asc, _) = self.measure_font_metrics(unit_px, unit_w_fw, false);
+        let (nv_lead, nv_asc, _) = self.measure_font_metrics(net_px, num_w, false);
+        let (_, nu_asc, _) = self.measure_font_metrics(net_unit_px, unit_w_fw, false);
+
+        // Optically centered 3-row hardware stack (equal top/bottom ink padding!)
+        let title_ink_h = (t_asc - t_lead).max(title_px * 0.72);
+        let val_ink_h = (v_asc - v_lead).max(value_px * 0.72);
+        let gap_title_val = 2.5 * scale;
         let gap_val_bar = 3.5 * scale;
-        let stack_h = title_px * 1.15 + gap_title_val + value_px * 1.15 + gap_val_bar + bar_h;
-        let hw_title_y = (((height as f32) - stack_h) * 0.5).max(2.5 * scale);
-        let hw_val_y = hw_title_y + title_px * 1.15 + gap_title_val;
-        let hw_bar_y = (hw_val_y + value_px * 1.15 + gap_val_bar)
-            .min((height as f32) - bar_h - 3.0 * scale);
+        let total_ink_h = title_ink_h + gap_title_val + val_ink_h + gap_val_bar + bar_h;
+        let hw_ink_top = (((height as f32) - total_ink_h) * 0.5).max(3.0 * scale);
+        let hw_title_y = hw_ink_top - t_lead;
+        let hw_val_y = hw_ink_top + title_ink_h + gap_title_val - v_lead;
+        let hw_bar_y = (hw_ink_top + title_ink_h + gap_title_val + val_ink_h + gap_val_bar)
+            .min((height as f32) - bar_h - 2.5 * scale);
 
         let mut hit_ranges: Vec<(i32, i32)> = Vec::new();
 
@@ -441,9 +449,13 @@ impl TaskbarPainter {
                         }
                         TaskbarStyle::MinimalTwoLine => {
                             let big_val_px = (font_size_dip * 1.18 * scale).clamp(11.0, 28.0);
-                            let two_h = title_px * 1.15 + 2.0 * scale + big_val_px * 1.15;
-                            let m_title_y = (((height as f32) - two_h) * 0.5).max(3.0 * scale);
-                            let m_val_y = m_title_y + title_px * 1.15 + 2.0 * scale;
+                            let (bv_lead, bv_asc, _) =
+                                self.measure_font_metrics(big_val_px, num_w, false);
+                            let big_val_ink_h = (bv_asc - bv_lead).max(big_val_px * 0.72);
+                            let two_ink_h = title_ink_h + 3.0 * scale + big_val_ink_h;
+                            let m_ink_top = (((height as f32) - two_ink_h) * 0.5).max(3.5 * scale);
+                            let m_title_y = m_ink_top - t_lead;
+                            let m_val_y = m_ink_top + title_ink_h + 3.0 * scale - bv_lead;
                             let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
                                 muted_title
                             } else {
@@ -451,11 +463,11 @@ impl TaskbarPainter {
                             };
                             if plan.muted_titles {
                                 let tw = self.measure_gdi_text_yahei(title, title_px, title_w);
-                                let dot_sz = (3.4 * scale).max(3.0);
+                                let dot_sz = (3.0 * scale).max(3.0);
                                 let dot_gap = 2.5 * scale;
                                 let tot = dot_sz + dot_gap + tw;
                                 let dx = sx + ((sw - tot) * 0.5).max(0.0);
-                                let dy = m_title_y + (title_px * 1.15 - dot_sz) * 0.5;
+                                let dy = m_ink_top + title_ink_h * 0.52 - dot_sz * 0.5;
                                 fill_rounded_rect(
                                     &mut self.pixels,
                                     width,
@@ -469,7 +481,7 @@ impl TaskbarPainter {
                                     title,
                                     dx + dot_sz + dot_gap,
                                     m_title_y,
-                                    tw + 2.0 * scale,
+                                    tw + 1.0 * scale,
                                     title_px * 1.35,
                                     title_px,
                                     title_w,
@@ -526,7 +538,7 @@ impl TaskbarPainter {
                             );
                             if !unit.is_empty() {
                                 let unit_x = pair_x + val_measured + pair_gap;
-                                let unit_y = m_val_y + (big_val_px - unit_px) * 0.80;
+                                let unit_y = m_val_y + (bv_asc - u_asc);
                                 self.draw_gdi_text(
                                     unit,
                                     unit_x,
@@ -553,11 +565,11 @@ impl TaskbarPainter {
                             };
                             if plan.muted_titles {
                                 let tw = self.measure_gdi_text_yahei(title, title_px, title_w);
-                                let dot_sz = (3.4 * scale).max(3.0);
+                                let dot_sz = (3.0 * scale).max(3.0);
                                 let dot_gap = 2.5 * scale;
                                 let tot = dot_sz + dot_gap + tw;
                                 let dx = sx + ((sw - tot) * 0.5).max(0.0);
-                                let dy = hw_title_y + (title_px * 1.15 - dot_sz) * 0.5;
+                                let dy = hw_ink_top + title_ink_h * 0.52 - dot_sz * 0.5;
                                 fill_rounded_rect(
                                     &mut self.pixels,
                                     width,
@@ -571,7 +583,7 @@ impl TaskbarPainter {
                                     title,
                                     dx + dot_sz + dot_gap,
                                     hw_title_y,
-                                    tw + 2.0 * scale,
+                                    tw + 1.0 * scale,
                                     title_px * 1.35,
                                     title_px,
                                     title_w,
@@ -630,7 +642,7 @@ impl TaskbarPainter {
                             );
                             if !unit.is_empty() {
                                 let unit_x = pair_x + val_measured + pair_gap;
-                                let unit_y = hw_val_y + (value_px - unit_px) * 0.78;
+                                let unit_y = hw_val_y + (v_asc - u_asc);
                                 self.draw_gdi_text(
                                     unit,
                                     unit_x,
@@ -873,15 +885,23 @@ impl TaskbarPainter {
                         }
                     } else {
                         let show_bars = plan.style != TaskbarStyle::MinimalTwoLine;
-                        let pad_v = 4.0 * scale;
+                        let pad_v = 3.5 * scale;
                         let row_h = ((height as f32) - pad_v * 2.0) * 0.5;
-                        let badge_sz = (14.5 * scale).min(row_h * 0.78);
-                        let badge_r = 3.5 * scale;
+                        let badge_sz = (13.0 * scale).min(row_h * 0.72);
+                        let badge_r = 3.0 * scale;
                         let badge_alpha = if is_dark { 0.14 } else { 0.12 };
                         let text_left = sx + badge_sz + 3.5 * scale;
-                        let text_w = (sw - badge_sz - 3.5 * scale).max(36.0 * scale);
-                        let bar_w = net_bar_px.min(text_w).max(32.0 * scale);
+                        // Bar and right-aligned speed text share the EXACT same horizontal column!
+                        let col_w = (sw - badge_sz - 3.5 * scale).max(32.0 * scale);
                         let bar_x = text_left;
+                        let bar_w = col_w;
+                        let net_ink_h = (nv_asc - nv_lead).max(net_px * 0.72);
+                        let bar_gap = 2.5 * scale;
+                        let row_vis_h = if show_bars {
+                            net_ink_h + bar_gap + bar_h
+                        } else {
+                            net_ink_h
+                        };
 
                         let rows = [
                             (pad_v, true, upload_value, *upload_unit, up_r, up_c, net_ink_up),
@@ -897,7 +917,8 @@ impl TaskbarPainter {
                         ];
 
                         for (ry, is_up, val_str, unit_str, ratio_val, accent, val_c) in rows {
-                            let by = ry + (row_h - badge_sz) * 0.5;
+                            let row_ink_top = ry + (row_h - row_vis_h) * 0.5;
+                            let by = row_ink_top + (row_vis_h - badge_sz) * 0.5;
                             let badge_rect = [sx, by, sx + badge_sz, by + badge_sz];
                             fill_rounded_rect(
                                 &mut self.pixels,
@@ -919,17 +940,14 @@ impl TaskbarPainter {
 
                             let unit_measured =
                                 self.measure_gdi_text(unit_str, net_unit_px, unit_w_fw, false);
-                            let text_y = if show_bars {
-                                ry + 0.5 * scale
-                            } else {
-                                ry + (row_h - net_px * 1.15) * 0.5
-                            };
+                            let text_y = row_ink_top - nv_lead;
+                            let unit_y = text_y + (nv_asc - nu_asc);
 
                             self.draw_gdi_text(
                                 unit_str,
                                 text_left,
-                                text_y + (net_px - net_unit_px) * 0.72,
-                                text_w,
+                                unit_y,
+                                col_w,
                                 net_unit_px * 1.35,
                                 net_unit_px,
                                 unit_w_fw,
@@ -942,7 +960,7 @@ impl TaskbarPainter {
                                 height,
                             );
 
-                            let val_avail = (text_w - unit_measured - 2.0 * scale).max(8.0);
+                            let val_avail = (col_w - unit_measured - 2.0 * scale).max(8.0);
                             self.draw_gdi_text(
                                 val_str,
                                 text_left,
@@ -961,7 +979,7 @@ impl TaskbarPainter {
                             );
 
                             if show_bars {
-                                let net_bar_y = ry + row_h - bar_h - 1.0 * scale;
+                                let net_bar_y = row_ink_top + net_ink_h + bar_gap;
                                 fill_rounded_rect(
                                     &mut self.pixels,
                                     width,
@@ -1014,6 +1032,31 @@ impl TaskbarPainter {
         }
 
         (width, height, &self.bgra)
+    }
+
+    fn measure_font_metrics(
+        &mut self,
+        font_size_px: f32,
+        weight: i32,
+        cjk: bool,
+    ) -> (f32, f32, f32) {
+        let hfont = self.cached_font(font_size_px, weight, cjk);
+        unsafe {
+            let mem_dc = self.scratch_dc;
+            let old = SelectObject(mem_dc, hfont.into());
+            let mut tm = TEXTMETRICW::default();
+            let ok = GetTextMetricsW(mem_dc, &mut tm).as_bool();
+            SelectObject(mem_dc, old);
+            if ok {
+                (
+                    tm.tmInternalLeading as f32,
+                    tm.tmAscent as f32,
+                    tm.tmHeight as f32,
+                )
+            } else {
+                (font_size_px * 0.16, font_size_px * 0.88, font_size_px * 1.15)
+            }
+        }
     }
 
     fn measure_gdi_text_yahei(&mut self, text: &str, font_size_px: f32, weight: i32) -> f32 {

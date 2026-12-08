@@ -441,7 +441,7 @@ impl Default for DisplaySettings {
             style: TaskbarStyle::Dashboard,
             density: LayoutDensity::Standard,
             color_preset: ColorPreset::FluentNeon,
-            compact_units: false,
+            compact_units: true,
             muted_titles: true,
             colored_numbers: false,
             font_size_dip: 10.5,
@@ -449,7 +449,7 @@ impl Default for DisplaySettings {
             module_width_dip: 44.0,
             module_gap_dip: 8.0,
             hw_bar_width_dip: 26.0,
-            net_bar_width_dip: 46.0,
+            net_bar_width_dip: 48.0,
             progress_height_dip: 2.5,
             acrylic_opacity: 0.0,
             theme: ThemeMode::System,
@@ -465,6 +465,48 @@ impl DisplaySettings {
         self.color_preset = preset;
         self.light_palette = ColorPalette::for_preset(preset, false);
         self.dark_palette = ColorPalette::for_preset(preset, true);
+    }
+
+    /// Applies one of 4 designer-tuned turnkey taskbar style presets so users get
+    /// crisp alignment and balanced proportions in 1 click without touching 10 sliders.
+    pub fn apply_style_preset(&mut self, style: TaskbarStyle) {
+        self.style = style;
+        self.muted_titles = true;
+        self.colored_numbers = false;
+        self.compact_units = true;
+        self.font_weight = 700;
+        self.progress_height_dip = 2.5;
+        self.density = LayoutDensity::Standard;
+        match style {
+            TaskbarStyle::Dashboard => {
+                self.font_size_dip = 10.5;
+                self.module_width_dip = 44.0;
+                self.module_gap_dip = 8.0;
+                self.hw_bar_width_dip = 26.0;
+                self.net_bar_width_dip = 48.0;
+            }
+            TaskbarStyle::MinimalTwoLine => {
+                self.font_size_dip = 10.5;
+                self.module_width_dip = 42.0;
+                self.module_gap_dip = 8.0;
+                self.hw_bar_width_dip = 26.0;
+                self.net_bar_width_dip = 46.0;
+            }
+            TaskbarStyle::Stacked2xN => {
+                self.font_size_dip = 10.0;
+                self.module_width_dip = 44.0;
+                self.module_gap_dip = 6.0;
+                self.hw_bar_width_dip = 24.0;
+                self.net_bar_width_dip = 46.0;
+            }
+            TaskbarStyle::SingleLine => {
+                self.font_size_dip = 10.5;
+                self.module_width_dip = 46.0;
+                self.module_gap_dip = 8.0;
+                self.hw_bar_width_dip = 26.0;
+                self.net_bar_width_dip = 48.0;
+            }
+        }
     }
 }
 
@@ -803,7 +845,7 @@ pub struct NetPulseSettings {
 impl Default for NetPulseSettings {
     fn default() -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             display: DisplaySettings::default(),
             taskbar: TaskbarSettings::default(),
             tray: TraySettings::default(),
@@ -841,19 +883,16 @@ impl NetPulseSettings {
         if s.webdav.device_id.trim().is_empty() {
             s.webdav.device_id = WebDavSettings::default().device_id;
         }
-        // One-time v0.3.0 Argus Obsidian aesthetic migration for existing v0.2.x users
-        if existed && s.schema_version < 3 {
+        // One-time v0.3.1 Argus Obsidian & balanced taskbar geometry migration
+        if existed && s.schema_version < 4 {
             let preset = s.display.color_preset;
+            let style = s.display.style;
             s.display.apply_color_preset(preset);
-            s.display.muted_titles = true;
-            if s.display.font_weight >= 800 {
-                s.display.font_weight = 700;
-            }
-            s.display.progress_height_dip = 2.5;
-            s.schema_version = 3;
+            s.display.apply_style_preset(style);
+            s.schema_version = 4;
             let _ = s.save(path.as_ref());
-        } else if s.schema_version < 3 {
-            s.schema_version = 3;
+        } else if s.schema_version < 4 {
+            s.schema_version = 4;
         }
         s
     }
