@@ -138,7 +138,7 @@ impl NetPulseWindow {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
             apply_window_icon_once(hwnd);
-            apply_window_backdrop(hwnd, initial_dark, true);
+            apply_window_backdrop(hwnd, initial_dark, false);
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
 
@@ -1739,7 +1739,7 @@ impl Render for NetPulseWindow {
         if self.last_applied_dark != Some(tokens.dark)
             && let Some(raw) = self.hwnd
         {
-            apply_window_backdrop(HWND(raw as *mut _), tokens.dark, true);
+            apply_window_backdrop(HWND(raw as *mut _), tokens.dark, false);
             self.last_applied_dark = Some(tokens.dark);
         }
 
@@ -1900,7 +1900,11 @@ pub fn run_gpui_app(
             focus: !start_minimized,
             show: !start_minimized,
             window_min_size: Some(size(px(760.0), px(520.0))),
-            window_background: WindowBackgroundAppearance::Blurred,
+            window_background: if crate::system_integration::supports_system_backdrop() {
+                WindowBackgroundAppearance::MicaBackdrop
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
             ..Default::default()
         };
 

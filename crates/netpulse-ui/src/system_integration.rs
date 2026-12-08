@@ -150,6 +150,26 @@ pub fn resolve_dark_mode(mode: ThemeMode, for_taskbar: bool) -> bool {
     }
 }
 
+/// Returns true on Windows 11 22H2+ (build >= 22621) where DWMWA_SYSTEMBACKDROP_TYPE
+/// (Mica / Acrylic) natively renders the dark/light frosted backdrop surface.
+pub fn supports_system_backdrop() -> bool {
+    use std::sync::OnceLock;
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| unsafe {
+        let mut info: windows::Win32::System::SystemInformation::OSVERSIONINFOW =
+            std::mem::zeroed();
+        info.dwOSVersionInfoSize =
+            std::mem::size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32;
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn RtlGetVersion(
+                info: *mut windows::Win32::System::SystemInformation::OSVERSIONINFOW,
+            ) -> i32;
+        }
+        RtlGetVersion(&mut info) == 0 && info.dwBuildNumber >= 22621
+    })
+}
+
 /// Applies Windows 11 rounded corners, immersive dark mode titlebar, and native
 /// Mica (or Acrylic) system backdrop to the main window. Call ONLY when theme changes.
 pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {

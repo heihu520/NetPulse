@@ -159,6 +159,7 @@ pub struct DesignTokens {
 impl DesignTokens {
     pub fn from_settings(s: &NetPulseSettings) -> Self {
         let dark = resolve_dark_mode(s.display.theme, false);
+        let has_mica = crate::system_integration::supports_system_backdrop();
         let p = if dark {
             &s.display.dark_palette
         } else {
@@ -167,22 +168,23 @@ impl DesignTokens {
         if dark {
             Self {
                 dark: true,
-                // Argus Obsidian Neutral Dark + Translucent Acrylic Glass layers
+                // 1:1 Argus Win11 Dark Mica (transparent root lets DWM Dark Mica shine through
+                // cleanly without ever washing out over white background windows!)
                 card_bg: 0x1B1F26,
                 surface_subtle: 0x222730,
                 nav_active_bg: 0x262D38,
                 border_subtle: 0x272D37,
-                page_bg_rgba: 0x0C10162E,       // ~18% obsidian tint over Win11 Acrylic glass
-                bar_bg_rgba: 0x080B104E,        // ~30% frosted dark tint for top/left/bottom bars
-                card_bg_rgba: 0xFFFFFF0C,       // ~4.7% translucent glass card (Argus layer)
-                surface_subtle_rgba: 0xFFFFFF12,// ~7% translucent control fill
-                nav_active_bg_rgba: 0xFFFFFF1C, // ~11% elevated active pill (Argus control-checked)
-                hover_bg_rgba: 0xFFFFFF18,      // ~9.4% hover sheen
-                border_subtle_rgba: 0xFFFFFF16, // ~8.6% hairline glass border (Argus stroke)
-                seg_bg_rgba: 0x00000042,        // recessed translucent groove for segmented controls
-                text_primary: 0xF1F4F8,
-                text_secondary: 0xA6AEBC,
-                text_muted: 0x737C8A,
+                page_bg_rgba: if has_mica { 0x00000000 } else { 0x13161BFF },
+                bar_bg_rgba: if has_mica { 0x00000038 } else { 0x0F1216FF },
+                card_bg_rgba: 0xFFFFFF0A,       // Argus "layer": rgb(255 255 255 / 0.039)
+                surface_subtle_rgba: 0xFFFFFF10,// Argus "control": rgb(255 255 255 / 0.063)
+                nav_active_bg_rgba: 0xFFFFFF1C, // Argus "control-checked": rgb(255 255 255 / 0.11)
+                hover_bg_rgba: 0xFFFFFF16,      // Argus "hover-strong"
+                border_subtle_rgba: 0xFFFFFF14, // Argus "stroke": rgb(255 255 255 / 0.078)
+                seg_bg_rgba: 0x00000044,        // recessed groove for segmented controls
+                text_primary: 0xF1F2F6,
+                text_secondary: 0xA9ADBB,
+                text_muted: 0x6F7384,
                 accent: 0x10E88A,
                 danger: 0xEF5350,
                 cpu: p.cpu,
@@ -202,17 +204,17 @@ impl DesignTokens {
                 surface_subtle: 0xEDF0F5,
                 nav_active_bg: 0xE1E7F0,
                 border_subtle: 0xDFE4EC,
-                page_bg_rgba: 0xF4F7FA48,       // ~28% light frosted tint over Acrylic
-                bar_bg_rgba: 0xFFFFFF6E,        // ~43% light frosted bar
-                card_bg_rgba: 0xFFFFFF8C,       // ~55% frosted white glass card
-                surface_subtle_rgba: 0xFFFFFFB5,// ~71% translucent control
-                nav_active_bg_rgba: 0xFFFFFFE6, // ~90% crisp active pill
-                hover_bg_rgba: 0x0000000D,      // ~5% hover
-                border_subtle_rgba: 0x00000016, // ~8.6% subtle hairline
-                seg_bg_rgba: 0x00000010,        // soft recessed light groove
-                text_primary: 0x18202A,
-                text_secondary: 0x525E6C,
-                text_muted: 0x7F8A98,
+                page_bg_rgba: if has_mica { 0x00000000 } else { 0xF3F5F8FF },
+                bar_bg_rgba: if has_mica { 0xFFFFFF50 } else { 0xE9EDF2FF },
+                card_bg_rgba: 0xFFFFFF82,       // Argus light "layer": rgb(255 255 255 / 0.51)
+                surface_subtle_rgba: 0xFFFFFFB8,// Argus light "control"
+                nav_active_bg_rgba: 0xFFFFFFF0, // crisp active pill
+                hover_bg_rgba: 0x0000000C,      // Argus light "hover"
+                border_subtle_rgba: 0x00000014, // Argus light "stroke"
+                seg_bg_rgba: 0x0000000F,        // soft recessed light groove
+                text_primary: 0x1B1C22,
+                text_secondary: 0x5B5F6D,
+                text_muted: 0x8E92A0,
                 accent: 0x0D9488,
                 danger: 0xDC2626,
                 cpu: p.cpu,

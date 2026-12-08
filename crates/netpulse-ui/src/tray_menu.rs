@@ -425,9 +425,9 @@ impl Render for TrayMenuView {
         let tokens = DesignTokens::from_settings(&settings);
 
         let surface_bg = if tokens.dark {
-            rgba(0x10141BA6)
+            rgba(0x141820E2)
         } else {
-            rgba(0xF6F8FBB8)
+            rgba(0xF6F8FBE8)
         };
         let chip_bg = if tokens.dark { 0x262F3C } else { 0xE7EEF6 };
         let cards = settings.tray.panel_cards;
