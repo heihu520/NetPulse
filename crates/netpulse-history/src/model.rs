@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Hardware telemetry captured in a single sampling tick.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct HardwareSample {
     pub cpu_usage: Option<f32>,
     pub cpu_temp: Option<f32>,
@@ -13,6 +13,9 @@ pub struct HardwareSample {
     pub gpu_temp: Option<f32>,
     pub vram_usage: Option<f32>,
     pub disk_temp: Option<f32>,
+    pub disk_usage: Option<f32>,
+    pub ping_ms: Option<f32>,
+    pub battery_pct: Option<f32>,
 }
 
 /// Network telemetry for a single network interface in one sampling tick.
@@ -118,7 +121,7 @@ pub struct MetricAvgMax {
 
 /// Aggregated hardware statistics for a queried range.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct HardwareHistoryStats {
     pub cpu_usage: MetricAvgMax,
     pub cpu_temp: MetricAvgMax,
@@ -127,6 +130,9 @@ pub struct HardwareHistoryStats {
     pub gpu_temp: MetricAvgMax,
     pub vram_usage: MetricAvgMax,
     pub disk_temp: MetricAvgMax,
+    pub disk_usage: MetricAvgMax,
+    pub ping_ms: MetricAvgMax,
+    pub battery_pct: MetricAvgMax,
 }
 
 /// Aggregated network statistics for a queried range.
@@ -159,7 +165,7 @@ pub struct NicTrafficRow {
 
 /// Per-day / per-month / per-year breakdown row for list views and CSV export.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct PeriodBucketRow {
     /// Period key (`YYYY-MM-DD`, `YYYY-MM`, or `YYYY`).
     pub period: String,
@@ -178,6 +184,18 @@ pub struct PeriodBucketRow {
     pub mem_max: Option<f32>,
     pub gpu_avg: Option<f32>,
     pub gpu_max: Option<f32>,
+    pub gpu_temp_avg: Option<f32>,
+    pub gpu_temp_max: Option<f32>,
+    pub vram_avg: Option<f32>,
+    pub vram_max: Option<f32>,
+    pub disk_temp_avg: Option<f32>,
+    pub disk_temp_max: Option<f32>,
+    pub disk_usage_avg: Option<f32>,
+    pub disk_usage_max: Option<f32>,
+    pub ping_avg: Option<f32>,
+    pub ping_max: Option<f32>,
+    pub battery_avg: Option<f32>,
+    pub battery_max: Option<f32>,
     pub sample_seconds: u64,
 }
 
@@ -211,7 +229,7 @@ pub struct HistorySummary {
 
 /// Real per-day record for the quarterly traffic heatmap (never fabricated).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct HeatmapDayRecord {
     pub date: String,
     pub tx_bytes: u64,
@@ -222,8 +240,24 @@ pub struct HeatmapDayRecord {
     pub covered_seconds: u64,
     pub cpu_avg: Option<f32>,
     pub cpu_max: Option<f32>,
+    pub cpu_temp_avg: Option<f32>,
+    pub cpu_temp_max: Option<f32>,
     pub mem_avg: Option<f32>,
     pub mem_max: Option<f32>,
+    pub gpu_avg: Option<f32>,
+    pub gpu_max: Option<f32>,
+    pub gpu_temp_avg: Option<f32>,
+    pub gpu_temp_max: Option<f32>,
+    pub vram_avg: Option<f32>,
+    pub vram_max: Option<f32>,
+    pub disk_temp_avg: Option<f32>,
+    pub disk_temp_max: Option<f32>,
+    pub disk_usage_avg: Option<f32>,
+    pub disk_usage_max: Option<f32>,
+    pub ping_avg: Option<f32>,
+    pub ping_max: Option<f32>,
+    pub battery_avg: Option<f32>,
+    pub battery_max: Option<f32>,
 }
 
 /// Quarterly heatmap response containing only days with actual database records.

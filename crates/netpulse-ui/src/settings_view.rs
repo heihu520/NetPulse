@@ -757,13 +757,14 @@ fn preview_net_line(
         .w_full()
         .flex()
         .items_baseline()
-        .gap(px(2.0))
+        .justify_center()
+        .gap(px(1.5))
         .whitespace_nowrap()
         .child(
             div()
-                .w(px(10.0))
+                .w(px(8.5))
                 .flex_shrink_0()
-                .text_size(px(10.5))
+                .text_size(px(10.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(arrow_rgb))
                 .child(arrow),
@@ -780,9 +781,9 @@ fn preview_net_line(
         )
         .child(
             div()
-                .w(px(24.0))
+                .w(px(21.0))
                 .flex_shrink_0()
-                .text_size(px(9.0))
+                .text_size(px(8.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(unit_rgb))
                 .child(unit.to_string()),
@@ -1758,38 +1759,177 @@ fn render_tab_taskbar(
         ));
     }
 
-    // Quick taskbar displayed modules adjustment card (Screenshot 1 fix)
-    let mut tb_module_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+    // Quick taskbar displayed modules & custom order adjustment card
+    let tb_mod_len = settings.display.modules.len();
+    let mut tb_enabled_rank = 0usize;
+    let mut tb_module_chips = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, m) in settings.display.modules.iter().enumerate() {
         let kind = m.kind;
         let enabled = m.enabled;
-        tb_module_chips = tb_module_chips.child(fluent_button(
-            ("tb-quick-mod", idx),
-            &format!("{}{}", if enabled { "✓ " } else { "" }, kind.label_zh()),
-            enabled,
+        let rank_badge = if enabled {
+            tb_enabled_rank += 1;
+            Some(tb_enabled_rank)
+        } else {
+            None
+        };
+        tb_module_chips = tb_module_chips.child(
+            div()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(rgba(if enabled {
+                    tokens.nav_active_bg_rgba
+                } else {
+                    tokens.surface_subtle_rgba
+                }))
+                .border_1()
+                .border_color(if enabled {
+                    rgb(tokens.accent)
+                } else {
+                    rgba(tokens.border_subtle_rgba)
+                })
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .id(("tb-quick-mod", idx))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.5))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.runtime.update_settings(|s| {
+                                if let Some(item) = s.display.modules.iter_mut().find(|x| x.kind == kind) {
+                                    item.enabled = !item.enabled;
+                                }
+                            });
+                            cx.notify();
+                        }))
+                        .when_some(rank_badge, |d, r| {
+                            d.child(
+                                div()
+                                    .w(px(15.0))
+                                    .h(px(15.0))
+                                    .rounded_full()
+                                    .bg(rgb(tokens.accent))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0x0B0E12))
+                                    .child(format!("{r}")),
+                            )
+                        })
+                        .when(rank_badge.is_none(), |d| {
+                            d.child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(rgb(tokens.text_muted)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(if enabled {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if enabled {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_muted
+                                }))
+                                .child(kind.label_zh()),
+                        ),
+                )
+                .when(idx > 0, |d| {
+                    d.child(
+                        div()
+                            .id(("tb-mod-l", idx))
+                            .px(px(3.5))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(tokens.surface_subtle_rgba))
+                            .text_size(px(10.0))
+                            .text_color(rgb(tokens.text_secondary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.runtime.update_settings(|s| {
+                                    if idx > 0 && idx < s.display.modules.len() {
+                                        s.display.modules.swap(idx, idx - 1);
+                                    }
+                                });
+                                cx.notify();
+                            }))
+                            .child("◀"),
+                    )
+                })
+                .when(idx + 1 < tb_mod_len, |d| {
+                    d.child(
+                        div()
+                            .id(("tb-mod-r", idx))
+                            .px(px(3.5))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(tokens.surface_subtle_rgba))
+                            .text_size(px(10.0))
+                            .text_color(rgb(tokens.text_secondary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.runtime.update_settings(|s| {
+                                    if idx + 1 < s.display.modules.len() {
+                                        s.display.modules.swap(idx, idx + 1);
+                                    }
+                                });
+                                cx.notify();
+                            }))
+                            .child("▶"),
+                    )
+                }),
+        );
+    }
+    tb_module_chips = tb_module_chips
+        .child(fluent_button(
+            "tb-reset-order",
+            "恢复默认顺序",
+            false,
             false,
             tokens,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(|this, _, _, cx| {
                 this.runtime.update_settings(|s| {
-                    if let Some(item) = s.display.modules.iter_mut().find(|x| x.kind == kind) {
-                        item.enabled = !item.enabled;
-                    }
+                    let enabled_map: std::collections::HashMap<_, _> = s
+                        .display
+                        .modules
+                        .iter()
+                        .map(|m| (m.kind, m.enabled))
+                        .collect();
+                    s.display.modules = TaskbarModuleKind::default_order()
+                        .into_iter()
+                        .map(|&kind| netpulse_core::ModuleItemConfig {
+                            kind,
+                            enabled: *enabled_map.get(&kind).unwrap_or(&kind.default_enabled()),
+                        })
+                        .collect();
                 });
                 cx.notify();
             }),
+        ))
+        .child(fluent_button(
+            "tb-goto-appearance",
+            "任务栏 10 套主题与配色 →",
+            false,
+            false,
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                this.settings_tab = SettingsTab::Appearance;
+                cx.notify();
+            }),
         ));
-    }
-    tb_module_chips = tb_module_chips.child(fluent_button(
-        "tb-goto-appearance",
-        "任务栏 10 套主题与配色 →",
-        false,
-        false,
-        tokens,
-        cx.listener(|this, _, _, cx| {
-            this.settings_tab = SettingsTab::Appearance;
-            cx.notify();
-        }),
-    ));
 
     let mut tray_style_seg = segmented_group(tokens);
     for st in [
@@ -1971,8 +2111,8 @@ fn render_tab_taskbar(
         ))
         .child(argus_setting_block(
             IconName::Blocks,
-            "任务栏展示指标快捷调节",
-            "点击直接开关任务栏显示的各项监控指标，即时生效；完整主题与排序可前往「任务栏外观」",
+            "任务栏展示指标与自定义顺序",
+            "点击芯片切换显示/隐藏，点击 ◀ / ▶ 自由调整任务栏从左到右的排列顺序（数字徽标即显示顺位）",
             tb_module_chips,
             tokens,
         ))

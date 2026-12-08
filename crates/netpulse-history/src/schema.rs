@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, Result};
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 pub fn configure_connection(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -54,7 +54,10 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             gpu_sum REAL NOT NULL, gpu_cnt INTEGER NOT NULL, gpu_max REAL,
             gpu_temp_sum REAL NOT NULL, gpu_temp_cnt INTEGER NOT NULL, gpu_temp_max REAL,
             vram_sum REAL NOT NULL, vram_cnt INTEGER NOT NULL, vram_max REAL,
-            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL
+            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL,
+            disk_usage_sum REAL NOT NULL DEFAULT 0.0, disk_usage_cnt INTEGER NOT NULL DEFAULT 0, disk_usage_max REAL,
+            ping_ms_sum REAL NOT NULL DEFAULT 0.0, ping_ms_cnt INTEGER NOT NULL DEFAULT 0, ping_ms_max REAL,
+            battery_sum REAL NOT NULL DEFAULT 0.0, battery_cnt INTEGER NOT NULL DEFAULT 0, battery_max REAL
         );
         CREATE INDEX IF NOT EXISTS idx_metrics_minute_date ON metrics_minute(local_date);
 
@@ -76,7 +79,10 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             gpu_sum REAL NOT NULL, gpu_cnt INTEGER NOT NULL, gpu_max REAL,
             gpu_temp_sum REAL NOT NULL, gpu_temp_cnt INTEGER NOT NULL, gpu_temp_max REAL,
             vram_sum REAL NOT NULL, vram_cnt INTEGER NOT NULL, vram_max REAL,
-            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL
+            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL,
+            disk_usage_sum REAL NOT NULL DEFAULT 0.0, disk_usage_cnt INTEGER NOT NULL DEFAULT 0, disk_usage_max REAL,
+            ping_ms_sum REAL NOT NULL DEFAULT 0.0, ping_ms_cnt INTEGER NOT NULL DEFAULT 0, ping_ms_max REAL,
+            battery_sum REAL NOT NULL DEFAULT 0.0, battery_cnt INTEGER NOT NULL DEFAULT 0, battery_max REAL
         );
         CREATE INDEX IF NOT EXISTS idx_metrics_hour_date ON metrics_hour(local_date);
 
@@ -100,7 +106,10 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             gpu_sum REAL NOT NULL, gpu_cnt INTEGER NOT NULL, gpu_max REAL,
             gpu_temp_sum REAL NOT NULL, gpu_temp_cnt INTEGER NOT NULL, gpu_temp_max REAL,
             vram_sum REAL NOT NULL, vram_cnt INTEGER NOT NULL, vram_max REAL,
-            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL
+            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL,
+            disk_usage_sum REAL NOT NULL DEFAULT 0.0, disk_usage_cnt INTEGER NOT NULL DEFAULT 0, disk_usage_max REAL,
+            ping_ms_sum REAL NOT NULL DEFAULT 0.0, ping_ms_cnt INTEGER NOT NULL DEFAULT 0, ping_ms_max REAL,
+            battery_sum REAL NOT NULL DEFAULT 0.0, battery_cnt INTEGER NOT NULL DEFAULT 0, battery_max REAL
         );
         CREATE INDEX IF NOT EXISTS idx_metrics_daily_month ON metrics_daily(local_month);
         CREATE INDEX IF NOT EXISTS idx_metrics_daily_year ON metrics_daily(local_year);
@@ -124,7 +133,10 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             gpu_sum REAL NOT NULL, gpu_cnt INTEGER NOT NULL, gpu_max REAL,
             gpu_temp_sum REAL NOT NULL, gpu_temp_cnt INTEGER NOT NULL, gpu_temp_max REAL,
             vram_sum REAL NOT NULL, vram_cnt INTEGER NOT NULL, vram_max REAL,
-            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL
+            disk_temp_sum REAL NOT NULL, disk_temp_cnt INTEGER NOT NULL, disk_temp_max REAL,
+            disk_usage_sum REAL NOT NULL DEFAULT 0.0, disk_usage_cnt INTEGER NOT NULL DEFAULT 0, disk_usage_max REAL,
+            ping_ms_sum REAL NOT NULL DEFAULT 0.0, ping_ms_cnt INTEGER NOT NULL DEFAULT 0, ping_ms_max REAL,
+            battery_sum REAL NOT NULL DEFAULT 0.0, battery_cnt INTEGER NOT NULL DEFAULT 0, battery_max REAL
         );
 
         -- Per-NIC daily permanent traffic table.
@@ -147,9 +159,47 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_nic_daily_year ON nic_daily(local_year);
         ",
     )?;
+    // Idempotent schema migration for existing v1 databases (zero data loss)
+    migrate_metric_columns(conn)?;
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1)",
         [SCHEMA_VERSION.to_string()],
     )?;
+    Ok(())
+}
+
+fn migrate_metric_columns(conn: &Connection) -> Result<()> {
+    let tables = [
+        "metrics_minute",
+        "metrics_hour",
+        "metrics_daily",
+        "metrics_monthly",
+    ];
+    let additions = [
+        ("disk_usage_sum", "REAL NOT NULL DEFAULT 0.0"),
+        ("disk_usage_cnt", "INTEGER NOT NULL DEFAULT 0"),
+        ("disk_usage_max", "REAL"),
+        ("ping_ms_sum", "REAL NOT NULL DEFAULT 0.0"),
+        ("ping_ms_cnt", "INTEGER NOT NULL DEFAULT 0"),
+        ("ping_ms_max", "REAL"),
+        ("battery_sum", "REAL NOT NULL DEFAULT 0.0"),
+        ("battery_cnt", "INTEGER NOT NULL DEFAULT 0"),
+        ("battery_max", "REAL"),
+    ];
+    for table in tables {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let existing: std::collections::HashSet<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        for (col, ddl) in additions {
+            if !existing.contains(col) {
+                conn.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN {col} {ddl}"),
+                    [],
+                )?;
+            }
+        }
+    }
     Ok(())
 }

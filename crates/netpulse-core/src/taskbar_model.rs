@@ -176,7 +176,8 @@ pub fn build_taskbar_layout(
     let mono_accent: u32 = if is_dark { 0xCBD5E1 } else { 0x334155 };
 
     // Unified module widths based on real 11px title / 13.5px bold tabular value geometry.
-    // Default 6 modules: 76 + 58 + 44*4 + 5*7 + 12 = 357 DIP (~356px target).
+    // Compact network speed (62 DIP) & today traffic (54 DIP) keep the bar crisp and balanced:
+    // Default 6 modules: 62 + 54 + 44*4 + 5*7 + 12 = 339 DIP.
     let hw_width = settings.display.module_width_dip.clamp(38.0, 60.0);
     let graphic_w = settings
         .display
@@ -184,8 +185,8 @@ pub fn build_taskbar_layout(
         .clamp(30.0, 42.0)
         .min(hw_width - 4.0)
         .max(28.0);
-    let today_width = if compact { 52.0 } else { 58.0 };
-    let net_width = if compact { 70.0 } else { 76.0 };
+    let today_width = if compact { 50.0 } else { 54.0 };
+    let net_width = if compact { 58.0 } else { 62.0 };
     let gap = settings.display.module_gap_dip.clamp(3.0, 14.0);
     let pad_x = 6.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;

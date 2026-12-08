@@ -104,21 +104,55 @@ pub const CARD_GAP: f32 = 16.0;
 pub const CARD_RADIUS: f32 = 12.0;
 pub const CTRL_RADIUS: f32 = 8.0;
 
-/// Heatmap metric selector.
+/// Heatmap metric selector (supports both network traffic and hardware metrics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeatmapMetric {
     Total,
     Upload,
     Download,
+    Cpu,
+    Memory,
+    Gpu,
+    CpuTemp,
 }
 
 impl HeatmapMetric {
+    pub const ALL: [Self; 7] = [
+        Self::Total,
+        Self::Upload,
+        Self::Download,
+        Self::Cpu,
+        Self::Memory,
+        Self::Gpu,
+        Self::CpuTemp,
+    ];
+
     pub const fn label_zh(self) -> &'static str {
         match self {
             Self::Total => "总流量",
             Self::Upload => "上传",
             Self::Download => "下载",
+            Self::Cpu => "CPU",
+            Self::Memory => "内存",
+            Self::Gpu => "GPU",
+            Self::CpuTemp => "温度",
         }
+    }
+
+    pub const fn subtitle_zh(self) -> &'static str {
+        match self {
+            Self::Total => "每日总流量分布",
+            Self::Upload => "每日上传流量分布",
+            Self::Download => "每日下载流量分布",
+            Self::Cpu => "每日 CPU 平均负载分布",
+            Self::Memory => "每日内存平均占用分布",
+            Self::Gpu => "每日 GPU 平均负载分布",
+            Self::CpuTemp => "每日 CPU 平均温度分布",
+        }
+    }
+
+    pub const fn is_traffic(self) -> bool {
+        matches!(self, Self::Total | Self::Upload | Self::Download)
     }
 }
 
@@ -181,7 +215,7 @@ impl DesignTokens {
                 nav_active_bg_rgba: 0xFFFFFF1C, // Argus "control-checked": rgb(255 255 255 / 0.11)
                 hover_bg_rgba: 0xFFFFFF16,      // Argus "hover-strong"
                 border_subtle_rgba: 0xFFFFFF14, // Argus "stroke": rgb(255 255 255 / 0.078)
-                seg_bg_rgba: 0x00000044,        // recessed groove for segmented controls
+                seg_bg_rgba: 0xFFFFFF0D,        // silky translucent frosted glass track (no dark black box)
                 text_primary: 0xF1F2F6,
                 text_secondary: 0xA9ADBB,
                 text_muted: 0x6F7384,
@@ -242,6 +276,18 @@ impl DesignTokens {
             // Download: ocean blue gradient
             (true, HeatmapMetric::Download) => [0x1B3E57, 0x215E87, 0x2A86C2, 0x4BB2F0],
             (false, HeatmapMetric::Download) => [0xCBE4F6, 0x8BC4EC, 0x459CD8, 0x1F72AD],
+            // CPU: sky cyan gradient
+            (true, HeatmapMetric::Cpu) => [0x183A52, 0x1E5A82, 0x2884BA, 0x4EC3FF],
+            (false, HeatmapMetric::Cpu) => [0xCAE8FA, 0x86CCF5, 0x3CA9EA, 0x0D78B8],
+            // Memory: lotus violet gradient
+            (true, HeatmapMetric::Memory) => [0x332752, 0x4E3982, 0x7152BA, 0xA885FF],
+            (false, HeatmapMetric::Memory) => [0xE3D9FA, 0xC1AEF5, 0x9375EA, 0x6742C9],
+            // GPU: vivid mint-emerald gradient
+            (true, HeatmapMetric::Gpu) => [0x1B4631, 0x246E49, 0x2E9E64, 0x4CE08E],
+            (false, HeatmapMetric::Gpu) => [0xCCF2DC, 0x8CE0B2, 0x42BF7E, 0x1A8C52],
+            // CPU Temp: warm amber-coral gradient
+            (true, HeatmapMetric::CpuTemp) => [0x4D3219, 0x7A4B1E, 0xB86A22, 0xF59E3D],
+            (false, HeatmapMetric::CpuTemp) => [0xFCE4C7, 0xF7C186, 0xEC923A, 0xC96214],
         }
     }
 

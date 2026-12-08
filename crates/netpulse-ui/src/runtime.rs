@@ -1090,6 +1090,7 @@ impl AppRuntime {
                         .kernel_cpu_temp_c
                         .or_else(|| *rt.thermal_c.lock().unwrap());
 
+                    let latency = *rt.latency.lock().unwrap();
                     let now_utc = Utc::now().timestamp();
                     let tz_offset = Local::now().offset().local_minus_utc();
                     let sec_sample = SecondSample {
@@ -1104,6 +1105,9 @@ impl AppRuntime {
                             gpu_temp,
                             vram_usage,
                             disk_temp,
+                            disk_usage,
+                            ping_ms: latency.last_rtt_ms.map(|v| v as f32).or(latency.avg_rtt_ms),
+                            battery_pct: battery_pct.map(|v| v as f32),
                         },
                         nics: net_agg
                             .included_adapters
@@ -1129,7 +1133,6 @@ impl AppRuntime {
                         rt.diagnostics.db_queue_dropped.fetch_add(1, Ordering::Relaxed);
                     }
 
-                    let latency = *rt.latency.lock().unwrap();
                     let today_total = today_tx.saturating_add(today_rx);
                     let alerts = threshold_tracker.evaluate_all(
                         &settings.thresholds,

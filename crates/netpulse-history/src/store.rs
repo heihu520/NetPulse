@@ -87,6 +87,9 @@ struct PendingMinute {
     gpu_temp: MetricAccum,
     vram: MetricAccum,
     disk_temp: MetricAccum,
+    disk_usage: MetricAccum,
+    ping_ms: MetricAccum,
+    battery: MetricAccum,
     nics: HashMap<String, PendingNic>,
 }
 
@@ -116,6 +119,9 @@ impl PendingMinute {
             gpu_temp: MetricAccum::default(),
             vram: MetricAccum::default(),
             disk_temp: MetricAccum::default(),
+            disk_usage: MetricAccum::default(),
+            ping_ms: MetricAccum::default(),
+            battery: MetricAccum::default(),
             nics: HashMap::new(),
         }
     }
@@ -139,6 +145,9 @@ impl PendingMinute {
         self.gpu_temp.record(sample.hardware.gpu_temp);
         self.vram.record(sample.hardware.vram_usage);
         self.disk_temp.record(sample.hardware.disk_temp);
+        self.disk_usage.record(sample.hardware.disk_usage);
+        self.ping_ms.record(sample.hardware.ping_ms);
+        self.battery.record(sample.hardware.battery_pct);
 
         for nic in &sample.nics {
             let entry = self
@@ -355,7 +364,16 @@ impl HistoryStore {
         let mut stmt = self.conn.prepare(
             "SELECT
                 local_date, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max, sample_seconds,
-                cpu_sum, cpu_cnt, cpu_max, mem_sum, mem_cnt, mem_max
+                cpu_sum, cpu_cnt, cpu_max,
+                cpu_temp_sum, cpu_temp_cnt, cpu_temp_max,
+                mem_sum, mem_cnt, mem_max,
+                gpu_sum, gpu_cnt, gpu_max,
+                gpu_temp_sum, gpu_temp_cnt, gpu_temp_max,
+                vram_sum, vram_cnt, vram_max,
+                disk_temp_sum, disk_temp_cnt, disk_temp_max,
+                disk_usage_sum, disk_usage_cnt, disk_usage_max,
+                ping_ms_sum, ping_ms_cnt, ping_ms_max,
+                battery_sum, battery_cnt, battery_max
              FROM metrics_daily
              WHERE local_date >= ?1 AND local_date <= ?2
              ORDER BY local_date ASC",
@@ -365,7 +383,15 @@ impl HistoryStore {
             let tx = r.get::<_, i64>(1)?.max(0) as u64;
             let rx = r.get::<_, i64>(2)?.max(0) as u64;
             let cpu = avg_max_from_row(r.get(6)?, r.get(7)?, r.get(8)?);
-            let mem = avg_max_from_row(r.get(9)?, r.get(10)?, r.get(11)?);
+            let cpu_temp = avg_max_from_row(r.get(9)?, r.get(10)?, r.get(11)?);
+            let mem = avg_max_from_row(r.get(12)?, r.get(13)?, r.get(14)?);
+            let gpu = avg_max_from_row(r.get(15)?, r.get(16)?, r.get(17)?);
+            let gpu_temp = avg_max_from_row(r.get(18)?, r.get(19)?, r.get(20)?);
+            let vram = avg_max_from_row(r.get(21)?, r.get(22)?, r.get(23)?);
+            let disk_temp = avg_max_from_row(r.get(24)?, r.get(25)?, r.get(26)?);
+            let disk_usage = avg_max_from_row(r.get(27)?, r.get(28)?, r.get(29)?);
+            let ping = avg_max_from_row(r.get(30)?, r.get(31)?, r.get(32)?);
+            let battery = avg_max_from_row(r.get(33)?, r.get(34)?, r.get(35)?);
             Ok(HeatmapDayRecord {
                 date,
                 tx_bytes: tx,
@@ -376,8 +402,24 @@ impl HistoryStore {
                 covered_seconds: r.get::<_, i64>(5)?.max(0) as u64,
                 cpu_avg: cpu.avg,
                 cpu_max: cpu.max,
+                cpu_temp_avg: cpu_temp.avg,
+                cpu_temp_max: cpu_temp.max,
                 mem_avg: mem.avg,
                 mem_max: mem.max,
+                gpu_avg: gpu.avg,
+                gpu_max: gpu.max,
+                gpu_temp_avg: gpu_temp.avg,
+                gpu_temp_max: gpu_temp.max,
+                vram_avg: vram.avg,
+                vram_max: vram.max,
+                disk_temp_avg: disk_temp.avg,
+                disk_temp_max: disk_temp.max,
+                disk_usage_avg: disk_usage.avg,
+                disk_usage_max: disk_usage.max,
+                ping_avg: ping.avg,
+                ping_max: ping.max,
+                battery_avg: battery.avg,
+                battery_max: battery.max,
             })
         })?;
         let mut out = std::collections::BTreeMap::new();
@@ -448,7 +490,10 @@ impl HistoryStore {
                 COALESCE(SUM(gpu_sum), 0.0), COALESCE(SUM(gpu_cnt), 0), MAX(gpu_max),
                 COALESCE(SUM(gpu_temp_sum), 0.0), COALESCE(SUM(gpu_temp_cnt), 0), MAX(gpu_temp_max),
                 COALESCE(SUM(vram_sum), 0.0), COALESCE(SUM(vram_cnt), 0), MAX(vram_max),
-                COALESCE(SUM(disk_temp_sum), 0.0), COALESCE(SUM(disk_temp_cnt), 0), MAX(disk_temp_max)
+                COALESCE(SUM(disk_temp_sum), 0.0), COALESCE(SUM(disk_temp_cnt), 0), MAX(disk_temp_max),
+                COALESCE(SUM(disk_usage_sum), 0.0), COALESCE(SUM(disk_usage_cnt), 0), MAX(disk_usage_max),
+                COALESCE(SUM(ping_ms_sum), 0.0), COALESCE(SUM(ping_ms_cnt), 0), MAX(ping_ms_max),
+                COALESCE(SUM(battery_sum), 0.0), COALESCE(SUM(battery_cnt), 0), MAX(battery_max)
              FROM metrics_daily {where_clause}"
         );
 
@@ -495,6 +540,9 @@ impl HistoryStore {
                     gpu_temp: avg_max_from_row(r.get(21)?, r.get(22)?, r.get(23)?),
                     vram_usage: avg_max_from_row(r.get(24)?, r.get(25)?, r.get(26)?),
                     disk_temp: avg_max_from_row(r.get(27)?, r.get(28)?, r.get(29)?),
+                    disk_usage: avg_max_from_row(r.get(30)?, r.get(31)?, r.get(32)?),
+                    ping_ms: avg_max_from_row(r.get(33)?, r.get(34)?, r.get(35)?),
+                    battery_pct: avg_max_from_row(r.get(36)?, r.get(37)?, r.get(38)?),
                 };
 
                 Ok((network, hardware, sample_secs, first_ts, last_ts))
@@ -566,7 +614,13 @@ impl HistoryStore {
                 COALESCE(SUM(cpu_sum), 0.0), COALESCE(SUM(cpu_cnt), 0), MAX(cpu_max),
                 COALESCE(SUM(cpu_temp_sum), 0.0), COALESCE(SUM(cpu_temp_cnt), 0), MAX(cpu_temp_max),
                 COALESCE(SUM(mem_sum), 0.0), COALESCE(SUM(mem_cnt), 0), MAX(mem_max),
-                COALESCE(SUM(gpu_sum), 0.0), COALESCE(SUM(gpu_cnt), 0), MAX(gpu_max)
+                COALESCE(SUM(gpu_sum), 0.0), COALESCE(SUM(gpu_cnt), 0), MAX(gpu_max),
+                COALESCE(SUM(gpu_temp_sum), 0.0), COALESCE(SUM(gpu_temp_cnt), 0), MAX(gpu_temp_max),
+                COALESCE(SUM(vram_sum), 0.0), COALESCE(SUM(vram_cnt), 0), MAX(vram_max),
+                COALESCE(SUM(disk_temp_sum), 0.0), COALESCE(SUM(disk_temp_cnt), 0), MAX(disk_temp_max),
+                COALESCE(SUM(disk_usage_sum), 0.0), COALESCE(SUM(disk_usage_cnt), 0), MAX(disk_usage_max),
+                COALESCE(SUM(ping_ms_sum), 0.0), COALESCE(SUM(ping_ms_cnt), 0), MAX(ping_ms_max),
+                COALESCE(SUM(battery_sum), 0.0), COALESCE(SUM(battery_cnt), 0), MAX(battery_max)
              FROM metrics_daily {where_clause}
              GROUP BY {group_col}
              ORDER BY period DESC"
@@ -583,6 +637,12 @@ impl HistoryStore {
                 let cpu_temp = avg_max_from_row(r.get(11)?, r.get(12)?, r.get(13)?);
                 let mem = avg_max_from_row(r.get(14)?, r.get(15)?, r.get(16)?);
                 let gpu = avg_max_from_row(r.get(17)?, r.get(18)?, r.get(19)?);
+                let gpu_temp = avg_max_from_row(r.get(20)?, r.get(21)?, r.get(22)?);
+                let vram = avg_max_from_row(r.get(23)?, r.get(24)?, r.get(25)?);
+                let disk_temp = avg_max_from_row(r.get(26)?, r.get(27)?, r.get(28)?);
+                let disk_usage = avg_max_from_row(r.get(29)?, r.get(30)?, r.get(31)?);
+                let ping = avg_max_from_row(r.get(32)?, r.get(33)?, r.get(34)?);
+                let battery = avg_max_from_row(r.get(35)?, r.get(36)?, r.get(37)?);
                 Ok(PeriodBucketRow {
                     period: r.get(0)?,
                     tx_bytes,
@@ -608,6 +668,18 @@ impl HistoryStore {
                     mem_max: mem.max,
                     gpu_avg: gpu.avg,
                     gpu_max: gpu.max,
+                    gpu_temp_avg: gpu_temp.avg,
+                    gpu_temp_max: gpu_temp.max,
+                    vram_avg: vram.avg,
+                    vram_max: vram.max,
+                    disk_temp_avg: disk_temp.avg,
+                    disk_temp_max: disk_temp.max,
+                    disk_usage_avg: disk_usage.avg,
+                    disk_usage_max: disk_usage.max,
+                    ping_avg: ping.avg,
+                    ping_max: ping.max,
+                    battery_avg: battery.avg,
+                    battery_max: battery.max,
                     sample_seconds: secs,
                 })
             })?
@@ -663,7 +735,15 @@ impl HistoryStore {
                 tx_bps_max, rx_bps_max,
                 sample_seconds,
                 cpu_sum, cpu_cnt, cpu_max,
-                mem_sum, mem_cnt, mem_max
+                cpu_temp_sum, cpu_temp_cnt, cpu_temp_max,
+                mem_sum, mem_cnt, mem_max,
+                gpu_sum, gpu_cnt, gpu_max,
+                gpu_temp_sum, gpu_temp_cnt, gpu_temp_max,
+                vram_sum, vram_cnt, vram_max,
+                disk_temp_sum, disk_temp_cnt, disk_temp_max,
+                disk_usage_sum, disk_usage_cnt, disk_usage_max,
+                ping_ms_sum, ping_ms_cnt, ping_ms_max,
+                battery_sum, battery_cnt, battery_max
              FROM metrics_daily
              WHERE local_date >= ?1 AND local_date <= ?2
              ORDER BY local_date ASC",
@@ -680,7 +760,15 @@ impl HistoryStore {
             let rx = r.get::<_, i64>(2)?.max(0) as u64;
             let total = tx.saturating_add(rx);
             let cpu = avg_max_from_row(r.get(6)?, r.get(7)?, r.get(8)?);
-            let mem = avg_max_from_row(r.get(9)?, r.get(10)?, r.get(11)?);
+            let cpu_temp = avg_max_from_row(r.get(9)?, r.get(10)?, r.get(11)?);
+            let mem = avg_max_from_row(r.get(12)?, r.get(13)?, r.get(14)?);
+            let gpu = avg_max_from_row(r.get(15)?, r.get(16)?, r.get(17)?);
+            let gpu_temp = avg_max_from_row(r.get(18)?, r.get(19)?, r.get(20)?);
+            let vram = avg_max_from_row(r.get(21)?, r.get(22)?, r.get(23)?);
+            let disk_temp = avg_max_from_row(r.get(24)?, r.get(25)?, r.get(26)?);
+            let disk_usage = avg_max_from_row(r.get(27)?, r.get(28)?, r.get(29)?);
+            let ping = avg_max_from_row(r.get(30)?, r.get(31)?, r.get(32)?);
+            let battery = avg_max_from_row(r.get(33)?, r.get(34)?, r.get(35)?);
             Ok(HeatmapDayRecord {
                 date,
                 tx_bytes: tx,
@@ -691,8 +779,24 @@ impl HistoryStore {
                 covered_seconds: r.get::<_, i64>(5)?.max(0) as u64,
                 cpu_avg: cpu.avg,
                 cpu_max: cpu.max,
+                cpu_temp_avg: cpu_temp.avg,
+                cpu_temp_max: cpu_temp.max,
                 mem_avg: mem.avg,
                 mem_max: mem.max,
+                gpu_avg: gpu.avg,
+                gpu_max: gpu.max,
+                gpu_temp_avg: gpu_temp.avg,
+                gpu_temp_max: gpu_temp.max,
+                vram_avg: vram.avg,
+                vram_max: vram.max,
+                disk_temp_avg: disk_temp.avg,
+                disk_temp_max: disk_temp.max,
+                disk_usage_avg: disk_usage.avg,
+                disk_usage_max: disk_usage.max,
+                ping_avg: ping.avg,
+                ping_max: ping.max,
+                battery_avg: battery.avg,
+                battery_max: battery.max,
             })
         })?;
 
@@ -739,12 +843,12 @@ impl HistoryStore {
         file.write_all(&[0xEF, 0xBB, 0xBF])?;
         writeln!(
             file,
-            "Period,UploadBytes,DownloadBytes,TotalBytes,AvgUploadBps,AvgDownloadBps,MaxUploadBps,MaxDownloadBps,CpuAvgPct,CpuMaxPct,CpuTempAvgC,CpuTempMaxC,MemAvgPct,MemMaxPct,GpuAvgPct,GpuMaxPct,CoveredSeconds"
+            "Period,UploadBytes,DownloadBytes,TotalBytes,AvgUploadBps,AvgDownloadBps,MaxUploadBps,MaxDownloadBps,CpuAvgPct,CpuMaxPct,CpuTempAvgC,CpuTempMaxC,MemAvgPct,MemMaxPct,GpuAvgPct,GpuMaxPct,GpuTempAvgC,GpuTempMaxC,VramAvgPct,VramMaxPct,DiskUsageAvgPct,DiskUsageMaxPct,DiskTempAvgC,DiskTempMaxC,PingAvgMs,PingMaxMs,BatteryAvgPct,BatteryMaxPct,CoveredSeconds"
         )?;
         for row in &summary.periods {
             writeln!(
                 file,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.period,
                 row.tx_bytes,
                 row.rx_bytes,
@@ -761,6 +865,18 @@ impl HistoryStore {
                 fmt_opt_f32(row.mem_max),
                 fmt_opt_f32(row.gpu_avg),
                 fmt_opt_f32(row.gpu_max),
+                fmt_opt_f32(row.gpu_temp_avg),
+                fmt_opt_f32(row.gpu_temp_max),
+                fmt_opt_f32(row.vram_avg),
+                fmt_opt_f32(row.vram_max),
+                fmt_opt_f32(row.disk_usage_avg),
+                fmt_opt_f32(row.disk_usage_max),
+                fmt_opt_f32(row.disk_temp_avg),
+                fmt_opt_f32(row.disk_temp_max),
+                fmt_opt_f32(row.ping_avg),
+                fmt_opt_f32(row.ping_max),
+                fmt_opt_f32(row.battery_avg),
+                fmt_opt_f32(row.battery_max),
                 row.sample_seconds,
             )?;
         }
@@ -1100,7 +1216,10 @@ fn upsert_bucket_table(
             gpu_sum, gpu_cnt, gpu_max,
             gpu_temp_sum, gpu_temp_cnt, gpu_temp_max,
             vram_sum, vram_cnt, vram_max,
-            disk_temp_sum, disk_temp_cnt, disk_temp_max
+            disk_temp_sum, disk_temp_cnt, disk_temp_max,
+            disk_usage_sum, disk_usage_cnt, disk_usage_max,
+            ping_ms_sum, ping_ms_cnt, ping_ms_max,
+            battery_sum, battery_cnt, battery_max
         ) VALUES(
             ?1, ?2, ?3, ?4,
             ?5, ?6, ?7, ?8, ?9, ?10,
@@ -1110,7 +1229,10 @@ fn upsert_bucket_table(
             ?20, ?21, ?22,
             ?23, ?24, ?25,
             ?26, ?27, ?28,
-            ?29, ?30, ?31
+            ?29, ?30, ?31,
+            ?32, ?33, ?34,
+            ?35, ?36, ?37,
+            ?38, ?39, ?40
         )
         ON CONFLICT(bucket_ts_utc) DO UPDATE SET
             sample_seconds = sample_seconds + excluded.sample_seconds,
@@ -1140,7 +1262,16 @@ fn upsert_bucket_table(
             vram_max = CASE WHEN vram_max IS NULL THEN excluded.vram_max WHEN excluded.vram_max IS NULL THEN vram_max ELSE MAX(vram_max, excluded.vram_max) END,
             disk_temp_sum = disk_temp_sum + excluded.disk_temp_sum,
             disk_temp_cnt = disk_temp_cnt + excluded.disk_temp_cnt,
-            disk_temp_max = CASE WHEN disk_temp_max IS NULL THEN excluded.disk_temp_max WHEN excluded.disk_temp_max IS NULL THEN disk_temp_max ELSE MAX(disk_temp_max, excluded.disk_temp_max) END"
+            disk_temp_max = CASE WHEN disk_temp_max IS NULL THEN excluded.disk_temp_max WHEN excluded.disk_temp_max IS NULL THEN disk_temp_max ELSE MAX(disk_temp_max, excluded.disk_temp_max) END,
+            disk_usage_sum = disk_usage_sum + excluded.disk_usage_sum,
+            disk_usage_cnt = disk_usage_cnt + excluded.disk_usage_cnt,
+            disk_usage_max = CASE WHEN disk_usage_max IS NULL THEN excluded.disk_usage_max WHEN excluded.disk_usage_max IS NULL THEN disk_usage_max ELSE MAX(disk_usage_max, excluded.disk_usage_max) END,
+            ping_ms_sum = ping_ms_sum + excluded.ping_ms_sum,
+            ping_ms_cnt = ping_ms_cnt + excluded.ping_ms_cnt,
+            ping_ms_max = CASE WHEN ping_ms_max IS NULL THEN excluded.ping_ms_max WHEN excluded.ping_ms_max IS NULL THEN ping_ms_max ELSE MAX(ping_ms_max, excluded.ping_ms_max) END,
+            battery_sum = battery_sum + excluded.battery_sum,
+            battery_cnt = battery_cnt + excluded.battery_cnt,
+            battery_max = CASE WHEN battery_max IS NULL THEN excluded.battery_max WHEN excluded.battery_max IS NULL THEN battery_max ELSE MAX(battery_max, excluded.battery_max) END"
     );
     tx.execute(
         &sql,
@@ -1176,6 +1307,15 @@ fn upsert_bucket_table(
             p.disk_temp.sum,
             p.disk_temp.cnt as i64,
             p.disk_temp.max.map(|v| v as f64),
+            p.disk_usage.sum,
+            p.disk_usage.cnt as i64,
+            p.disk_usage.max.map(|v| v as f64),
+            p.ping_ms.sum,
+            p.ping_ms.cnt as i64,
+            p.ping_ms.max.map(|v| v as f64),
+            p.battery.sum,
+            p.battery.cnt as i64,
+            p.battery.max.map(|v| v as f64),
         ],
     )?;
     Ok(())
@@ -1192,7 +1332,10 @@ fn upsert_daily(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite::
             gpu_sum, gpu_cnt, gpu_max,
             gpu_temp_sum, gpu_temp_cnt, gpu_temp_max,
             vram_sum, vram_cnt, vram_max,
-            disk_temp_sum, disk_temp_cnt, disk_temp_max
+            disk_temp_sum, disk_temp_cnt, disk_temp_max,
+            disk_usage_sum, disk_usage_cnt, disk_usage_max,
+            ping_ms_sum, ping_ms_cnt, ping_ms_max,
+            battery_sum, battery_cnt, battery_max
         ) VALUES(
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9, ?10, ?11, ?12,
@@ -1202,7 +1345,10 @@ fn upsert_daily(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite::
             ?22, ?23, ?24,
             ?25, ?26, ?27,
             ?28, ?29, ?30,
-            ?31, ?32, ?33
+            ?31, ?32, ?33,
+            ?34, ?35, ?36,
+            ?37, ?38, ?39,
+            ?40, ?41, ?42
         )
         ON CONFLICT(local_date) DO UPDATE SET
             first_ts_utc = MIN(first_ts_utc, excluded.first_ts_utc),
@@ -1234,7 +1380,16 @@ fn upsert_daily(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite::
             vram_max = CASE WHEN vram_max IS NULL THEN excluded.vram_max WHEN excluded.vram_max IS NULL THEN vram_max ELSE MAX(vram_max, excluded.vram_max) END,
             disk_temp_sum = disk_temp_sum + excluded.disk_temp_sum,
             disk_temp_cnt = disk_temp_cnt + excluded.disk_temp_cnt,
-            disk_temp_max = CASE WHEN disk_temp_max IS NULL THEN excluded.disk_temp_max WHEN excluded.disk_temp_max IS NULL THEN disk_temp_max ELSE MAX(disk_temp_max, excluded.disk_temp_max) END",
+            disk_temp_max = CASE WHEN disk_temp_max IS NULL THEN excluded.disk_temp_max WHEN excluded.disk_temp_max IS NULL THEN disk_temp_max ELSE MAX(disk_temp_max, excluded.disk_temp_max) END,
+            disk_usage_sum = disk_usage_sum + excluded.disk_usage_sum,
+            disk_usage_cnt = disk_usage_cnt + excluded.disk_usage_cnt,
+            disk_usage_max = CASE WHEN disk_usage_max IS NULL THEN excluded.disk_usage_max WHEN excluded.disk_usage_max IS NULL THEN disk_usage_max ELSE MAX(disk_usage_max, excluded.disk_usage_max) END,
+            ping_ms_sum = ping_ms_sum + excluded.ping_ms_sum,
+            ping_ms_cnt = ping_ms_cnt + excluded.ping_ms_cnt,
+            ping_ms_max = CASE WHEN ping_ms_max IS NULL THEN excluded.ping_ms_max WHEN excluded.ping_ms_max IS NULL THEN ping_ms_max ELSE MAX(ping_ms_max, excluded.ping_ms_max) END,
+            battery_sum = battery_sum + excluded.battery_sum,
+            battery_cnt = battery_cnt + excluded.battery_cnt,
+            battery_max = CASE WHEN battery_max IS NULL THEN excluded.battery_max WHEN excluded.battery_max IS NULL THEN battery_max ELSE MAX(battery_max, excluded.battery_max) END",
         params![
             p.local_date,
             p.local_month,
@@ -1269,6 +1424,15 @@ fn upsert_daily(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite::
             p.disk_temp.sum,
             p.disk_temp.cnt as i64,
             p.disk_temp.max.map(|v| v as f64),
+            p.disk_usage.sum,
+            p.disk_usage.cnt as i64,
+            p.disk_usage.max.map(|v| v as f64),
+            p.ping_ms.sum,
+            p.ping_ms.cnt as i64,
+            p.ping_ms.max.map(|v| v as f64),
+            p.battery.sum,
+            p.battery.cnt as i64,
+            p.battery.max.map(|v| v as f64),
         ],
     )?;
     Ok(())
@@ -1285,7 +1449,10 @@ fn upsert_monthly(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite
             gpu_sum, gpu_cnt, gpu_max,
             gpu_temp_sum, gpu_temp_cnt, gpu_temp_max,
             vram_sum, vram_cnt, vram_max,
-            disk_temp_sum, disk_temp_cnt, disk_temp_max
+            disk_temp_sum, disk_temp_cnt, disk_temp_max,
+            disk_usage_sum, disk_usage_cnt, disk_usage_max,
+            ping_ms_sum, ping_ms_cnt, ping_ms_max,
+            battery_sum, battery_cnt, battery_max
         ) VALUES(
             ?1, ?2, ?3, ?4, ?5,
             ?6, ?7, ?8, ?9, ?10, ?11,
@@ -1295,7 +1462,10 @@ fn upsert_monthly(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite
             ?21, ?22, ?23,
             ?24, ?25, ?26,
             ?27, ?28, ?29,
-            ?30, ?31, ?32
+            ?30, ?31, ?32,
+            ?33, ?34, ?35,
+            ?36, ?37, ?38,
+            ?39, ?40, ?41
         )
         ON CONFLICT(local_month) DO UPDATE SET
             first_ts_utc = MIN(first_ts_utc, excluded.first_ts_utc),
@@ -1327,7 +1497,16 @@ fn upsert_monthly(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite
             vram_max = CASE WHEN vram_max IS NULL THEN excluded.vram_max WHEN excluded.vram_max IS NULL THEN vram_max ELSE MAX(vram_max, excluded.vram_max) END,
             disk_temp_sum = disk_temp_sum + excluded.disk_temp_sum,
             disk_temp_cnt = disk_temp_cnt + excluded.disk_temp_cnt,
-            disk_temp_max = CASE WHEN disk_temp_max IS NULL THEN excluded.disk_temp_max WHEN excluded.disk_temp_max IS NULL THEN disk_temp_max ELSE MAX(disk_temp_max, excluded.disk_temp_max) END",
+            disk_temp_max = CASE WHEN disk_temp_max IS NULL THEN excluded.disk_temp_max WHEN excluded.disk_temp_max IS NULL THEN disk_temp_max ELSE MAX(disk_temp_max, excluded.disk_temp_max) END,
+            disk_usage_sum = disk_usage_sum + excluded.disk_usage_sum,
+            disk_usage_cnt = disk_usage_cnt + excluded.disk_usage_cnt,
+            disk_usage_max = CASE WHEN disk_usage_max IS NULL THEN excluded.disk_usage_max WHEN excluded.disk_usage_max IS NULL THEN disk_usage_max ELSE MAX(disk_usage_max, excluded.disk_usage_max) END,
+            ping_ms_sum = ping_ms_sum + excluded.ping_ms_sum,
+            ping_ms_cnt = ping_ms_cnt + excluded.ping_ms_cnt,
+            ping_ms_max = CASE WHEN ping_ms_max IS NULL THEN excluded.ping_ms_max WHEN excluded.ping_ms_max IS NULL THEN ping_ms_max ELSE MAX(ping_ms_max, excluded.ping_ms_max) END,
+            battery_sum = battery_sum + excluded.battery_sum,
+            battery_cnt = battery_cnt + excluded.battery_cnt,
+            battery_max = CASE WHEN battery_max IS NULL THEN excluded.battery_max WHEN excluded.battery_max IS NULL THEN battery_max ELSE MAX(battery_max, excluded.battery_max) END",
         params![
             p.local_month,
             p.local_year,
@@ -1361,6 +1540,15 @@ fn upsert_monthly(tx: &rusqlite::Transaction<'_>, p: &PendingMinute) -> rusqlite
             p.disk_temp.sum,
             p.disk_temp.cnt as i64,
             p.disk_temp.max.map(|v| v as f64),
+            p.disk_usage.sum,
+            p.disk_usage.cnt as i64,
+            p.disk_usage.max.map(|v| v as f64),
+            p.ping_ms.sum,
+            p.ping_ms.cnt as i64,
+            p.ping_ms.max.map(|v| v as f64),
+            p.battery.sum,
+            p.battery.cnt as i64,
+            p.battery.max.map(|v| v as f64),
         ],
     )?;
     Ok(())

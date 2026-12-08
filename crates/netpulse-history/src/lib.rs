@@ -31,6 +31,9 @@ mod tests {
                 gpu_temp: Some(48.0),
                 vram_usage: Some(35.0),
                 disk_temp: None, // missing sensor must stay None, never 0
+                disk_usage: Some(12.5),
+                ping_ms: Some(18.0),
+                battery_pct: None,
             },
             nics: vec![NicSample {
                 nic_guid: "nic-eth0".into(),
@@ -79,9 +82,13 @@ mod tests {
         assert_eq!(all.periods.len(), 2);
         assert_eq!(all.per_nic.len(), 1);
         assert_eq!(all.per_nic[0].nic_name, "Ethernet");
-        // Missing disk_temp must remain None
+        // Missing disk_temp & battery_pct must remain None
         assert_eq!(all.hardware.disk_temp.avg, None);
         assert_eq!(all.hardware.disk_temp.max, None);
+        assert_eq!(all.hardware.battery_pct.avg, None);
+        // Newly recorded disk_usage & ping_ms must aggregate cleanly
+        assert!((all.hardware.disk_usage.avg.unwrap() - 12.5).abs() < 0.01);
+        assert!((all.hardware.ping_ms.avg.unwrap() - 18.0).abs() < 0.01);
         // CPU temp only averaged over the 2 valid readings (50 and 60), ignoring None
         assert!((all.hardware.cpu_temp.avg.unwrap() - 55.0).abs() < 0.01);
         assert_eq!(all.hardware.cpu_temp.max, Some(60.0));

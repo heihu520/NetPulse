@@ -198,8 +198,8 @@ mod tests {
         assert_eq!(full.slots[1].kind, TaskbarModuleKind::TodayTraffic);
         assert!(full.slots[0].interactive_flyout);
         assert!(full.slots[1].interactive_flyout);
-        // Total width must be compact ~356 DIP
-        assert!((345.0..=368.0).contains(&full.total_width_dip), "width={}", full.total_width_dip);
+        // Total width must be ultra-compact (~339 DIP with tightened 62 DIP network slot)
+        assert!((330.0..=365.0).contains(&full.total_width_dip), "width={}", full.total_width_dip);
 
         // Zero upload forces progress ratio to 0.0
         if let TaskbarSlotContent::Network { upload_ratio, download_ratio, .. } = &full.slots[0].content {

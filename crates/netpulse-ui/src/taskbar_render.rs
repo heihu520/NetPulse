@@ -724,7 +724,7 @@ impl TaskbarPainter {
         let value_px = (val_dip * scale).clamp(11.0, 42.0);
         let unit_px = (10.0 * scale).clamp(8.5, 30.0);
         let net_px = ((val_dip - 0.5).clamp(12.0, 14.0) * scale).clamp(10.5, 40.0);
-        let net_unit_px = (10.0 * scale).clamp(8.5, 30.0);
+        let net_unit_px = (9.5 * scale).clamp(8.5, 28.0);
 
         // Real font metrics for exact optical TOP_LINE, MID_LINE, BOTTOM_LINE & baseline alignment
         let (t_lead_cjk, t_asc_cjk, _) = self.measure_font_metrics(title_px, title_w, true);
@@ -842,16 +842,23 @@ impl TaskbarPainter {
                         ink
                     };
 
-                    // Strict shared columns for BOTH top & bottom rows (zero jitter on unit/digit changes):
-                    // [arrow 8.8px] [gap 1.5px] [right-aligned tabular number] [gap 2px] [left-aligned unit]
-                    let arrow_sz = 8.8 * scale;
-                    let arrow_gap = 1.5 * scale;
-                    let unit_gap = 2.0 * scale;
-                    let unit_col_w = self.measure_gdi_text("MB/s", net_unit_px, unit_w_fw, false);
-                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w).max(20.0 * scale);
-                    let num_col_w = self
-                        .measure_gdi_text("999.9", net_px, num_w, true)
-                        .min(avail_num);
+                    // Compact shared columns for BOTH top & bottom rows:
+                    // Arrows hug the wider of the two numbers tightly (2px gap), numbers right-aligned,
+                    // units left-aligned — eliminating the dead void on short speeds like 113 B/s / 59 B/s.
+                    let arrow_sz = 8.0 * scale;
+                    let arrow_gap = 2.0 * scale;
+                    let unit_gap = 1.8 * scale;
+                    let up_unit_w = self.measure_gdi_text(upload_unit, net_unit_px, unit_w_fw, false);
+                    let dn_unit_w = self.measure_gdi_text(download_unit, net_unit_px, unit_w_fw, false);
+                    let min_unit_w = self.measure_gdi_text("B/s", net_unit_px, unit_w_fw, false);
+                    let unit_col_w = up_unit_w.max(dn_unit_w).max(min_unit_w);
+
+                    let up_num_w = self.measure_gdi_text(upload_value, net_px, num_w, true);
+                    let dn_num_w = self.measure_gdi_text(download_value, net_px, num_w, true);
+                    let min_num_w = self.measure_gdi_text("99", net_px, num_w, true);
+                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w).max(16.0 * scale);
+                    let num_col_w = up_num_w.max(dn_num_w).max(min_num_w).min(avail_num);
+
                     let content_w = arrow_sz + arrow_gap + num_col_w + unit_gap + unit_col_w;
                     let base_x = sx + ((sw - content_w) * 0.5).max(0.0);
                     let arrow_cx = base_x + arrow_sz * 0.5;
