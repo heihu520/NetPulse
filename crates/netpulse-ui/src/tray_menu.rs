@@ -748,7 +748,7 @@ impl Render for TrayMenuView {
                                                 div()
                                                     .text_size(px(10.5))
                                                     .text_color(rgb(tokens.text_muted))
-                                                    .child("v0.2.0"),
+                                                    .child(format!("v{}", crate::updater::CURRENT_VERSION)),
                                             ),
                                     ),
                             )
