@@ -49,7 +49,7 @@ impl SettingsTab {
     pub const fn label_zh(self) -> &'static str {
         match self {
             Self::Display => "显示与模块",
-            Self::Appearance => "外观与配色",
+            Self::Appearance => "任务栏外观",
             Self::Taskbar => "任务栏与托盘",
             Self::Monitoring => "监控与阈值",
             Self::Data => "数据与云同步",
@@ -60,7 +60,7 @@ impl SettingsTab {
     pub const fn icon_name(self) -> IconName {
         match self {
             Self::Display => IconName::Blocks,
-            Self::Appearance => IconName::Contrast,
+            Self::Appearance => IconName::Sparkles,
             Self::Taskbar => IconName::PanelBottom,
             Self::Monitoring => IconName::Gauge,
             Self::Data => IconName::Database,
@@ -236,31 +236,260 @@ pub fn render_settings_page(
         )
 }
 
-/// Real-time interactive taskbar strip preview reflecting muted micro-dot titles & thin bars.
+/// Renders a crisp miniature representation of any of the 10 taskbar status graphics
+/// for both the live preview strip and the 10 visual theme cards.
+fn render_mini_status_graphic(
+    style: TaskbarStyle,
+    ratio: f32,
+    accent: u32,
+    track: u32,
+    width_dip: f32,
+    history: &[f32],
+) -> Div {
+    let r = ratio.clamp(0.0, 1.0);
+    match style {
+        TaskbarStyle::PrecisionArcC2 => {
+            // 9 equidistant micro blocks arranged in a gentle symmetric shallow arc
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * 9.0).round() as usize).clamp(1, 9)
+            };
+            let mut row = div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(px(1.0));
+            for i in 0..9usize {
+                let u = (i as f32 + 0.5) / 9.0;
+                let curve = 4.0 * (u - 0.5) * (u - 0.5);
+                let lift = ((1.0 - curve) * 3.0).round();
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .h(px(2.5))
+                        .mb(px(lift))
+                        .rounded(px(0.8))
+                        .bg(rgb(if i < lit { accent } else { track })),
+                );
+            }
+            row
+        }
+        TaskbarStyle::MinimalLine | TaskbarStyle::SoftCapsule | TaskbarStyle::MonochromeBusiness => {
+            div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(2.5))
+                        .rounded_full()
+                        .bg(rgb(track))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(if r <= 0.004 { 0.0 } else { r }))
+                                .rounded_full()
+                                .bg(rgb(accent)),
+                        ),
+                )
+        }
+        TaskbarStyle::EnergyBar => {
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * 8.0).round() as usize).clamp(1, 8)
+            };
+            let mut row = div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .gap(px(1.2));
+            for i in 0..8usize {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .h(px(3.5))
+                        .rounded(px(0.8))
+                        .bg(rgb(if i < lit { accent } else { track })),
+                );
+            }
+            row
+        }
+        TaskbarStyle::PrecisionScale => {
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * 9.0).round() as usize).clamp(1, 9)
+            };
+            let mut row = div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .justify_between();
+            for i in 0..9usize {
+                let h = if i % 2 == 0 { 6.0 } else { 3.2 };
+                row = row.child(
+                    div()
+                        .w(px(1.6))
+                        .h(px(h))
+                        .rounded_full()
+                        .bg(rgb(if i < lit { accent } else { track })),
+                );
+            }
+            row
+        }
+        TaskbarStyle::PearlDots => {
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * 7.0).round() as usize).clamp(1, 7)
+            };
+            let mut row = div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .justify_between();
+            for i in 0..7usize {
+                row = row.child(
+                    div()
+                        .w(px(3.2))
+                        .h(px(3.2))
+                        .rounded_full()
+                        .bg(rgb(if i < lit { accent } else { track })),
+                );
+            }
+            row
+        }
+        TaskbarStyle::LiveTrend => {
+            let fallback: [f32; 8] = [0.28, 0.42, 0.35, 0.62, 0.54, 0.72, 0.58, r.max(0.25)];
+            let vals: Vec<f32> = if history.len() >= 4 {
+                let start = history.len().saturating_sub(10);
+                history[start..].to_vec()
+            } else {
+                fallback.to_vec()
+            };
+            let mut row = div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .gap(px(1.0));
+            for v in vals {
+                let h = (v.clamp(0.0, 1.0) * 6.5).max(1.5);
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .h(px(h))
+                        .rounded_t(px(0.8))
+                        .bg(rgb(accent)),
+                );
+            }
+            row
+        }
+        TaskbarStyle::AuroraGradient => {
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * 6.0).round() as usize).clamp(1, 6)
+            };
+            let mut row = div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(3.0))
+                        .rounded_full()
+                        .bg(rgb(track))
+                        .overflow_hidden()
+                        .flex()
+                        .children((0..6usize).map(move |i| {
+                            let c = if i < lit {
+                                // Gentle analogous brightness ramp
+                                let r_ch = (((accent >> 16) & 0xFF) as f32
+                                    + i as f32 * 8.0)
+                                    .min(255.0) as u32;
+                                let g_ch = (((accent >> 8) & 0xFF) as f32
+                                    + i as f32 * 6.0)
+                                    .min(255.0) as u32;
+                                let b_ch = ((accent & 0xFF) as f32 + i as f32 * 10.0)
+                                    .min(255.0) as u32;
+                                (r_ch << 16) | (g_ch << 8) | b_ch
+                            } else {
+                                track
+                            };
+                            div().flex_1().h_full().bg(rgb(c))
+                        })),
+                );
+            let _ = &mut row;
+            row
+        }
+        TaskbarStyle::ContinuousArc => {
+            // Smooth symmetric continuous arc preview (12 fine steps)
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * 12.0).round() as usize).clamp(1, 12)
+            };
+            let mut row = div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end();
+            for i in 0..12usize {
+                let u = (i as f32 + 0.5) / 12.0;
+                let curve = 4.0 * (u - 0.5) * (u - 0.5);
+                let lift = ((1.0 - curve) * 3.0).round();
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .h(px(2.2))
+                        .mb(px(lift))
+                        .bg(rgb(if i < lit { accent } else { track })),
+                );
+            }
+            row
+        }
+    }
+}
+
+/// Real-time interactive taskbar strip preview mirroring the exact unified 10-theme layout.
 fn render_taskbar_preview(
     settings: &NetPulseSettings,
     live: &LiveTelemetry,
     tokens: &DesignTokens,
 ) -> impl IntoElement {
     let preview_dark = crate::system_integration::taskbar_uses_dark_theme();
-    let plan = build_taskbar_layout(settings, &live.to_taskbar_telemetry(), preview_dark, 48.0);
+    let plan = build_taskbar_layout(settings, &live.to_taskbar_telemetry(), preview_dark, 46.0);
     let strip_bg = if preview_dark { 0x11151B } else { 0xDCE3EC };
-    let ink = if preview_dark { 0xF1F5F9 } else { 0x1E293B };
-    let muted_title_ink = if preview_dark { 0x9CA3AF } else { 0x526071 };
-    let unit_ink = if preview_dark { 0x94A3B8 } else { 0x526071 };
-    let track = if preview_dark { 0x2A323F } else { 0xCBD5E1 };
-    let arrow_box = if preview_dark { 0x1E2631 } else { 0xCFD8E3 };
+    let ink = if preview_dark { 0xF2F5F9 } else { 0x141A22 };
+    let muted_title_ink = if preview_dark { 0x9CA5B3 } else { 0x525E6C };
+    let unit_ink = if preview_dark { 0x9AA4B2 } else { 0x526071 };
+    let track = if preview_dark { 0x2B3340 } else { 0xC4CEDB };
+    let div_c = if preview_dark { 0xFFFFFF22 } else { 0x0000001D };
+    let cap_bg = if preview_dark { 0xFFFFFF12 } else { 0x0000000D };
 
     let mut strip = div()
-        .px_3()
-        .py_2()
+        .h(px(46.0))
+        .px(px(10.0))
         .rounded(px(8.0))
         .bg(rgb(strip_bg))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .items_center()
-        .gap(px(settings.display.module_gap_dip.clamp(4.0, 18.0)))
+        .gap(px(plan.gap_dip))
         .overflow_hidden();
 
     let weight = if settings.display.font_weight >= 800 {
@@ -270,12 +499,127 @@ fn render_taskbar_preview(
     } else {
         FontWeight::SEMIBOLD
     };
-    let hw_bar_w = plan.hw_bar_width_dip;
-    let net_bar_w = plan.net_bar_width_dip;
-    let bar_h = plan.progress_height_dip.clamp(1.5, 4.0);
+    let gw = plan.status_graphic_width_dip;
 
-    for slot in &plan.slots {
+    for (idx, slot) in plan.slots.iter().enumerate() {
+        if plan.show_dividers && idx > 0 && plan.style != TaskbarStyle::SoftCapsule {
+            strip = strip.child(
+                div()
+                    .w(px(1.0))
+                    .h(px(26.0))
+                    .flex_shrink_0()
+                    .bg(rgba(div_c)),
+            );
+        }
+
+        let is_cap = plan.style == TaskbarStyle::SoftCapsule;
+
         match &slot.content {
+            netpulse_core::TaskbarSlotContent::Network {
+                upload_value,
+                upload_unit,
+                upload_rgb,
+                download_value,
+                download_unit,
+                download_rgb,
+                alert,
+                ..
+            } => {
+                let up_vc = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                    *upload_rgb
+                } else {
+                    ink
+                };
+                let dn_vc = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                    *download_rgb
+                } else {
+                    ink
+                };
+                strip = strip.child(
+                    div()
+                        .w(px(slot.width_dip))
+                        .h(px(36.0))
+                        .flex_shrink_0()
+                        .when(is_cap, |d| {
+                            d.px(px(3.0))
+                                .rounded(px(5.0))
+                                .bg(rgba(cap_bg))
+                                .border_1()
+                                .border_color(rgba(div_c))
+                        })
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .child(preview_net_line("↑", upload_value, upload_unit, *upload_rgb, up_vc, unit_ink, weight))
+                        .child(preview_net_line("↓", download_value, download_unit, *download_rgb, dn_vc, unit_ink, weight)),
+                );
+            }
+            netpulse_core::TaskbarSlotContent::TodayTraffic {
+                title,
+                value,
+                unit,
+                accent_rgb,
+                alert,
+            } => {
+                let tc = if plan.muted_titles && *alert == AlertLevel::Normal {
+                    muted_title_ink
+                } else {
+                    *accent_rgb
+                };
+                let vc = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                    *accent_rgb
+                } else {
+                    ink
+                };
+                strip = strip.child(
+                    div()
+                        .w(px(slot.width_dip))
+                        .h(px(36.0))
+                        .flex_shrink_0()
+                        .when(is_cap, |d| {
+                            d.px(px(3.0))
+                                .rounded(px(5.0))
+                                .bg(rgba(cap_bg))
+                                .border_1()
+                                .border_color(rgba(div_c))
+                        })
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .line_height(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tc))
+                                .whitespace_nowrap()
+                                .child(*title),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(1.5))
+                                .whitespace_nowrap()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .line_height(px(14.0))
+                                        .font_weight(weight)
+                                        .text_color(rgb(vc))
+                                        .child(value.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(unit_ink))
+                                        .child(*unit),
+                                ),
+                        ),
+                );
+            }
             netpulse_core::TaskbarSlotContent::Hardware {
                 title,
                 value,
@@ -283,244 +627,74 @@ fn render_taskbar_preview(
                 ratio,
                 accent_rgb,
                 alert,
+                history,
             } => {
-                let use_muted = plan.muted_titles && *alert == AlertLevel::Normal;
-                let title_c = if use_muted {
+                let tc = if plan.muted_titles && *alert == AlertLevel::Normal {
                     muted_title_ink
                 } else {
                     *accent_rgb
                 };
-                let val_c = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                let vc = if *alert != AlertLevel::Normal || plan.colored_numbers {
                     *accent_rgb
                 } else {
                     ink
                 };
-
-                if plan.style == TaskbarStyle::SingleLine {
-                    strip = strip.child(
-                        div()
-                            .w(px(slot.width_dip))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(2.5))
-                            .when(use_muted, |d| {
-                                d.child(
-                                    div()
-                                        .w(px(3.5))
-                                        .h(px(3.5))
-                                        .rounded_full()
-                                        .bg(rgb(*accent_rgb)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(title_c))
-                                    .child(*title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(weight)
-                                    .text_color(rgb(val_c))
-                                    .child(value.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(9.0))
-                                    .text_color(rgb(unit_ink))
-                                    .child(*unit),
-                            ),
-                    );
-                } else {
-                    let show_bar = plan.style != TaskbarStyle::MinimalTwoLine;
-                    let title_row = div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(3.0))
-                        .whitespace_nowrap()
-                        .when(use_muted, |d| {
-                            d.child(
-                                div()
-                                    .w(px(3.5))
-                                    .h(px(3.5))
-                                    .rounded_full()
-                                    .bg(rgb(*accent_rgb)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_size(px(
-                                    (settings.display.font_size_dip * 0.78).clamp(8.0, 11.0),
-                                ))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(title_c))
-                                .child(*title),
-                        );
-
-                    let mut col = div()
+                strip = strip.child(
+                    div()
                         .w(px(slot.width_dip))
+                        .h(px(36.0))
                         .flex_shrink_0()
+                        .when(is_cap, |d| {
+                            d.px(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(rgba(cap_bg))
+                                .border_1()
+                                .border_color(rgba(div_c))
+                        })
                         .flex()
                         .flex_col()
+                        .justify_between()
                         .items_center()
-                        .gap(px(1.5))
-                        .child(title_row)
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .line_height(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tc))
+                                .whitespace_nowrap()
+                                .child(*title),
+                        )
                         .child(
                             div()
                                 .flex()
-                                .justify_center()
                                 .items_baseline()
-                                .whitespace_nowrap()
                                 .gap(px(1.0))
+                                .whitespace_nowrap()
                                 .child(
                                     div()
-                                        .text_size(px(if show_bar {
-                                            (settings.display.font_size_dip * 1.05).clamp(9.5, 14.5)
-                                        } else {
-                                            (settings.display.font_size_dip * 1.15)
-                                                .clamp(10.5, 15.0)
-                                        }))
+                                        .text_size(px(12.5))
+                                        .line_height(px(13.5))
                                         .font_weight(weight)
-                                        .text_color(rgb(val_c))
+                                        .text_color(rgb(vc))
                                         .child(value.clone()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(
-                                            (settings.display.font_size_dip * 0.74)
-                                                .clamp(7.5, 10.5),
-                                        ))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(9.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(unit_ink))
                                         .child(*unit),
                                 ),
-                        );
-                    if show_bar {
-                        col = col.child(
-                            div()
-                                .w(px(hw_bar_w.min(slot.width_dip)))
-                                .h(px(bar_h))
-                                .rounded_full()
-                                .bg(rgb(track))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(if *ratio <= 0.002 {
-                                            0.0
-                                        } else {
-                                            ratio.clamp(0.0, 1.0)
-                                        }))
-                                        .rounded_full()
-                                        .bg(rgb(*accent_rgb)),
-                                ),
-                        );
-                    }
-                    strip = strip.child(col);
-                }
-            }
-            netpulse_core::TaskbarSlotContent::StackedPair { top, bottom } => {
-                let mut pair = div()
-                    .w(px(slot.width_dip))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(preview_stacked_row(
-                        top,
-                        ink,
-                        muted_title_ink,
-                        plan.muted_titles,
-                        plan.colored_numbers,
-                        weight,
-                    ));
-                if let Some(b) = bottom {
-                    pair = pair.child(preview_stacked_row(
-                        b,
-                        ink,
-                        muted_title_ink,
-                        plan.muted_titles,
-                        plan.colored_numbers,
-                        weight,
-                    ));
-                }
-                strip = strip.child(pair);
-            }
-            netpulse_core::TaskbarSlotContent::Network {
-                upload_value,
-                upload_unit,
-                upload_ratio,
-                upload_rgb,
-                download_value,
-                download_unit,
-                download_ratio,
-                download_rgb,
-                ..
-            } => {
-                if plan.style == TaskbarStyle::SingleLine {
-                    strip = strip.child(
-                        div()
-                            .w(px(slot.width_dip))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_baseline()
-                            .justify_between()
-                            .gap_2()
-                            .text_size(px(10.5))
-                            .font_weight(weight)
-                            .child(
-                                div()
-                                    .text_color(rgb(*upload_rgb))
-                                    .child(format!("↑{upload_value}{upload_unit}")),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(*download_rgb))
-                                    .child(format!("↓{download_value}{download_unit}")),
-                            ),
-                    );
-                } else {
-                    strip = strip.child(
-                        div()
-                            .w(px(slot.width_dip))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.5))
-                            .child(preview_net_row(
-                                "↑",
-                                upload_value,
-                                upload_unit,
-                                *upload_ratio,
-                                *upload_rgb,
-                                ink,
-                                unit_ink,
-                                arrow_box,
-                                track,
-                                net_bar_w,
-                                bar_h,
-                                weight,
-                            ))
-                            .child(preview_net_row(
-                                "↓",
-                                download_value,
-                                download_unit,
-                                *download_ratio,
-                                *download_rgb,
-                                ink,
-                                unit_ink,
-                                arrow_box,
-                                track,
-                                net_bar_w,
-                                bar_h,
-                                weight,
-                            )),
-                    );
-                }
+                        )
+                        .child(render_mini_status_graphic(
+                            plan.style,
+                            *ratio,
+                            *accent_rgb,
+                            track,
+                            gw.min(slot.width_dip - 4.0),
+                            history,
+                        )),
+                );
             }
         }
     }
@@ -553,7 +727,7 @@ fn render_taskbar_preview(
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(tokens.text_primary))
-                                .child("任务栏实时预览"),
+                                .child(format!("任务栏实时预览 · {}", plan.style.label_zh())),
                         ),
                 )
                 .child(
@@ -561,149 +735,57 @@ fn render_taskbar_preview(
                         .text_size(px(11.0))
                         .text_color(rgb(tokens.text_secondary))
                         .child(format!(
-                            "当前总宽约 {:.0} DIP · 独立跟随系统任务栏明暗",
-                            plan.total_width_dip
+                            "总宽 {:.0} px · 配色 {} · 切换主题零位移",
+                            plan.total_width_dip,
+                            settings.display.color_preset.label_zh()
                         )),
                 ),
         )
         .child(strip)
 }
 
-fn preview_stacked_row(
-    item: &netpulse_core::MetricItemModel,
-    ink: u32,
-    muted_title_ink: u32,
-    muted_titles: bool,
-    colored_nums: bool,
-    weight: FontWeight,
-) -> Div {
-    let use_muted = muted_titles && item.alert == AlertLevel::Normal;
-    let tc = if use_muted {
-        muted_title_ink
-    } else {
-        item.accent_rgb
-    };
-    let vc = if item.alert != AlertLevel::Normal || colored_nums {
-        item.accent_rgb
-    } else {
-        ink
-    };
-    div()
-        .w_full()
-        .flex()
-        .justify_between()
-        .items_center()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.5))
-                .when(use_muted, |d| {
-                    d.child(
-                        div()
-                            .w(px(3.0))
-                            .h(px(3.0))
-                            .rounded_full()
-                            .bg(rgb(item.accent_rgb)),
-                    )
-                })
-                .child(
-                    div()
-                        .text_size(px(9.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(tc))
-                        .child(item.title),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(10.0))
-                .font_weight(weight)
-                .text_color(rgb(vc))
-                .child(format!("{}{}", item.value, item.unit)),
-        )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn preview_net_row(
+fn preview_net_line(
     arrow: &'static str,
     val: &str,
     unit: &str,
-    ratio: f32,
-    accent: u32,
-    ink: u32,
-    unit_ink: u32,
-    arrow_box: u32,
-    track: u32,
-    bar_width_dip: f32,
-    bar_h: f32,
+    arrow_rgb: u32,
+    val_rgb: u32,
+    unit_rgb: u32,
     weight: FontWeight,
 ) -> Div {
     div()
+        .w_full()
         .flex()
-        .items_center()
-        .gap(px(3.5))
+        .items_baseline()
+        .gap(px(2.0))
+        .whitespace_nowrap()
         .child(
             div()
-                .w(px(13.5))
-                .h(px(13.5))
-                .rounded(px(3.5))
-                .bg(rgb(arrow_box))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(9.0))
+                .w(px(10.0))
+                .flex_shrink_0()
+                .text_size(px(10.5))
                 .font_weight(FontWeight::BOLD)
-                .text_color(rgb(accent))
+                .text_color(rgb(arrow_rgb))
                 .child(arrow),
         )
         .child(
             div()
                 .flex_1()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(1.5))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .items_baseline()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(weight)
-                                .text_color(rgb(ink))
-                                .child(val.to_string()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(8.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(unit_ink))
-                                .child(unit.to_string()),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(bar_width_dip))
-                        .h(px(bar_h))
-                        .rounded_full()
-                        .bg(rgb(track))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(if ratio <= 0.002 {
-                                    0.0
-                                } else {
-                                    ratio.clamp(0.0, 1.0)
-                                }))
-                                .rounded_full()
-                                .bg(rgb(accent)),
-                        ),
-                ),
+                .text_right()
+                .text_size(px(11.5))
+                .line_height(px(13.0))
+                .font_weight(weight)
+                .text_color(rgb(val_rgb))
+                .child(val.to_string()),
+        )
+        .child(
+            div()
+                .w(px(24.0))
+                .flex_shrink_0()
+                .text_size(px(9.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(unit_rgb))
+                .child(unit.to_string()),
         )
 }
 
@@ -714,12 +796,13 @@ fn render_tab_display(
 ) -> impl IntoElement {
     let mut list_card = div()
         .w_full()
+        .min_w_0()
         .px(px(16.0))
         .py(px(12.0))
         .rounded(px(8.0))
-        .bg(rgb(tokens.card_bg))
+        .bg(rgba(tokens.card_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .flex_col()
         .gap_1()
@@ -905,6 +988,10 @@ fn render_tab_appearance(
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
+    let cur_pal = ColorPalette::for_preset(settings.display.color_preset, tokens.dark);
+    let preview_track = if tokens.dark { 0x353D49 } else { 0xCBD5E1 };
+    let preview_bar_bg = if tokens.dark { 0x11151BE6 } else { 0xE2E8F0E6 };
+
     let mut theme_seg = segmented_group(tokens);
     for t in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
         theme_seg = theme_seg.child(seg_item(
@@ -921,28 +1008,162 @@ fn render_tab_appearance(
         ));
     }
 
-    let mut style_seg = segmented_group(tokens);
-    for st in [
-        TaskbarStyle::Dashboard,
-        TaskbarStyle::MinimalTwoLine,
-        TaskbarStyle::Stacked2xN,
-        TaskbarStyle::SingleLine,
-    ] {
-        style_seg = style_seg.child(seg_item(
-            ("app-style", st as usize),
-            taskbar_style_label_zh(st),
-            settings.display.style == st,
-            tokens,
-            cx.listener(move |this, _, _, cx| {
-                this.runtime.update_settings(|s| {
-                    // Turnkey 1-click preset: sets harmonious font size, weight, spacing & bars!
-                    s.display.apply_style_preset(st);
-                });
-                cx.notify();
-            }),
-        ));
+    // 10 Visual Theme Preview Cards (unified zero-shift layout engine)
+    let mut style_grid = div().w_full().flex().flex_wrap().gap(px(8.0));
+    for st in TaskbarStyle::ALL {
+        let active = settings.display.style == st;
+        let is_cap = st == TaskbarStyle::SoftCapsule;
+        let is_mono = st == TaskbarStyle::MonochromeBusiness;
+        let sample_accent = if is_mono {
+            if tokens.dark { 0xC8D1DC } else { 0x475569 }
+        } else {
+            cur_pal.cpu
+        };
+        let sample_accent2 = if is_mono {
+            if tokens.dark { 0xC8D1DC } else { 0x475569 }
+        } else {
+            cur_pal.memory
+        };
+
+        let sample_tile = |name: &'static str, val: &'static str, ratio: f32, accent: u32| {
+            let mut tile = div()
+                .w(px(52.0))
+                .h(px(40.0))
+                .px(px(3.0))
+                .py(px(2.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_between();
+            if is_cap {
+                tile = tile
+                    .rounded(px(5.0))
+                    .bg(rgba(if tokens.dark { 0xFFFFFF12 } else { 0x0F172A0E }))
+                    .border_1()
+                    .border_color(rgba(if tokens.dark { 0xFFFFFF18 } else { 0x0F172A14 }));
+            }
+            tile.child(
+                div()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(11.0))
+                    .text_color(rgb(if tokens.dark { 0x9CA7B5 } else { 0x526071 }))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::BOLD)
+                    .line_height(px(13.0))
+                    .text_color(rgb(if tokens.dark { 0xF3F6FA } else { 0x0F172A }))
+                    .child(val),
+            )
+            .child(render_mini_status_graphic(
+                st,
+                ratio,
+                accent,
+                preview_track,
+                40.0,
+                &[],
+            ))
+        };
+
+        style_grid = style_grid.child(
+            div()
+                .id(("app-style-card", st as usize))
+                .w(px(196.0))
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(rgba(if active {
+                    tokens.nav_active_bg_rgba
+                } else {
+                    tokens.surface_subtle_rgba
+                }))
+                .border_1()
+                .border_color(if active {
+                    rgb(tokens.accent)
+                } else {
+                    rgba(tokens.border_subtle_rgba)
+                })
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.apply_style_preset(st);
+                    });
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(46.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(preview_bar_bg))
+                        .border_1()
+                        .border_color(rgba(tokens.border_subtle_rgba))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .child(sample_tile("CPU", "42%", 0.64, sample_accent))
+                        .when(!is_cap, |d| {
+                            d.child(
+                                div()
+                                    .w(px(1.0))
+                                    .h(px(24.0))
+                                    .bg(rgba(if tokens.dark { 0xFFFFFF1C } else { 0x0F172A18 })),
+                            )
+                        })
+                        .child(sample_tile("内存", "68%", 0.72, sample_accent2)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(if active {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_secondary
+                                }))
+                                .child(taskbar_style_label_zh(st)),
+                        )
+                        .when(active, |d| {
+                            d.child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(tokens.accent))
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x0B0E12))
+                                    .child("使用中"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .line_height(px(14.0))
+                        .text_color(rgb(tokens.text_muted))
+                        .child(st.desc_zh()),
+                ),
+        );
     }
 
+    // 8 Independent Color Themes (decoupled from the 10 display styles)
     let mut preset_opts = div().flex().flex_wrap().gap_2();
     for preset in ColorPreset::ALL {
         let active = settings.display.color_preset == preset;
@@ -1003,7 +1224,7 @@ fn render_tab_appearance(
 
     let mut density_seg = segmented_group(tokens);
     for (d, label) in [
-        (LayoutDensity::Compact, "极紧"),
+        (LayoutDensity::Compact, "紧凑"),
         (LayoutDensity::Standard, "标准"),
         (LayoutDensity::Relaxed, "舒展"),
     ] {
@@ -1022,7 +1243,7 @@ fn render_tab_appearance(
     }
 
     let mut weight_seg = segmented_group(tokens);
-    for (w, label) in [(600u16, "半粗"), (700, "标准加粗"), (800, "特粗")] {
+    for (w, label) in [(600u16, "半粗 600"), (700, "标准加粗 700"), (800, "特粗 800")] {
         weight_seg = weight_seg.child(seg_item(
             ("app-fw", w as usize),
             label,
@@ -1037,38 +1258,177 @@ fn render_tab_appearance(
         ));
     }
 
+    // Inline module visibility & ordering right inside 任务栏外观
+    let mod_len = settings.display.modules.len();
+    let mut quick_mods = div().w_full().flex().flex_wrap().gap(px(6.0));
+    for (idx, m) in settings.display.modules.iter().enumerate() {
+        let kind = m.kind;
+        let enabled = m.enabled;
+        quick_mods = quick_mods.child(
+            div()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(rgba(if enabled {
+                    tokens.nav_active_bg_rgba
+                } else {
+                    tokens.surface_subtle_rgba
+                }))
+                .border_1()
+                .border_color(if enabled {
+                    rgb(tokens.accent)
+                } else {
+                    rgba(tokens.border_subtle_rgba)
+                })
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .id(("app-mod-tog", idx))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.runtime.update_settings(|s| {
+                                if let Some(item) = s.display.modules.iter_mut().find(|x| x.kind == kind) {
+                                    item.enabled = !item.enabled;
+                                }
+                            });
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(rgb(if enabled {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_muted
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(if enabled {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if enabled {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_muted
+                                }))
+                                .child(kind.label_zh()),
+                        ),
+                )
+                .when(idx > 0, |d| {
+                    d.child(
+                        div()
+                            .id(("app-mod-l", idx))
+                            .px(px(3.0))
+                            .text_size(px(10.5))
+                            .text_color(rgb(tokens.text_muted))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.runtime.update_settings(|s| {
+                                    if idx > 0 && idx < s.display.modules.len() {
+                                        s.display.modules.swap(idx, idx - 1);
+                                    }
+                                });
+                                cx.notify();
+                            }))
+                            .child("◀"),
+                    )
+                })
+                .when(idx + 1 < mod_len, |d| {
+                    d.child(
+                        div()
+                            .id(("app-mod-r", idx))
+                            .px(px(3.0))
+                            .text_size(px(10.5))
+                            .text_color(rgb(tokens.text_muted))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.runtime.update_settings(|s| {
+                                    if idx + 1 < s.display.modules.len() {
+                                        s.display.modules.swap(idx, idx + 1);
+                                    }
+                                });
+                                cx.notify();
+                            }))
+                            .child("▶"),
+                    )
+                }),
+        );
+    }
+
     let mut root = div()
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(argus_setting_card(
-            IconName::Contrast,
-            "主窗口主题",
-            "原生 Windows 11 高透亚克力毛玻璃（任务栏组件独立跟随系统任务栏明暗）",
-            theme_seg,
-            tokens,
-        ))
-        .child(argus_setting_card(
+        .child(argus_setting_block(
             IconName::LayoutGrid,
-            "任务栏一键风格预设",
-            "内置 4 套精调排版比例（自动同步最佳字号、间距与对齐参数，无需手动微调）",
-            style_seg,
+            "任务栏显示风格（10 套统一布局主题）",
+            "全部主题共用同一套高精度基准网格，切换仅更新状态图形与装饰，零位移不抖动",
+            style_grid,
             tokens,
         ))
         .child(argus_setting_block(
             IconName::Sparkles,
-            "监控配色方案",
-            "6 套深浅自适应柔和色板（仅在超阈值告警时高亮琥珀/绯红）",
+            "独立配色系统（8 套深浅自适应色板）",
+            "与显示风格完全解耦，可自由组合；异常告警时自动高亮琥珀/绯红",
             preset_opts,
             tokens,
         ))
         .child(argus_setting_card(
+            IconName::Contrast,
+            "主题模式（深色 / 浅色 / 跟随系统）",
+            "自动适配主窗口原生云母玻璃与任务栏文字、分隔线及状态条对比度",
+            theme_seg,
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::SlidersHorizontal,
+            "模块间细分隔线",
+            "在相邻监控模块间绘制低对比度 1px 细竖线，增强区域层次感（支持关闭）",
+            toggle_switch(
+                "sw-dividers",
+                settings.display.show_dividers,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.show_dividers = !s.display.show_dividers;
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::Type,
+            "任务栏数字字重",
+            "默认 700（标准加粗），配合等宽数字特性防止实时变化抖动",
+            weight_seg,
+            tokens,
+        ))
+        .child(argus_setting_card(
             IconName::Layers,
-            "任务栏布局密度",
-            "一键切换紧凑、标准（推荐）或舒展排版尺寸",
+            "布局间距与紧凑度",
+            "默认「标准」（约 356px 紧凑宽度），可按需切换紧凑或舒展间距",
             density_seg,
+            tokens,
+        ))
+        .child(argus_setting_block(
+            IconName::Blocks,
+            "任务栏展示指标与排序",
+            "点击芯片切换显示/隐藏，点击 ◀ / ▶ 调整左右排列顺序，实时同步至任务栏",
+            quick_mods,
             tokens,
         ))
         .child(
@@ -1111,7 +1471,7 @@ fn render_tab_appearance(
                                     div()
                                         .text_size(px(11.0))
                                         .text_color(rgb(tokens.text_muted))
-                                        .child("展开后可精细调节字号、字重、模块宽距、进度条长度与标题样式"),
+                                        .child("微调字号、模块宽度、间距、35px 状态图形宽度与底板透明度"),
                                 ),
                         ),
                 )
@@ -1122,15 +1482,18 @@ fn render_tab_appearance(
                         .gap(px(8.0))
                         .child(fluent_button(
                             "app-reset-preset",
-                            "一键恢复精致默认",
+                            "恢复默认外观",
                             false,
                             false,
                             tokens,
                             cx.listener(|this, _, _, cx| {
                                 this.runtime.update_settings(|s| {
-                                    let st = s.display.style;
-                                    s.display.apply_style_preset(st);
+                                    s.display.reset_taskbar_defaults();
                                 });
+                                this.status_toast = Some(
+                                    "已恢复任务栏默认外观（精密分段弧 C2 · 经典多彩 · 标准 356px 布局）"
+                                        .to_string(),
+                                );
                                 cx.notify();
                             }),
                         ))
@@ -1151,8 +1514,8 @@ fn render_tab_appearance(
         root = root
             .child(argus_setting_card(
                 IconName::Sparkles,
-                "柔和中性标题 + 彩点",
-                "推荐开启：标题使用低干扰中性灰并配精致彩点，告别刺眼霓虹字",
+                "低干扰中性指标标题",
+                "开启后硬件标题使用低对比中性色，突出加粗实时数值与底部状态图形",
                 toggle_switch(
                     "sw-muted-titles",
                     settings.display.muted_titles,
@@ -1169,7 +1532,7 @@ fn render_tab_appearance(
             .child(argus_setting_card(
                 IconName::Eye,
                 "任务栏数值彩色显示",
-                "开启后数字同步采用指标色；关闭则保持高对比纯白/深灰数字",
+                "开启后数字同步采用指标主题色；关闭则保持高对比纯白/深灰数字",
                 toggle_switch(
                     "sw-color-num",
                     settings.display.colored_numbers,
@@ -1202,31 +1565,24 @@ fn render_tab_appearance(
             ))
             .child(argus_setting_card(
                 IconName::Type,
-                "任务栏数字字重",
-                "推荐 700（标准加粗），兼顾无衬线数字清晰度与呼吸感",
-                weight_seg,
-                tokens,
-            ))
-            .child(argus_setting_card(
-                IconName::Type,
-                "任务栏字号",
-                "调整任务栏数值与标题整体基准字号（9.0 ~ 13.5 DIP）",
+                "数值基准字号",
+                "指标数值字号（推荐 13.0 ~ 14.0 DIP，清晰易读且不拥挤）",
                 fluent_slider(
                     "sl-fontsize",
-                    (settings.display.font_size_dip - 9.0) / 4.5,
+                    (settings.display.font_size_dip - 12.5) / 2.0,
                     format!("{:.1} DIP", settings.display.font_size_dip),
                     tokens,
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.font_size_dip =
-                                (s.display.font_size_dip - 0.5).clamp(9.0, 13.5);
+                                (s.display.font_size_dip - 0.5).clamp(12.5, 14.5);
                         });
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.font_size_dip =
-                                (s.display.font_size_dip + 0.5).clamp(9.0, 13.5);
+                                (s.display.font_size_dip + 0.5).clamp(12.5, 14.5);
                         });
                         cx.notify();
                     }),
@@ -1235,24 +1591,24 @@ fn render_tab_appearance(
             ))
             .child(argus_setting_card(
                 IconName::PanelBottom,
-                "模块宽度",
-                "单个硬件监控槽位基准宽度（30 ~ 60 DIP）",
+                "硬件模块等宽尺寸",
+                "CPU / 内存 / GPU / 温度等同类硬件模块的统一槽位宽度（默认 44 DIP）",
                 fluent_slider(
                     "sl-modw",
-                    (settings.display.module_width_dip - 30.0) / 30.0,
+                    (settings.display.module_width_dip - 38.0) / 22.0,
                     format!("{:.0} DIP", settings.display.module_width_dip),
                     tokens,
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.module_width_dip =
-                                (s.display.module_width_dip - 2.0).clamp(30.0, 60.0);
+                                (s.display.module_width_dip - 2.0).clamp(38.0, 60.0);
                         });
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.module_width_dip =
-                                (s.display.module_width_dip + 2.0).clamp(30.0, 60.0);
+                                (s.display.module_width_dip + 2.0).clamp(38.0, 60.0);
                         });
                         cx.notify();
                     }),
@@ -1262,23 +1618,23 @@ fn render_tab_appearance(
             .child(argus_setting_card(
                 IconName::PanelBottom,
                 "模块间距",
-                "相邻监控模块之间的留白宽度（0 ~ 16 DIP）",
+                "相邻监控模块之间的视觉留白（默认 7 DIP）",
                 fluent_slider(
                     "sl-gap",
-                    settings.display.module_gap_dip / 16.0,
+                    (settings.display.module_gap_dip - 3.0) / 11.0,
                     format!("{:.0} DIP", settings.display.module_gap_dip),
                     tokens,
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.module_gap_dip =
-                                (s.display.module_gap_dip - 1.0).clamp(0.0, 16.0);
+                                (s.display.module_gap_dip - 1.0).clamp(3.0, 14.0);
                         });
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.module_gap_dip =
-                                (s.display.module_gap_dip + 1.0).clamp(0.0, 16.0);
+                                (s.display.module_gap_dip + 1.0).clamp(3.0, 14.0);
                         });
                         cx.notify();
                     }),
@@ -1287,50 +1643,24 @@ fn render_tab_appearance(
             ))
             .child(argus_setting_card(
                 IconName::Gauge,
-                "硬件进度条长度",
-                "底部纤细进度条横向长度（建议 24 ~ 30 DIP）",
+                "状态图形宽度",
+                "底部弧形/刻度/进度条/趋势曲线统一横向宽度（默认 35 DIP）",
                 fluent_slider(
                     "sl-hwbar",
-                    (settings.display.hw_bar_width_dip - 20.0) / 20.0,
+                    (settings.display.hw_bar_width_dip - 30.0) / 12.0,
                     format!("{:.0} DIP", settings.display.hw_bar_width_dip),
                     tokens,
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.hw_bar_width_dip =
-                                (s.display.hw_bar_width_dip - 2.0).clamp(20.0, 40.0);
+                                (s.display.hw_bar_width_dip - 1.0).clamp(30.0, 42.0);
                         });
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.runtime.update_settings(|s| {
                             s.display.hw_bar_width_dip =
-                                (s.display.hw_bar_width_dip + 2.0).clamp(20.0, 40.0);
-                        });
-                        cx.notify();
-                    }),
-                ),
-                tokens,
-            ))
-            .child(argus_setting_card(
-                IconName::ArrowUpDown,
-                "网络进度条长度",
-                "上传与下载进度条等宽长度（建议 44 ~ 54 DIP）",
-                fluent_slider(
-                    "sl-netbar",
-                    (settings.display.net_bar_width_dip - 36.0) / 28.0,
-                    format!("{:.0} DIP", settings.display.net_bar_width_dip),
-                    tokens,
-                    cx.listener(|this, _, _, cx| {
-                        this.runtime.update_settings(|s| {
-                            s.display.net_bar_width_dip =
-                                (s.display.net_bar_width_dip - 2.0).clamp(36.0, 64.0);
-                        });
-                        cx.notify();
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        this.runtime.update_settings(|s| {
-                            s.display.net_bar_width_dip =
-                                (s.display.net_bar_width_dip + 2.0).clamp(36.0, 64.0);
+                                (s.display.hw_bar_width_dip + 1.0).clamp(30.0, 42.0);
                         });
                         cx.notify();
                     }),
@@ -1412,7 +1742,7 @@ fn render_tab_taskbar(
     }
 
     let mut anchor_seg = segmented_group(tokens);
-    for a in [TaskbarAnchor::TrayLeft, TaskbarAnchor::StartLeft] {
+    for a in [TaskbarAnchor::StartLeft, TaskbarAnchor::TrayLeft] {
         anchor_seg = anchor_seg.child(seg_item(
             ("tb-anchor", a as usize),
             anchor_label_zh(a),
@@ -1427,6 +1757,39 @@ fn render_tab_taskbar(
             }),
         ));
     }
+
+    // Quick taskbar displayed modules adjustment card (Screenshot 1 fix)
+    let mut tb_module_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+    for (idx, m) in settings.display.modules.iter().enumerate() {
+        let kind = m.kind;
+        let enabled = m.enabled;
+        tb_module_chips = tb_module_chips.child(fluent_button(
+            ("tb-quick-mod", idx),
+            &format!("{}{}", if enabled { "✓ " } else { "" }, kind.label_zh()),
+            enabled,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    if let Some(item) = s.display.modules.iter_mut().find(|x| x.kind == kind) {
+                        item.enabled = !item.enabled;
+                    }
+                });
+                cx.notify();
+            }),
+        ));
+    }
+    tb_module_chips = tb_module_chips.child(fluent_button(
+        "tb-goto-appearance",
+        "任务栏 10 套主题与配色 →",
+        false,
+        false,
+        tokens,
+        cx.listener(|this, _, _, cx| {
+            this.settings_tab = SettingsTab::Appearance;
+            cx.notify();
+        }),
+    ));
 
     let mut tray_style_seg = segmented_group(tokens);
     for st in [
@@ -1544,7 +1907,7 @@ fn render_tab_taskbar(
         .child(argus_setting_card(
             IconName::Pin,
             "任务栏停靠位置",
-            "停靠在系统托盘左侧或开始菜单左侧空白区域",
+            "默认停靠任务栏左侧（开始菜单旁），也可切换至系统托盘左侧",
             anchor_seg,
             tokens,
         ))
@@ -1604,6 +1967,13 @@ fn render_tab_taskbar(
                     cx.notify();
                 }),
             ),
+            tokens,
+        ))
+        .child(argus_setting_block(
+            IconName::Blocks,
+            "任务栏展示指标快捷调节",
+            "点击直接开关任务栏显示的各项监控指标，即时生效；完整主题与排序可前往「任务栏外观」",
+            tb_module_chips,
             tokens,
         ))
         .child(render_tray_live_preview_card(settings, live, tokens, cx))

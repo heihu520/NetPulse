@@ -219,11 +219,11 @@ pub fn render_history_page(
 
 fn control_group(tokens: &DesignTokens) -> Div {
     div()
-        .p(px(3.0))
-        .rounded(px(CTRL_RADIUS))
-        .bg(rgb(tokens.surface_subtle))
+        .p(px(2.5))
+        .rounded(px(7.0))
+        .bg(rgba(tokens.seg_bg_rgba))
         .border_1()
-        .border_color(rgb(tokens.border_subtle))
+        .border_color(rgba(tokens.border_subtle_rgba))
         .flex()
         .items_center()
         .gap(px(2.0))
@@ -972,17 +972,16 @@ fn render_collapsible_table(
 ) -> impl IntoElement {
     let expanded = this.history_table_expanded;
 
-    let mut gran_bar = control_group(tokens);
+    let mut gran_bar = segmented_group(tokens);
     for (g, label) in [
         (PeriodGranularity::Day, "按日"),
         (PeriodGranularity::Month, "按月"),
         (PeriodGranularity::Year, "按年"),
     ] {
-        gran_bar = gran_bar.child(fluent_button(
+        gran_bar = gran_bar.child(seg_item(
             ("hist-gran", g as usize),
             label,
             this.history_granularity == g,
-            false,
             tokens,
             cx.listener(move |this, _, _, cx| {
                 this.history_granularity = g;
@@ -1036,22 +1035,38 @@ fn render_collapsible_table(
             for row in summary.periods.iter().take(31) {
                 card = card.child(
                     div()
+                        .w_full()
                         .flex()
                         .justify_between()
                         .items_center()
-                        .py_2()
+                        .py(px(8.0))
                         .border_b_1()
-                        .border_color(rgb(tokens.border_subtle))
-                        .text_size(px(12.0))
+                        .border_color(rgba(tokens.border_subtle_rgba))
+                        .text_size(px(12.5))
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(tokens.text_primary))
-                                .child(row.period.clone()),
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .w(px(3.0))
+                                        .h(px(14.0))
+                                        .rounded_full()
+                                        .bg(rgb(tokens.accent)),
+                                )
+                                .child(
+                                    div()
+                                        .line_height(px(16.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(tokens.text_primary))
+                                        .child(row.period.clone()),
+                                ),
                         )
                         .child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap_4()
                                 .child(
                                     div()
@@ -1065,7 +1080,7 @@ fn render_collapsible_table(
                                 )
                                 .child(
                                     div()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(tokens.text_primary))
                                         .child(format!("总计 {}", format_bytes(row.total_bytes))),
                                 ),

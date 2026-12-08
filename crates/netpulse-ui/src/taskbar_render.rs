@@ -1,7 +1,11 @@
-//! Premultiplied-BGRA taskbar renderer with true sans-serif bold GDI/ClearType
-//! typography (Segoe UI / Microsoft YaHei UI + FF_SWISS), tabular digit spacing,
-//! unified baselines, anti-aliased 2.5-3 DIP rounded progress bars, and soft
-//! translucent borderless arrow badges.
+//! Precision premultiplied-BGRA taskbar renderer supporting all 10 unified visual themes.
+//!
+//! Layout invariants (identical across ALL 10 themes — zero layout shift on theme switch):
+//! - Global TOP_LINE: Upload speed top == TodayTraffic title top == Hardware title top
+//! - Global BOTTOM_LINE: Download speed baseline == TodayTraffic value baseline == 35px status graphic bottom
+//! - Hardware value centered vertically between title & status graphic on the exact module center axis
+//! - Network arrows: equal-sized crisp vector glyphs hugging right-aligned tabular numbers + left-aligned units
+//! - All vertical positions derived from real GDI `TEXTMETRICW` (`tmInternalLeading`, `tmAscent`)
 
 #![cfg(windows)]
 
@@ -15,9 +19,9 @@ use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BLACK, FW_BOLD, FW_EXTRABOLD,
-    FW_SEMIBOLD, GetTextExtentPoint32W, GetTextMetricsW, HFONT, OUT_DEFAULT_PRECIS, SelectObject,
-    SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_BOLD, FW_EXTRABOLD, FW_SEMIBOLD,
+    GetTextExtentPoint32W, GetTextMetricsW, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode,
+    SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -88,20 +92,105 @@ fn fill_rounded_rect(
     }
 }
 
-fn draw_arrow_glyph(
+fn stroke_rounded_rect(
     pixels: &mut [[f32; 4]],
     width: i32,
     height: i32,
-    badge: [f32; 4],
+    rect: [f32; 4],
+    radius: f32,
+    stroke_px: f32,
+    color: Rgb,
+    alpha: f32,
+) {
+    let inner = [
+        rect[0] + stroke_px,
+        rect[1] + stroke_px,
+        rect[2] - stroke_px,
+        rect[3] - stroke_px,
+    ];
+    let x0 = (rect[0].floor() as i32).max(0);
+    let y0 = (rect[1].floor() as i32).max(0);
+    let x1 = (rect[2].ceil() as i32).min(width);
+    let y1 = (rect[3].ceil() as i32).min(height);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let outer_cov = sdf_rounded_rect(px, py, rect, radius);
+            let inner_cov = sdf_rounded_rect(px, py, inner, (radius - stroke_px).max(0.0));
+            let ring = (outer_cov - inner_cov).clamp(0.0, 1.0);
+            if ring > 0.0 {
+                blend_pixel(&mut pixels[(y * width + x) as usize], color, alpha * ring);
+            }
+        }
+    }
+}
+
+fn fill_circle(
+    pixels: &mut [[f32; 4]],
+    width: i32,
+    height: i32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: Rgb,
+    alpha: f32,
+) {
+    let x0 = ((cx - radius - 1.0).floor() as i32).max(0);
+    let y0 = ((cy - radius - 1.0).floor() as i32).max(0);
+    let x1 = ((cx + radius + 1.0).ceil() as i32).min(width);
+    let y1 = ((cy + radius + 1.0).ceil() as i32).min(height);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let cov = (radius + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel(&mut pixels[(y * width + x) as usize], color, alpha * cov);
+            }
+        }
+    }
+}
+
+fn draw_line_segment(
+    pixels: &mut [[f32; 4]],
+    width: i32,
+    height: i32,
+    a: [f32; 2],
+    b: [f32; 2],
+    stroke: f32,
+    color: Rgb,
+    alpha: f32,
+) {
+    let r = stroke * 0.5;
+    let x0 = ((a[0].min(b[0]) - r - 1.0).floor() as i32).max(0);
+    let y0 = ((a[1].min(b[1]) - r - 1.0).floor() as i32).max(0);
+    let x1 = ((a[0].max(b[0]) + r + 1.0).ceil() as i32).min(width);
+    let y1 = ((a[1].max(b[1]) + r + 1.0).ceil() as i32).min(height);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let d = dist_to_segment(x as f32 + 0.5, y as f32 + 0.5, a[0], a[1], b[0], b[1]);
+            let cov = (r + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel(&mut pixels[(y * width + x) as usize], color, alpha * cov);
+            }
+        }
+    }
+}
+
+/// Draws a crisp equal-sized vector up/down arrow centered at `(cx, cy)` without any bulky box.
+fn draw_vector_arrow(
+    pixels: &mut [[f32; 4]],
+    width: i32,
+    height: i32,
+    cx: f32,
+    cy: f32,
+    size_px: f32,
     up: bool,
     color: Rgb,
 ) {
-    let cx = (badge[0] + badge[2]) * 0.5;
-    let cy = (badge[1] + badge[3]) * 0.5;
-    let sz = (badge[2] - badge[0]).min(badge[3] - badge[1]);
-    let stroke = (sz * 0.14).max(1.25);
-    let half_h = sz * 0.27;
-    let half_w = sz * 0.24;
+    let stroke = (size_px * 0.17).max(1.25);
+    let half_h = size_px * 0.38;
+    let half_w = size_px * 0.34;
 
     let tip_y = if up { cy - half_h } else { cy + half_h };
     let tail_y = if up { cy + half_h } else { cy - half_h };
@@ -113,11 +202,11 @@ fn draw_arrow_glyph(
         ([cx, tip_y], [cx + half_w, wing_y]),
     ];
 
-    let x0 = (badge[0].floor() as i32).max(0);
-    let y0 = (badge[1].floor() as i32).max(0);
-    let x1 = (badge[2].ceil() as i32).min(width);
-    let y1 = (badge[3].ceil() as i32).min(height);
     let r = stroke * 0.55;
+    let x0 = ((cx - half_w - r - 1.0).floor() as i32).max(0);
+    let y0 = ((cy - half_h - r - 1.0).floor() as i32).max(0);
+    let x1 = ((cx + half_w + r + 1.0).ceil() as i32).min(width);
+    let y1 = ((cy + half_h + r + 1.0).ceil() as i32).min(height);
 
     for y in y0..y1 {
         for x in x0..x1 {
@@ -155,21 +244,18 @@ fn has_non_ascii(s: &str) -> bool {
     !s.is_ascii()
 }
 
-/// Creates a genuine Windows sans-serif GDI font with distinct visual weights:
-/// - `>= 800`: `Segoe UI Black` (distinct heavier Black/ExtraBold face on Windows 10/11)
-/// - `700`: `Segoe UI` Bold
-/// - `600`: `Segoe UI Semibold`
-/// - CJK: `Microsoft YaHei UI`
-/// Explicit `FF_SWISS` guarantees Windows never falls back to a serif font.
+/// Creates crisp Windows 11 native sans-serif GDI fonts:
+/// - Latin / numerals: `Segoe UI Variable Small` (falls back cleanly to `Segoe UI` on Win10)
+/// - Chinese / CJK: `Microsoft YaHei UI`
 unsafe fn create_sans_font(size_px: f32, weight: i32, cjk: bool) -> HFONT {
     let (face, actual_weight): (PCWSTR, i32) = if cjk {
         (w!("Microsoft YaHei UI"), weight)
     } else if weight >= FW_EXTRABOLD.0 as i32 {
-        (w!("Segoe UI Black"), FW_BLACK.0 as i32)
+        (w!("Segoe UI Variable Small"), FW_EXTRABOLD.0 as i32)
     } else if weight >= FW_BOLD.0 as i32 {
-        (w!("Segoe UI"), FW_BOLD.0 as i32)
+        (w!("Segoe UI Variable Small"), FW_BOLD.0 as i32)
     } else {
-        (w!("Segoe UI Semibold"), FW_SEMIBOLD.0 as i32)
+        (w!("Segoe UI Variable Small"), FW_SEMIBOLD.0 as i32)
     };
     unsafe {
         CreateFontW(
@@ -191,9 +277,321 @@ unsafe fn create_sans_font(size_px: f32, weight: i32, cjk: bool) -> HFONT {
     }
 }
 
+/// Renders one of the 10 precision status graphics inside `[gx, g_top, gx + gw, g_bot]` (~35px × 6px).
+#[allow(clippy::too_many_arguments)]
+fn draw_status_graphic(
+    pixels: &mut [[f32; 4]],
+    width: i32,
+    height: i32,
+    style: TaskbarStyle,
+    gx: f32,
+    g_top: f32,
+    gw: f32,
+    g_bot: f32,
+    ratio: f32,
+    accent: Rgb,
+    track_rgb: Rgb,
+    track_alpha: f32,
+    history: &[f32],
+    scale: f32,
+    is_dark: bool,
+) {
+    let r = ratio.clamp(0.0, 1.0);
+    let gh = (g_bot - g_top).max(3.0);
+
+    match style {
+        // 1. 精密分段弧 C2（默认）：9 个等距微型色块组成对称浅弧
+        TaskbarStyle::PrecisionArcC2 => {
+            const N: usize = 9;
+            let seg_gap = (1.1 * scale).max(1.0);
+            let seg_w = ((gw - seg_gap * (N as f32 - 1.0)) / N as f32).max(1.5);
+            let seg_h = (2.6 * scale).max(2.0);
+            let arc_rise = (gh - seg_h).clamp(1.5 * scale, 3.2 * scale);
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * N as f32).round() as usize).clamp(1, N)
+            };
+            for i in 0..N {
+                let u = (i as f32 + 0.5) / N as f32; // 0..1
+                let curve = 4.0 * (u - 0.5) * (u - 0.5); // 0 at center, 1 at edges
+                let x = gx + i as f32 * (seg_w + seg_gap);
+                // Edges rest at g_bot, center arches gently upward for instrument symmetry
+                let y = g_bot - seg_h - arc_rise * (1.0 - curve);
+                let is_lit = i < lit;
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [x, y, x + seg_w, y + seg_h],
+                    (0.8 * scale).min(seg_h * 0.45),
+                    if is_lit { accent } else { track_rgb },
+                    if is_lit { 0.96 } else { track_alpha * 1.15 },
+                );
+            }
+        }
+
+        // 2. 极简线条 / 8. 柔和胶囊 / 9. 单色商务：短圆角进度条
+        TaskbarStyle::MinimalLine
+        | TaskbarStyle::SoftCapsule
+        | TaskbarStyle::MonochromeBusiness => {
+            let bar_h = (2.5 * scale).max(2.0);
+            let y = g_bot - bar_h;
+            let rad = bar_h * 0.5;
+            fill_rounded_rect(
+                pixels,
+                width,
+                height,
+                [gx, y, gx + gw, g_bot],
+                rad,
+                track_rgb,
+                track_alpha,
+            );
+            if r > 0.004 {
+                let fw = (gw * r).clamp(bar_h, gw);
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [gx, y, gx + fw, g_bot],
+                    rad,
+                    accent,
+                    0.96,
+                );
+            }
+        }
+
+        // 3. 水平能量条：8 个等宽、等高、等距的分段能量块
+        TaskbarStyle::EnergyBar => {
+            const N: usize = 8;
+            let seg_gap = (1.2 * scale).max(1.0);
+            let seg_w = ((gw - seg_gap * (N as f32 - 1.0)) / N as f32).max(1.5);
+            let seg_h = (3.4 * scale).max(2.5);
+            let y = g_bot - seg_h;
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * N as f32).round() as usize).clamp(1, N)
+            };
+            for i in 0..N {
+                let x = gx + i as f32 * (seg_w + seg_gap);
+                let is_lit = i < lit;
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [x, y, x + seg_w, g_bot],
+                    (0.75 * scale).min(seg_h * 0.4),
+                    if is_lit { accent } else { track_rgb },
+                    if is_lit { 0.96 } else { track_alpha * 1.1 },
+                );
+            }
+        }
+
+        // 4. 精密刻度：9 根长短交替规则刻度
+        TaskbarStyle::PrecisionScale => {
+            const N: usize = 9;
+            let tick_w = (1.5 * scale).max(1.2);
+            let step = (gw - tick_w) / (N as f32 - 1.0);
+            let tall_h = (5.4 * scale).min(gh);
+            let short_h = (3.1 * scale).min(gh * 0.62);
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * N as f32).round() as usize).clamp(1, N)
+            };
+            for i in 0..N {
+                let x = gx + i as f32 * step;
+                let h = if i % 2 == 0 { tall_h } else { short_h };
+                let is_lit = i < lit;
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [x, g_bot - h, x + tick_w, g_bot],
+                    tick_w * 0.45,
+                    if is_lit { accent } else { track_rgb },
+                    if is_lit { 0.96 } else { track_alpha * 1.25 },
+                );
+            }
+        }
+
+        // 5. 珍珠圆点：7 颗等距微型圆点
+        TaskbarStyle::PearlDots => {
+            const N: usize = 7;
+            let rad = (1.65 * scale).max(1.3);
+            let step = (gw - rad * 2.0) / (N as f32 - 1.0);
+            let cy = g_bot - rad;
+            let lit = if r <= 0.004 {
+                0
+            } else {
+                ((r * N as f32).round() as usize).clamp(1, N)
+            };
+            for i in 0..N {
+                let cx = gx + rad + i as f32 * step;
+                let is_lit = i < lit;
+                fill_circle(
+                    pixels,
+                    width,
+                    height,
+                    cx,
+                    cy,
+                    rad,
+                    if is_lit { accent } else { track_rgb },
+                    if is_lit { 0.96 } else { track_alpha * 1.2 },
+                );
+            }
+        }
+
+        // 6. 实时趋势：基于真实历史采样数据的微型折线
+        TaskbarStyle::LiveTrend => {
+            let line_h = (5.8 * scale).min(gh);
+            let base_y = g_bot - 0.8 * scale;
+            // Subtle baseline track
+            fill_rounded_rect(
+                pixels,
+                width,
+                height,
+                [gx, g_bot - 1.0 * scale, gx + gw, g_bot],
+                0.5 * scale,
+                track_rgb,
+                track_alpha * 0.85,
+            );
+            let samples: &[f32] = if history.len() >= 2 {
+                let start = history.len().saturating_sub(14);
+                &history[start..]
+            } else {
+                &[]
+            };
+            if samples.len() >= 2 {
+                let step = gw / (samples.len() as f32 - 1.0);
+                let stroke = (1.35 * scale).max(1.1);
+                for i in 0..(samples.len() - 1) {
+                    let v0 = samples[i].clamp(0.0, 1.0);
+                    let v1 = samples[i + 1].clamp(0.0, 1.0);
+                    let p0 = [gx + i as f32 * step, base_y - v0 * line_h];
+                    let p1 = [gx + (i + 1) as f32 * step, base_y - v1 * line_h];
+                    draw_line_segment(pixels, width, height, p0, p1, stroke, accent, 0.96);
+                }
+            } else {
+                let y = base_y - r * line_h;
+                draw_line_segment(
+                    pixels,
+                    width,
+                    height,
+                    [gx, y],
+                    [gx + gw, y],
+                    (1.35 * scale).max(1.1),
+                    accent,
+                    0.92,
+                );
+            }
+        }
+
+        // 7. 极光渐变：低饱和度平滑双色渐变条（避免过度发光）
+        TaskbarStyle::AuroraGradient => {
+            let bar_h = (2.8 * scale).max(2.2);
+            let y = g_bot - bar_h;
+            let rad = bar_h * 0.5;
+            fill_rounded_rect(
+                pixels,
+                width,
+                height,
+                [gx, y, gx + gw, g_bot],
+                rad,
+                track_rgb,
+                track_alpha,
+            );
+            if r > 0.004 {
+                let fw = (gw * r).clamp(bar_h, gw);
+                // Soft analogous secondary stop (low-saturation blend, zero harsh neon)
+                let secondary: Rgb = if is_dark {
+                    [
+                        (accent[0] * 0.72 + 0.24).clamp(0.0, 1.0),
+                        (accent[1] * 0.85 + 0.14).clamp(0.0, 1.0),
+                        (accent[2] * 0.92 + 0.08).clamp(0.0, 1.0),
+                    ]
+                } else {
+                    [
+                        (accent[0] * 0.78 + 0.10).clamp(0.0, 1.0),
+                        (accent[1] * 0.84 + 0.12).clamp(0.0, 1.0),
+                        (accent[2] * 0.90 + 0.08).clamp(0.0, 1.0),
+                    ]
+                };
+                let rect = [gx, y, gx + fw, g_bot];
+                let x0 = (rect[0].floor() as i32).max(0);
+                let y0 = (rect[1].floor() as i32).max(0);
+                let x1 = (rect[2].ceil() as i32).min(width);
+                let y1 = (rect[3].ceil() as i32).min(height);
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let cov = sdf_rounded_rect(px as f32 + 0.5, py as f32 + 0.5, rect, rad);
+                        if cov > 0.0 {
+                            let t = ((px as f32 + 0.5 - gx) / gw.max(1.0)).clamp(0.0, 1.0);
+                            let c = [
+                                accent[0] * (1.0 - t) + secondary[0] * t,
+                                accent[1] * (1.0 - t) + secondary[1] * t,
+                                accent[2] * (1.0 - t) + secondary[2] * t,
+                            ];
+                            blend_pixel(&mut pixels[(py * width + px) as usize], c, 0.94 * cov);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 10. 连续微弧：平缓左右对称的连续弧形进度条
+        TaskbarStyle::ContinuousArc => {
+            const STEPS: usize = 16;
+            let stroke = (2.2 * scale).max(1.8);
+            let half_s = stroke * 0.5;
+            let arc_rise = (gh - stroke).clamp(1.6 * scale, 3.2 * scale);
+            let arc_pt = |u: f32| -> [f32; 2] {
+                let x = gx + half_s + u * (gw - stroke).max(1.0);
+                let curve = 4.0 * (u - 0.5) * (u - 0.5);
+                let y = g_bot - half_s - arc_rise * (1.0 - curve);
+                [x, y]
+            };
+            // Track over full [0..1]
+            for i in 0..STEPS {
+                let u0 = i as f32 / STEPS as f32;
+                let u1 = (i + 1) as f32 / STEPS as f32;
+                draw_line_segment(
+                    pixels,
+                    width,
+                    height,
+                    arc_pt(u0),
+                    arc_pt(u1),
+                    stroke,
+                    track_rgb,
+                    track_alpha,
+                );
+            }
+            // Active fill over [0..r]
+            if r > 0.004 {
+                let lit_steps = ((r * STEPS as f32).ceil() as usize).clamp(1, STEPS);
+                for i in 0..lit_steps {
+                    let u0 = i as f32 / STEPS as f32;
+                    let u1 = ((i + 1) as f32 / STEPS as f32).min(r);
+                    if u1 > u0 {
+                        draw_line_segment(
+                            pixels,
+                            width,
+                            height,
+                            arc_pt(u0),
+                            arc_pt(u1),
+                            stroke,
+                            accent,
+                            0.96,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Stateful smooth-interpolated renderer for the NetPulse taskbar strip.
-/// Persistently caches a GDI memory DC and created `HFONT`s to eliminate per-frame
-/// GDI handle allocation churn at 120Hz+.
 pub struct TaskbarPainter {
     hw_smooth: HashMap<TaskbarModuleKind, SmoothValue>,
     up_smooth: SmoothValue,
@@ -238,7 +636,7 @@ impl TaskbarPainter {
                     sv.set_target(*ratio);
                     animating |= sv.advance(dt_secs);
                 }
-                TaskbarSlotContent::StackedPair { .. } => {}
+                TaskbarSlotContent::TodayTraffic { .. } => {}
                 TaskbarSlotContent::Network {
                     upload_ratio,
                     download_ratio,
@@ -274,7 +672,7 @@ impl TaskbarPainter {
 
         if acrylic_opacity > 0.01 {
             let bg_rgb = if is_dark {
-                hex_rgb(0x1E2530)
+                hex_rgb(0x1B2028)
             } else {
                 hex_rgb(0xF0F4F8)
             };
@@ -290,24 +688,25 @@ impl TaskbarPainter {
         }
 
         let ink = if is_dark {
-            hex_rgb(0xF1F5F9)
+            hex_rgb(0xF2F5F9)
         } else {
             hex_rgb(0x141A22)
         };
         let muted_title = if is_dark {
-            hex_rgb(0x9AA3B0)
+            hex_rgb(0x9CA5B3)
         } else {
-            hex_rgb(0x525D6B)
+            hex_rgb(0x525E6C)
         };
-        let unit_alpha = if is_dark { 0.66 } else { 0.62 };
+        let unit_alpha = if is_dark { 0.72 } else { 0.66 };
         let track_rgb = if is_dark {
             hex_rgb(0xFFFFFF)
         } else {
             hex_rgb(0x000000)
         };
-        let track_alpha = if is_dark { 0.13 } else { 0.10 };
-        let bar_h = (plan.progress_height_dip * scale).max(2.0);
-        let bar_r = bar_h * 0.5;
+        let track_alpha = if is_dark { 0.16 } else { 0.12 };
+        let divider_alpha = if is_dark { 0.13 } else { 0.11 };
+        let capsule_alpha = if is_dark { 0.075 } else { 0.065 };
+        let capsule_border_alpha = if is_dark { 0.12 } else { 0.10 };
 
         let num_w = if font_weight >= 800 {
             FW_EXTRABOLD.0 as i32
@@ -319,38 +718,47 @@ impl TaskbarPainter {
         let title_w = FW_SEMIBOLD.0 as i32;
         let unit_w_fw = FW_SEMIBOLD.0 as i32;
 
-        let hw_bar_px = plan.hw_bar_width_dip * scale;
+        // Spec typography: Title 11px (600), Value 13-14px (700), Unit ~10px (600)
+        let val_dip = font_size_dip.clamp(12.5, 14.5);
+        let title_px = (11.0 * scale).clamp(9.0, 34.0);
+        let value_px = (val_dip * scale).clamp(11.0, 42.0);
+        let unit_px = (10.0 * scale).clamp(8.5, 30.0);
+        let net_px = ((val_dip - 0.5).clamp(12.0, 14.0) * scale).clamp(10.5, 40.0);
+        let net_unit_px = (10.0 * scale).clamp(8.5, 30.0);
 
-        let title_px = (font_size_dip * 0.78 * scale).clamp(8.5, 20.0);
-        let value_px = (font_size_dip * 1.06 * scale).clamp(10.0, 26.0);
-        let unit_px = (font_size_dip * 0.76 * scale).clamp(8.0, 19.0);
-        let net_px = (font_size_dip * 0.96 * scale).clamp(9.5, 23.0);
-        let net_unit_px = (font_size_dip * 0.74 * scale).clamp(8.0, 18.0);
-
-        // Exact GDI font metrics for mathematical baseline & optical dot centering
-        let (t_lead, t_asc, _) = self.measure_font_metrics(title_px, title_w, true);
+        // Real font metrics for exact optical TOP_LINE, MID_LINE, BOTTOM_LINE & baseline alignment
+        let (t_lead_cjk, t_asc_cjk, _) = self.measure_font_metrics(title_px, title_w, true);
+        let (t_lead_lat, _, _) = self.measure_font_metrics(title_px, title_w, false);
         let (v_lead, v_asc, _) = self.measure_font_metrics(value_px, num_w, false);
         let (_, u_asc, _) = self.measure_font_metrics(unit_px, unit_w_fw, false);
         let (nv_lead, nv_asc, _) = self.measure_font_metrics(net_px, num_w, false);
         let (_, nu_asc, _) = self.measure_font_metrics(net_unit_px, unit_w_fw, false);
 
-        // Optically centered 3-row hardware stack (equal top/bottom ink padding!)
-        let title_ink_h = (t_asc - t_lead).max(title_px * 0.72);
+        let title_ink_h = (t_asc_cjk - t_lead_cjk).max(title_px * 0.72);
         let val_ink_h = (v_asc - v_lead).max(value_px * 0.72);
-        let gap_title_val = 2.5 * scale;
-        let gap_val_bar = 3.5 * scale;
-        let total_ink_h = title_ink_h + gap_title_val + val_ink_h + gap_val_bar + bar_h;
-        let hw_ink_top = (((height as f32) - total_ink_h) * 0.5).max(3.0 * scale);
-        let hw_title_y = hw_ink_top - t_lead;
-        let hw_val_y = hw_ink_top + title_ink_h + gap_title_val - v_lead;
-        let hw_bar_y = (hw_ink_top + title_ink_h + gap_title_val + val_ink_h + gap_val_bar)
-            .min((height as f32) - bar_h - 2.5 * scale);
+        let net_ink_h = (nv_asc - nv_lead).max(net_px * 0.72);
 
+        // Unified 46px-baseline vertical optical band (strictly identical for ALL modules & ALL 10 themes!)
+        let band_h = (35.0 * scale).min((height as f32) - 6.0 * scale);
+        let top_ink_y = (((height as f32) - band_h) * 0.5).max(3.0 * scale);
+        let bot_ink_y = top_ink_y + band_h;
+
+        let graphic_h = (5.8 * scale).max(4.5);
+        let graphic_top = bot_ink_y - graphic_h;
+        let graphic_w_px = plan.status_graphic_width_dip * scale;
+
+        // Hardware value sits centered optically between title bottom and graphic top
+        let hw_mid_center = ((top_ink_y + title_ink_h) + graphic_top) * 0.5;
+        let hw_val_y = (hw_mid_center - val_ink_h * 0.5) - v_lead;
+        let hw_unit_y = hw_val_y + (v_asc - u_asc);
+
+        let gap_px = plan.gap_dip * scale;
         let mut hit_ranges: Vec<(i32, i32)> = Vec::new();
 
-        for slot in &plan.slots {
+        for (slot_idx, slot) in plan.slots.iter().enumerate() {
             let sx = slot.x_dip * scale;
             let sw = slot.width_dip * scale;
+
             if slot.interactive_flyout {
                 hit_ranges.push((
                     (sx.floor() as i32).max(0),
@@ -358,7 +766,243 @@ impl TaskbarPainter {
                 ));
             }
 
+            // Optional low-contrast hairline vertical divider between adjacent modules
+            if plan.show_dividers && slot_idx > 0 && plan.style != TaskbarStyle::SoftCapsule {
+                let div_x = sx - gap_px * 0.5;
+                let div_w = (1.0 * scale).max(1.0);
+                fill_rounded_rect(
+                    &mut self.pixels,
+                    width,
+                    height,
+                    [
+                        div_x - div_w * 0.5,
+                        top_ink_y + 2.0 * scale,
+                        div_x + div_w * 0.5,
+                        bot_ink_y - 2.0 * scale,
+                    ],
+                    div_w * 0.5,
+                    track_rgb,
+                    divider_alpha,
+                );
+            }
+
+            // Theme 8 (SoftCapsule): subtle uniform low-contrast pill backdrop with ZERO shift
+            if plan.style == TaskbarStyle::SoftCapsule {
+                let pad_c = (2.0 * scale).min(gap_px * 0.38);
+                let cap_rect = [
+                    (sx - pad_c).max(0.5),
+                    (top_ink_y - 3.0 * scale).max(1.5),
+                    (sx + sw + pad_c).min(width as f32 - 0.5),
+                    (bot_ink_y + 3.0 * scale).min(height as f32 - 1.5),
+                ];
+                let rad = 5.0 * scale;
+                fill_rounded_rect(
+                    &mut self.pixels,
+                    width,
+                    height,
+                    cap_rect,
+                    rad,
+                    track_rgb,
+                    capsule_alpha,
+                );
+                stroke_rounded_rect(
+                    &mut self.pixels,
+                    width,
+                    height,
+                    cap_rect,
+                    rad,
+                    (1.0 * scale).max(1.0),
+                    track_rgb,
+                    capsule_border_alpha,
+                );
+            }
+
             match &slot.content {
+                // 1. Network Speed Slot: Up top-aligned to top_ink_y, Down bottom-aligned to bot_ink_y
+                TaskbarSlotContent::Network {
+                    upload_value,
+                    upload_unit,
+                    upload_rgb,
+                    download_value,
+                    download_unit,
+                    download_rgb,
+                    alert,
+                    ..
+                } => {
+                    let up_c = hex_rgb(*upload_rgb);
+                    let dn_c = hex_rgb(*download_rgb);
+                    let up_val_c = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                        up_c
+                    } else {
+                        ink
+                    };
+                    let dn_val_c = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                        dn_c
+                    } else {
+                        ink
+                    };
+
+                    // Strict shared columns for BOTH top & bottom rows (zero jitter on unit/digit changes):
+                    // [arrow 8.8px] [gap 1.5px] [right-aligned tabular number] [gap 2px] [left-aligned unit]
+                    let arrow_sz = 8.8 * scale;
+                    let arrow_gap = 1.5 * scale;
+                    let unit_gap = 2.0 * scale;
+                    let unit_col_w = self.measure_gdi_text("MB/s", net_unit_px, unit_w_fw, false);
+                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w).max(20.0 * scale);
+                    let num_col_w = self
+                        .measure_gdi_text("999.9", net_px, num_w, true)
+                        .min(avail_num);
+                    let content_w = arrow_sz + arrow_gap + num_col_w + unit_gap + unit_col_w;
+                    let base_x = sx + ((sw - content_w) * 0.5).max(0.0);
+                    let arrow_cx = base_x + arrow_sz * 0.5;
+                    let num_left = base_x + arrow_sz + arrow_gap;
+                    let unit_x = num_left + num_col_w + unit_gap;
+
+                    let up_y = top_ink_y - nv_lead;
+                    let dn_y = bot_ink_y - nv_asc;
+                    let up_arrow_cy = top_ink_y + net_ink_h * 0.5;
+                    let dn_arrow_cy = bot_ink_y - net_ink_h * 0.5;
+
+                    let rows = [
+                        (true, up_y, up_arrow_cy, upload_value.as_str(), *upload_unit, up_c, up_val_c),
+                        (false, dn_y, dn_arrow_cy, download_value.as_str(), *download_unit, dn_c, dn_val_c),
+                    ];
+
+                    for (is_up, row_y, arrow_cy, val_s, unit_s, ac, vc) in rows {
+                        draw_vector_arrow(
+                            &mut self.pixels,
+                            width,
+                            height,
+                            arrow_cx,
+                            arrow_cy,
+                            arrow_sz,
+                            is_up,
+                            ac,
+                        );
+                        self.draw_gdi_text(
+                            val_s,
+                            num_left,
+                            row_y,
+                            num_col_w,
+                            net_px * 1.35,
+                            net_px,
+                            num_w,
+                            TextAlign::Right,
+                            true,
+                            false,
+                            vc,
+                            0.99,
+                            width,
+                            height,
+                        );
+                        self.draw_gdi_text(
+                            unit_s,
+                            unit_x,
+                            row_y + (nv_asc - nu_asc),
+                            (sx + sw - unit_x + 2.0 * scale).max(10.0),
+                            net_unit_px * 1.35,
+                            net_unit_px,
+                            unit_w_fw,
+                            TextAlign::Left,
+                            false,
+                            false,
+                            ink,
+                            unit_alpha,
+                            width,
+                            height,
+                        );
+                    }
+                }
+
+                // 2. Today Total Traffic Slot: Title top-aligned, Value+Unit bottom-aligned, centered
+                TaskbarSlotContent::TodayTraffic {
+                    title,
+                    value,
+                    unit,
+                    accent_rgb,
+                    alert,
+                } => {
+                    let accent = hex_rgb(*accent_rgb);
+                    let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
+                        muted_title
+                    } else {
+                        accent
+                    };
+                    let val_color = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                        accent
+                    } else {
+                        ink
+                    };
+
+                    let is_cjk = has_non_ascii(title);
+                    let t_y = top_ink_y - if is_cjk { t_lead_cjk } else { t_lead_lat };
+                    self.draw_gdi_text(
+                        title,
+                        sx,
+                        t_y,
+                        sw,
+                        title_px * 1.35,
+                        title_px,
+                        title_w,
+                        TextAlign::Center,
+                        false,
+                        is_cjk,
+                        t_color,
+                        0.95,
+                        width,
+                        height,
+                    );
+
+                    // Bottom-aligned centered value + unit
+                    let val_w = self.measure_gdi_text(value, value_px, num_w, true);
+                    let u_w = if unit.is_empty() {
+                        0.0
+                    } else {
+                        self.measure_gdi_text(unit, unit_px, unit_w_fw, false)
+                    };
+                    let u_gap = if unit.is_empty() { 0.0 } else { 1.8 * scale };
+                    let pair_w = val_w + u_gap + u_w;
+                    let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
+                    let v_y = bot_ink_y - v_asc;
+                    let u_y = v_y + (v_asc - u_asc);
+
+                    self.draw_gdi_text(
+                        value,
+                        pair_x,
+                        v_y,
+                        val_w + 2.0 * scale,
+                        value_px * 1.35,
+                        value_px,
+                        num_w,
+                        TextAlign::Left,
+                        true,
+                        false,
+                        val_color,
+                        0.99,
+                        width,
+                        height,
+                    );
+                    if !unit.is_empty() {
+                        self.draw_gdi_text(
+                            unit,
+                            pair_x + val_w + u_gap,
+                            u_y,
+                            u_w + 2.0 * scale,
+                            unit_px * 1.35,
+                            unit_px,
+                            unit_w_fw,
+                            TextAlign::Left,
+                            false,
+                            false,
+                            ink,
+                            unit_alpha,
+                            width,
+                            height,
+                        );
+                    }
+                }
+
+                // 3. Equal-width Hardware Slot: Title (top_ink_y) -> Value (mid) -> 35px Graphic (bot_ink_y)
                 TaskbarSlotContent::Hardware {
                     title,
                     value,
@@ -366,8 +1010,14 @@ impl TaskbarPainter {
                     ratio,
                     accent_rgb,
                     alert,
+                    history,
                 } => {
                     let accent = hex_rgb(*accent_rgb);
+                    let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
+                        muted_title
+                    } else {
+                        accent
+                    };
                     let val_color = if *alert != AlertLevel::Normal || plan.colored_numbers {
                         accent
                     } else {
@@ -378,639 +1028,98 @@ impl TaskbarPainter {
                         .get(&slot.kind)
                         .map_or(*ratio, SmoothValue::value);
 
-                    match plan.style {
-                        TaskbarStyle::SingleLine => {
-                            let sl_label_px = (font_size_dip * 0.90 * scale).clamp(9.0, 22.0);
-                            let sl_val_px = (font_size_dip * 1.06 * scale).clamp(10.0, 26.0);
-                            let sl_unit_px = (font_size_dip * 0.80 * scale).clamp(8.0, 20.0);
-                            let lbl_w = self.measure_gdi_text_yahei(title, sl_label_px, title_w);
-                            let val_w = self.measure_gdi_text(value, sl_val_px, num_w, true);
-                            let u_w = if unit.is_empty() {
-                                0.0
-                            } else {
-                                self.measure_gdi_text(unit, sl_unit_px, unit_w_fw, false)
-                            };
-                            let sp = 2.5 * scale;
-                            let u_sp = if unit.is_empty() { 0.0 } else { 1.0 * scale };
-                            let tot_w = lbl_w + sp + val_w + u_sp + u_w;
-                            let bx = sx + ((sw - tot_w) * 0.5).max(0.0);
-                            let cy_val = ((height as f32) - sl_val_px * 1.2) * 0.5;
-                            let cy_lbl = cy_val + (sl_val_px - sl_label_px) * 0.65;
-                            self.draw_gdi_text(
-                                title,
-                                bx,
-                                cy_lbl,
-                                lbl_w + 2.0 * scale,
-                                sl_label_px * 1.35,
-                                sl_label_px,
-                                title_w,
-                                TextAlign::Left,
-                                false,
-                                true,
-                                accent,
-                                0.96,
-                                width,
-                                height,
-                            );
-                            self.draw_gdi_text(
-                                value,
-                                bx + lbl_w + sp,
-                                cy_val,
-                                val_w + 2.0 * scale,
-                                sl_val_px * 1.3,
-                                sl_val_px,
-                                num_w,
-                                TextAlign::Left,
-                                true,
-                                false,
-                                val_color,
-                                0.99,
-                                width,
-                                height,
-                            );
-                            if !unit.is_empty() {
-                                self.draw_gdi_text(
-                                    unit,
-                                    bx + lbl_w + sp + val_w + u_sp,
-                                    cy_val + (sl_val_px - sl_unit_px) * 0.78,
-                                    u_w + 2.0 * scale,
-                                    sl_unit_px * 1.35,
-                                    sl_unit_px,
-                                    unit_w_fw,
-                                    TextAlign::Left,
-                                    false,
-                                    false,
-                                    ink,
-                                    unit_alpha,
-                                    width,
-                                    height,
-                                );
-                            }
-                        }
-                        TaskbarStyle::MinimalTwoLine => {
-                            let big_val_px = (font_size_dip * 1.18 * scale).clamp(11.0, 28.0);
-                            let (bv_lead, bv_asc, _) =
-                                self.measure_font_metrics(big_val_px, num_w, false);
-                            let big_val_ink_h = (bv_asc - bv_lead).max(big_val_px * 0.72);
-                            let two_ink_h = title_ink_h + 3.0 * scale + big_val_ink_h;
-                            let m_ink_top = (((height as f32) - two_ink_h) * 0.5).max(3.5 * scale);
-                            let m_title_y = m_ink_top - t_lead;
-                            let m_val_y = m_ink_top + title_ink_h + 3.0 * scale - bv_lead;
-                            let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
-                                muted_title
-                            } else {
-                                accent
-                            };
-                            if plan.muted_titles {
-                                let tw = self.measure_gdi_text_yahei(title, title_px, title_w);
-                                let dot_sz = (3.0 * scale).max(3.0);
-                                let dot_gap = 2.5 * scale;
-                                let tot = dot_sz + dot_gap + tw;
-                                let dx = sx + ((sw - tot) * 0.5).max(0.0);
-                                let dy = m_ink_top + title_ink_h * 0.52 - dot_sz * 0.5;
-                                fill_rounded_rect(
-                                    &mut self.pixels,
-                                    width,
-                                    height,
-                                    [dx, dy, dx + dot_sz, dy + dot_sz],
-                                    dot_sz * 0.5,
-                                    accent,
-                                    0.95,
-                                );
-                                self.draw_gdi_text(
-                                    title,
-                                    dx + dot_sz + dot_gap,
-                                    m_title_y,
-                                    tw + 1.0 * scale,
-                                    title_px * 1.35,
-                                    title_px,
-                                    title_w,
-                                    TextAlign::Left,
-                                    false,
-                                    true,
-                                    t_color,
-                                    0.94,
-                                    width,
-                                    height,
-                                );
-                            } else {
-                                self.draw_gdi_text(
-                                    title,
-                                    sx,
-                                    m_title_y,
-                                    sw,
-                                    title_px * 1.35,
-                                    title_px,
-                                    title_w,
-                                    TextAlign::Center,
-                                    false,
-                                    true,
-                                    t_color,
-                                    0.94,
-                                    width,
-                                    height,
-                                );
-                            }
-                            let val_measured = self.measure_gdi_text(value, big_val_px, num_w, true);
-                            let unit_measured = if unit.is_empty() {
-                                0.0
-                            } else {
-                                self.measure_gdi_text(unit, unit_px, unit_w_fw, false)
-                            };
-                            let pair_gap = if unit.is_empty() { 0.0 } else { 1.0 * scale };
-                            let pair_w = val_measured + pair_gap + unit_measured;
-                            let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
-                            self.draw_gdi_text(
-                                value,
-                                pair_x,
-                                m_val_y,
-                                val_measured + 2.0 * scale,
-                                big_val_px * 1.3,
-                                big_val_px,
-                                num_w,
-                                TextAlign::Left,
-                                true,
-                                false,
-                                val_color,
-                                0.99,
-                                width,
-                                height,
-                            );
-                            if !unit.is_empty() {
-                                let unit_x = pair_x + val_measured + pair_gap;
-                                let unit_y = m_val_y + (bv_asc - u_asc);
-                                self.draw_gdi_text(
-                                    unit,
-                                    unit_x,
-                                    unit_y,
-                                    (sw - (unit_x - sx)).max(4.0),
-                                    unit_px * 1.35,
-                                    unit_px,
-                                    unit_w_fw,
-                                    TextAlign::Left,
-                                    false,
-                                    false,
-                                    ink,
-                                    unit_alpha,
-                                    width,
-                                    height,
-                                );
-                            }
-                        }
-                        TaskbarStyle::Dashboard | TaskbarStyle::Stacked2xN => {
-                            let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
-                                muted_title
-                            } else {
-                                accent
-                            };
-                            if plan.muted_titles {
-                                let tw = self.measure_gdi_text_yahei(title, title_px, title_w);
-                                let dot_sz = (3.0 * scale).max(3.0);
-                                let dot_gap = 2.5 * scale;
-                                let tot = dot_sz + dot_gap + tw;
-                                let dx = sx + ((sw - tot) * 0.5).max(0.0);
-                                let dy = hw_ink_top + title_ink_h * 0.52 - dot_sz * 0.5;
-                                fill_rounded_rect(
-                                    &mut self.pixels,
-                                    width,
-                                    height,
-                                    [dx, dy, dx + dot_sz, dy + dot_sz],
-                                    dot_sz * 0.5,
-                                    accent,
-                                    0.95,
-                                );
-                                self.draw_gdi_text(
-                                    title,
-                                    dx + dot_sz + dot_gap,
-                                    hw_title_y,
-                                    tw + 1.0 * scale,
-                                    title_px * 1.35,
-                                    title_px,
-                                    title_w,
-                                    TextAlign::Left,
-                                    false,
-                                    true,
-                                    t_color,
-                                    0.94,
-                                    width,
-                                    height,
-                                );
-                            } else {
-                                self.draw_gdi_text(
-                                    title,
-                                    sx,
-                                    hw_title_y,
-                                    sw,
-                                    title_px * 1.35,
-                                    title_px,
-                                    title_w,
-                                    TextAlign::Center,
-                                    false,
-                                    true,
-                                    t_color,
-                                    0.96,
-                                    width,
-                                    height,
-                                );
-                            }
+                    // Top-aligned title centered on module axis
+                    let is_cjk = has_non_ascii(title);
+                    let t_y = top_ink_y - if is_cjk { t_lead_cjk } else { t_lead_lat };
+                    self.draw_gdi_text(
+                        title,
+                        sx,
+                        t_y,
+                        sw,
+                        title_px * 1.35,
+                        title_px,
+                        title_w,
+                        TextAlign::Center,
+                        false,
+                        is_cjk,
+                        t_color,
+                        0.95,
+                        width,
+                        height,
+                    );
 
-                            let val_measured = self.measure_gdi_text(value, value_px, num_w, true);
-                            let unit_measured = if unit.is_empty() {
-                                0.0
-                            } else {
-                                self.measure_gdi_text(unit, unit_px, unit_w_fw, false)
-                            };
-                            let pair_gap = if unit.is_empty() { 0.0 } else { 1.0 * scale };
-                            let pair_w = val_measured + pair_gap + unit_measured;
-                            let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
-
-                            self.draw_gdi_text(
-                                value,
-                                pair_x,
-                                hw_val_y,
-                                val_measured + 2.0 * scale,
-                                value_px * 1.3,
-                                value_px,
-                                num_w,
-                                TextAlign::Left,
-                                true,
-                                false,
-                                val_color,
-                                0.99,
-                                width,
-                                height,
-                            );
-                            if !unit.is_empty() {
-                                let unit_x = pair_x + val_measured + pair_gap;
-                                let unit_y = hw_val_y + (v_asc - u_asc);
-                                self.draw_gdi_text(
-                                    unit,
-                                    unit_x,
-                                    unit_y,
-                                    (sw - (unit_x - sx)).max(4.0),
-                                    unit_px * 1.35,
-                                    unit_px,
-                                    unit_w_fw,
-                                    TextAlign::Left,
-                                    false,
-                                    false,
-                                    ink,
-                                    unit_alpha,
-                                    width,
-                                    height,
-                                );
-                            }
-
-                            let cur_hw_bar = hw_bar_px.min(sw - 2.0 * scale).max(16.0 * scale);
-                            let bar_x = sx + (sw - cur_hw_bar) * 0.5;
-                            fill_rounded_rect(
-                                &mut self.pixels,
-                                width,
-                                height,
-                                [bar_x, hw_bar_y, bar_x + cur_hw_bar, hw_bar_y + bar_h],
-                                bar_r,
-                                track_rgb,
-                                track_alpha,
-                            );
-                            if smooth_ratio > 0.002 {
-                                let fill_w =
-                                    (cur_hw_bar * smooth_ratio).clamp(bar_h * 0.6, cur_hw_bar);
-                                fill_rounded_rect(
-                                    &mut self.pixels,
-                                    width,
-                                    height,
-                                    [bar_x, hw_bar_y, bar_x + fill_w, hw_bar_y + bar_h],
-                                    bar_r,
-                                    accent,
-                                    0.96,
-                                );
-                            }
-                        }
-                    }
-                }
-                TaskbarSlotContent::StackedPair { top, bottom } => {
-                    let pad_v = 4.0 * scale;
-                    let row_h = ((height as f32) - pad_v * 2.0) * 0.5;
-                    let st_lbl_px = (font_size_dip * 0.84 * scale).clamp(8.5, 20.0);
-                    let st_val_px = (font_size_dip * 0.96 * scale).clamp(9.5, 23.0);
-                    let st_unit_px = (font_size_dip * 0.74 * scale).clamp(7.5, 18.0);
-                    let items: [(f32, &netpulse_core::MetricItemModel); 2] = match bottom {
-                        Some(b) => [(pad_v, top), (pad_v + row_h, b)],
-                        None => [(pad_v + row_h * 0.5, top), (pad_v + row_h * 0.5, top)],
+                    // Middle value + unit centered on exact same axis
+                    let val_w = self.measure_gdi_text(value, value_px, num_w, true);
+                    let u_w = if unit.is_empty() {
+                        0.0
+                    } else {
+                        self.measure_gdi_text(unit, unit_px, unit_w_fw, false)
                     };
-                    let count_rows = if bottom.is_some() { 2 } else { 1 };
-                    for &(ry, item) in items.iter().take(count_rows) {
-                        let accent = hex_rgb(item.accent_rgb);
-                        let val_color =
-                            if item.alert != AlertLevel::Normal || plan.colored_numbers {
-                                accent
-                            } else {
-                                ink
-                            };
-                        let y_val = ry + (row_h - st_val_px * 1.15) * 0.5;
-                        let y_lbl = y_val + (st_val_px - st_lbl_px) * 0.55;
-                        let dot_sz = (3.2 * scale).max(2.8);
-                        let dy = y_lbl + (st_lbl_px * 1.15 - dot_sz) * 0.5;
-                        fill_rounded_rect(
-                            &mut self.pixels,
-                            width,
-                            height,
-                            [sx, dy, sx + dot_sz, dy + dot_sz],
-                            dot_sz * 0.5,
-                            accent,
-                            0.95,
-                        );
-                        let lbl_color = if plan.muted_titles && item.alert == AlertLevel::Normal {
-                            muted_title
-                        } else {
-                            accent
-                        };
+                    let u_gap = if unit.is_empty() { 0.0 } else { 1.0 * scale };
+                    let pair_w = val_w + u_gap + u_w;
+                    let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
+
+                    self.draw_gdi_text(
+                        value,
+                        pair_x,
+                        hw_val_y,
+                        val_w + 2.0 * scale,
+                        value_px * 1.35,
+                        value_px,
+                        num_w,
+                        TextAlign::Left,
+                        true,
+                        false,
+                        val_color,
+                        0.99,
+                        width,
+                        height,
+                    );
+                    if !unit.is_empty() {
                         self.draw_gdi_text(
-                            item.title,
-                            sx + dot_sz + 2.5 * scale,
-                            y_lbl,
-                            sw * 0.48,
-                            st_lbl_px * 1.35,
-                            st_lbl_px,
-                            title_w,
+                            unit,
+                            pair_x + val_w + u_gap,
+                            hw_unit_y,
+                            u_w + 2.0 * scale,
+                            unit_px * 1.35,
+                            unit_px,
+                            unit_w_fw,
                             TextAlign::Left,
                             false,
-                            true,
-                            lbl_color,
-                            0.94,
-                            width,
-                            height,
-                        );
-                        let u_w = if item.unit.is_empty() {
-                            0.0
-                        } else {
-                            self.measure_gdi_text(item.unit, st_unit_px, unit_w_fw, false)
-                        };
-                        if !item.unit.is_empty() {
-                            self.draw_gdi_text(
-                                item.unit,
-                                sx,
-                                y_val + (st_val_px - st_unit_px) * 0.75,
-                                sw,
-                                st_unit_px * 1.35,
-                                st_unit_px,
-                                unit_w_fw,
-                                TextAlign::Right,
-                                false,
-                                false,
-                                ink,
-                                unit_alpha,
-                                width,
-                                height,
-                            );
-                        }
-                        let v_avail = (sw - u_w - 1.5 * scale).max(10.0);
-                        self.draw_gdi_text(
-                            &item.value,
-                            sx,
-                            y_val,
-                            v_avail,
-                            st_val_px * 1.3,
-                            st_val_px,
-                            num_w,
-                            TextAlign::Right,
-                            true,
                             false,
-                            val_color,
-                            0.99,
+                            ink,
+                            unit_alpha,
                             width,
                             height,
                         );
                     }
-                }
-                TaskbarSlotContent::Network {
-                    upload_value,
-                    upload_unit,
-                    upload_ratio,
-                    upload_rgb,
-                    download_value,
-                    download_unit,
-                    download_ratio,
-                    download_rgb,
-                    alert,
-                } => {
-                    let up_c = hex_rgb(*upload_rgb);
-                    let dn_c = hex_rgb(*download_rgb);
-                    let up_r = if *upload_ratio <= 0.001 {
-                        0.0
-                    } else {
-                        self.up_smooth.value()
-                    };
-                    let dn_r = if *download_ratio <= 0.001 {
-                        0.0
-                    } else {
-                        self.down_smooth.value()
-                    };
-                    let net_ink_up = if *alert != AlertLevel::Normal || plan.colored_numbers {
-                        up_c
-                    } else {
-                        ink
-                    };
-                    let net_ink_dn = if *alert != AlertLevel::Normal || plan.colored_numbers {
-                        dn_c
-                    } else {
-                        ink
-                    };
 
-                    if plan.style == TaskbarStyle::SingleLine {
-                        let half_w = sw * 0.5;
-                        let cy = ((height as f32) - net_px * 1.2) * 0.5;
-                        let pairs = [
-                            (sx, "↑", upload_value.as_str(), *upload_unit, up_c, net_ink_up),
-                            (
-                                sx + half_w,
-                                "↓",
-                                download_value.as_str(),
-                                *download_unit,
-                                dn_c,
-                                net_ink_dn,
-                            ),
-                        ];
-                        for (px_x, arrow, val_s, u_s, ac, vc) in pairs {
-                            let a_w = self.measure_gdi_text(arrow, net_px, title_w, false);
-                            let v_w = self.measure_gdi_text(val_s, net_px, num_w, true);
-                            self.draw_gdi_text(
-                                arrow,
-                                px_x,
-                                cy,
-                                a_w + 2.0 * scale,
-                                net_px * 1.3,
-                                net_px,
-                                title_w,
-                                TextAlign::Left,
-                                false,
-                                true,
-                                ac,
-                                0.98,
-                                width,
-                                height,
-                            );
-                            self.draw_gdi_text(
-                                val_s,
-                                px_x + a_w + 1.0 * scale,
-                                cy,
-                                v_w + 2.0 * scale,
-                                net_px * 1.3,
-                                net_px,
-                                num_w,
-                                TextAlign::Left,
-                                true,
-                                false,
-                                vc,
-                                0.99,
-                                width,
-                                height,
-                            );
-                            self.draw_gdi_text(
-                                u_s,
-                                px_x + a_w + v_w + 2.0 * scale,
-                                cy + (net_px - net_unit_px) * 0.72,
-                                (half_w - a_w - v_w).max(8.0),
-                                net_unit_px * 1.3,
-                                net_unit_px,
-                                unit_w_fw,
-                                TextAlign::Left,
-                                false,
-                                false,
-                                ink,
-                                unit_alpha,
-                                width,
-                                height,
-                            );
-                        }
-                    } else {
-                        let show_bars = plan.style != TaskbarStyle::MinimalTwoLine;
-                        let pad_v = 3.5 * scale;
-                        let row_h = ((height as f32) - pad_v * 2.0) * 0.5;
-                        let badge_sz = (13.0 * scale).min(row_h * 0.72);
-                        let badge_r = 3.0 * scale;
-                        let badge_alpha = if is_dark { 0.14 } else { 0.12 };
-                        let text_left = sx + badge_sz + 3.5 * scale;
-                        // Bar and right-aligned speed text share the EXACT same horizontal column!
-                        let col_w = (sw - badge_sz - 3.5 * scale).max(32.0 * scale);
-                        let bar_x = text_left;
-                        let bar_w = col_w;
-                        let net_ink_h = (nv_asc - nv_lead).max(net_px * 0.72);
-                        let bar_gap = 2.5 * scale;
-                        let row_vis_h = if show_bars {
-                            net_ink_h + bar_gap + bar_h
-                        } else {
-                            net_ink_h
-                        };
-
-                        let rows = [
-                            (pad_v, true, upload_value, *upload_unit, up_r, up_c, net_ink_up),
-                            (
-                                pad_v + row_h,
-                                false,
-                                download_value,
-                                *download_unit,
-                                dn_r,
-                                dn_c,
-                                net_ink_dn,
-                            ),
-                        ];
-
-                        for (ry, is_up, val_str, unit_str, ratio_val, accent, val_c) in rows {
-                            let row_ink_top = ry + (row_h - row_vis_h) * 0.5;
-                            let by = row_ink_top + (row_vis_h - badge_sz) * 0.5;
-                            let badge_rect = [sx, by, sx + badge_sz, by + badge_sz];
-                            fill_rounded_rect(
-                                &mut self.pixels,
-                                width,
-                                height,
-                                badge_rect,
-                                badge_r,
-                                accent,
-                                badge_alpha,
-                            );
-                            draw_arrow_glyph(
-                                &mut self.pixels,
-                                width,
-                                height,
-                                badge_rect,
-                                is_up,
-                                accent,
-                            );
-
-                            let unit_measured =
-                                self.measure_gdi_text(unit_str, net_unit_px, unit_w_fw, false);
-                            let text_y = row_ink_top - nv_lead;
-                            let unit_y = text_y + (nv_asc - nu_asc);
-
-                            self.draw_gdi_text(
-                                unit_str,
-                                text_left,
-                                unit_y,
-                                col_w,
-                                net_unit_px * 1.35,
-                                net_unit_px,
-                                unit_w_fw,
-                                TextAlign::Right,
-                                false,
-                                false,
-                                ink,
-                                unit_alpha,
-                                width,
-                                height,
-                            );
-
-                            let val_avail = (col_w - unit_measured - 2.0 * scale).max(8.0);
-                            self.draw_gdi_text(
-                                val_str,
-                                text_left,
-                                text_y,
-                                val_avail,
-                                net_px * 1.35,
-                                net_px,
-                                num_w,
-                                TextAlign::Right,
-                                true,
-                                false,
-                                val_c,
-                                0.99,
-                                width,
-                                height,
-                            );
-
-                            if show_bars {
-                                let net_bar_y = row_ink_top + net_ink_h + bar_gap;
-                                fill_rounded_rect(
-                                    &mut self.pixels,
-                                    width,
-                                    height,
-                                    [bar_x, net_bar_y, bar_x + bar_w, net_bar_y + bar_h],
-                                    bar_r,
-                                    track_rgb,
-                                    track_alpha,
-                                );
-                                if ratio_val > 0.002 {
-                                    let fw = (bar_w * ratio_val).clamp(bar_h * 0.6, bar_w);
-                                    fill_rounded_rect(
-                                        &mut self.pixels,
-                                        width,
-                                        height,
-                                        [bar_x, net_bar_y, bar_x + fw, net_bar_y + bar_h],
-                                        bar_r,
-                                        accent,
-                                        0.95,
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    // Bottom-aligned 35px status graphic centered on exact same axis
+                    let cur_gw = graphic_w_px.min(sw - 2.0 * scale).max(24.0 * scale);
+                    let gx = sx + (sw - cur_gw) * 0.5;
+                    draw_status_graphic(
+                        &mut self.pixels,
+                        width,
+                        height,
+                        plan.style,
+                        gx,
+                        graphic_top,
+                        cur_gw,
+                        bot_ink_y,
+                        smooth_ratio,
+                        accent,
+                        track_rgb,
+                        track_alpha,
+                        history,
+                        scale,
+                        is_dark,
+                    );
                 }
             }
         }
 
         // Convert premultiplied RGBA f32 -> premultiplied BGRA u8 for UpdateLayeredWindow.
-        // Inside all interactive flyout slots (Network + TodayTraffic), clamp alpha >= 1 (0.39%
-        // invisible) so Windows layered hit-testing catches 100% of clicks/double-clicks anywhere!
+        // Clamp alpha >= 1 inside interactive slots (Network + TodayTraffic) for 100% hit-testing.
         self.bgra.clear();
         self.bgra.resize(count * 4, 0);
         for (i, p) in self.pixels.iter().enumerate() {
@@ -1059,19 +1168,6 @@ impl TaskbarPainter {
         }
     }
 
-    fn measure_gdi_text_yahei(&mut self, text: &str, font_size_px: f32, weight: i32) -> f32 {
-        let hfont = self.cached_font(font_size_px, weight, true);
-        unsafe {
-            let mem_dc = self.scratch_dc;
-            let old = SelectObject(mem_dc, hfont.into());
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let mut sz = SIZE::default();
-            let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut sz);
-            SelectObject(mem_dc, old);
-            sz.cx as f32
-        }
-    }
-
     fn measure_gdi_text(&mut self, text: &str, font_size_px: f32, weight: i32, tabular: bool) -> f32 {
         let hfont = self.cached_font(font_size_px, weight, has_non_ascii(text));
         unsafe {
@@ -1108,34 +1204,42 @@ impl TaskbarPainter {
         }
     }
 
+    /// Renders crisp GDI ClearType sans-serif text into `self.pixels` with optional tabular digits.
     #[allow(clippy::too_many_arguments)]
     fn draw_gdi_text(
         &mut self,
         text: &str,
         x: f32,
         y: f32,
-        max_w: f32,
-        max_h: f32,
+        box_w: f32,
+        box_h: f32,
         font_size_px: f32,
         weight: i32,
         align: TextAlign,
         tabular: bool,
-        force_yahei: bool,
+        force_cjk_font: bool,
         color: Rgb,
         alpha: f32,
         canvas_w: i32,
         canvas_h: i32,
     ) {
-        let rw = max_w.ceil().max(1.0) as i32;
-        let rh = max_h.ceil().max(1.0) as i32;
-        let hfont = self.cached_font(font_size_px, weight, force_yahei || has_non_ascii(text));
+        if text.is_empty() || box_w <= 1.0 || box_h <= 1.0 {
+            return;
+        }
+        let bw = (box_w.ceil() as i32).max(4);
+        let bh = (box_h.ceil() as i32).max(4);
+        let hfont = self.cached_font(font_size_px, weight, force_cjk_font || has_non_ascii(text));
+
         unsafe {
             let mem_dc = self.scratch_dc;
+            if mem_dc.0.is_null() {
+                return;
+            }
             let mut bi = BITMAPINFO::default();
             bi.bmiHeader = BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: rw,
-                biHeight: -rh,
+                biWidth: bw,
+                biHeight: -bh,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -1150,12 +1254,12 @@ impl TaskbarPainter {
                 let _ = DeleteObject(dib.into());
                 return;
             }
-            let old_bmp = SelectObject(mem_dc, dib.into());
-            std::ptr::write_bytes(bits.cast::<u8>(), 0, (rw * rh * 4) as usize);
+            std::ptr::write_bytes(bits.cast::<u8>(), 0, (bw * bh * 4) as usize);
 
+            let old_bmp = SelectObject(mem_dc, dib.into());
             let old_font = SelectObject(mem_dc, hfont.into());
-            let _ = SetBkMode(mem_dc, TRANSPARENT);
-            let _ = SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
+            SetBkMode(mem_dc, TRANSPARENT);
+            SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
 
             if tabular {
                 let mut digit_sz = SIZE::default();
@@ -1163,71 +1267,74 @@ impl TaskbarPainter {
                 let _ = GetTextExtentPoint32W(mem_dc, &zero, &mut digit_sz);
                 let digit_w = digit_sz.cx.max(1);
 
+                let mut glyphs: Vec<([u16; 2], usize, i32, i32)> = Vec::with_capacity(text.len());
                 let mut total_w = 0i32;
-                let mut glyph_widths = Vec::with_capacity(text.len());
                 for ch in text.chars() {
                     let mut buf = [0u16; 2];
-                    let enc = ch.encode_utf16(&mut buf);
+                    let len = ch.encode_utf16(&mut buf).len();
                     let mut sz = SIZE::default();
-                    let _ = GetTextExtentPoint32W(mem_dc, enc, &mut sz);
-                    let slot_w = if ch.is_ascii_digit() { digit_w } else { sz.cx };
-                    total_w += slot_w;
-                    glyph_widths.push((ch, sz.cx, slot_w));
+                    let _ = GetTextExtentPoint32W(mem_dc, &buf[..len], &mut sz);
+                    let cell_w = if ch.is_ascii_digit() { digit_w } else { sz.cx };
+                    glyphs.push((buf, len, sz.cx, cell_w));
+                    total_w += cell_w;
                 }
 
-                let mut cursor_x = match align {
-                    TextAlign::Right => (rw - total_w).max(0),
-                    TextAlign::Center => ((rw - total_w) / 2).max(0),
+                let mut cx = match align {
                     TextAlign::Left => 0,
+                    TextAlign::Center => ((bw - total_w) / 2).max(0),
+                    TextAlign::Right => (bw - total_w).max(0),
                 };
-                for (ch, actual_w, slot_w) in glyph_widths {
-                    let mut buf = [0u16; 2];
-                    let enc = ch.encode_utf16(&mut buf);
-                    let pad = (slot_w - actual_w) / 2;
-                    let _ = TextOutW(mem_dc, cursor_x + pad, 0, enc);
-                    cursor_x += slot_w;
+                for (buf, len, actual_w, cell_w) in glyphs {
+                    let gx = cx + (cell_w - actual_w) / 2;
+                    let _ = TextOutW(mem_dc, gx, 0, &buf[..len]);
+                    cx += cell_w;
                 }
             } else {
                 let wide: Vec<u16> = text.encode_utf16().collect();
                 let mut sz = SIZE::default();
                 let _ = GetTextExtentPoint32W(mem_dc, &wide, &mut sz);
-                let draw_x = match align {
-                    TextAlign::Right => (rw - sz.cx).max(0),
-                    TextAlign::Center => ((rw - sz.cx) / 2).max(0),
+                let tx = match align {
                     TextAlign::Left => 0,
+                    TextAlign::Center => ((bw - sz.cx) / 2).max(0),
+                    TextAlign::Right => (bw - sz.cx).max(0),
                 };
-                let _ = TextOutW(mem_dc, draw_x, 0, &wide);
+                let _ = TextOutW(mem_dc, tx, 0, &wide);
             }
 
-            let src = std::slice::from_raw_parts(bits.cast::<u8>(), (rw * rh * 4) as usize);
-            let ox = x.round() as i32;
-            let oy = y.round() as i32;
-            for py in 0..rh {
-                let dy = oy + py;
-                if dy < 0 || dy >= canvas_h {
+            SelectObject(mem_dc, old_font);
+            SelectObject(mem_dc, old_bmp);
+
+            let raw = std::slice::from_raw_parts(bits.cast::<u8>(), (bw * bh * 4) as usize);
+            let dst_x0 = x.round() as i32;
+            let dst_y0 = y.round() as i32;
+
+            for py in 0..bh {
+                let cy = dst_y0 + py;
+                if cy < 0 || cy >= canvas_h {
                     continue;
                 }
-                for px in 0..rw {
-                    let dx = ox + px;
-                    if dx < 0 || dx >= canvas_w {
+                let row_off = (py * bw) as usize;
+                for px in 0..bw {
+                    let cx = dst_x0 + px;
+                    if cx < 0 || cx >= canvas_w {
                         continue;
                     }
-                    let idx = ((py * rw + px) * 4) as usize;
-                    let cov = (src[idx] as f32 + src[idx + 1] as f32 + src[idx + 2] as f32)
-                        / (3.0 * 255.0);
-                    if cov > 0.01 {
-                        let corrected = cov.powf(0.78);
+                    let o = (row_off + px as usize) * 4;
+                    let b = raw[o] as f32;
+                    let g = raw[o + 1] as f32;
+                    let r = raw[o + 2] as f32;
+                    let lum = (r * 0.30 + g * 0.59 + b * 0.11) / 255.0;
+                    if lum > 0.02 {
+                        let cov = lum.powf(0.86).clamp(0.0, 1.0);
                         blend_pixel(
-                            &mut self.pixels[(dy * canvas_w + dx) as usize],
+                            &mut self.pixels[(cy * canvas_w + cx) as usize],
                             color,
-                            corrected * alpha,
+                            alpha * cov,
                         );
                     }
                 }
             }
 
-            SelectObject(mem_dc, old_font);
-            SelectObject(mem_dc, old_bmp);
             let _ = DeleteObject(dib.into());
         }
     }

@@ -46,12 +46,14 @@ pub struct TopProcessItem {
     pub mem_bytes: u64,
 }
 
-/// Compact normalized [0..1] sparkline history (28 recent ticks) for Overview & Tray panel.
+/// Compact normalized [0..1] sparkline history (28 recent ticks) for Overview, Tray & Taskbar LiveTrend.
 #[derive(Debug, Clone, Default)]
 pub struct SparklineHistory {
     pub cpu: Vec<f32>,
     pub mem: Vec<f32>,
     pub gpu: Vec<f32>,
+    pub temp: Vec<f32>,
+    pub vram: Vec<f32>,
     pub disk: Vec<f32>,
     pub net: Vec<f32>,
 }
@@ -99,6 +101,13 @@ pub struct LiveTelemetry {
 
 impl LiveTelemetry {
     pub fn to_taskbar_telemetry(&self) -> TaskbarTelemetry {
+        let mut history = HashMap::new();
+        history.insert(TaskbarModuleKind::Cpu, self.sparklines.cpu.clone());
+        history.insert(TaskbarModuleKind::Memory, self.sparklines.mem.clone());
+        history.insert(TaskbarModuleKind::Gpu, self.sparklines.gpu.clone());
+        history.insert(TaskbarModuleKind::CpuTemp, self.sparklines.temp.clone());
+        history.insert(TaskbarModuleKind::Vram, self.sparklines.vram.clone());
+        history.insert(TaskbarModuleKind::Disk, self.sparklines.disk.clone());
         TaskbarTelemetry {
             today_total_bytes: self.today_tx_bytes.saturating_add(self.today_rx_bytes),
             cpu_usage: Some(self.cpu_usage),
@@ -114,6 +123,7 @@ impl LiveTelemetry {
             upload_ratio: self.network.upload_ratio,
             download_ratio: self.network.download_ratio,
             alerts: self.alerts.clone(),
+            history,
         }
     }
 }
@@ -945,6 +955,8 @@ impl AppRuntime {
                 let mut cpu_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut mem_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut gpu_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut temp_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut vram_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut disk_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut net_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut last_tick = Instant::now();
@@ -1140,6 +1152,11 @@ impl AppRuntime {
                     push_ring(&mut cpu_ring, sys.cpu / 100.0);
                     push_ring(&mut mem_ring, mem_usage / 100.0);
                     push_ring(&mut gpu_ring, gpu_usage.unwrap_or(0.0) / 100.0);
+                    push_ring(
+                        &mut temp_ring,
+                        cpu_temp_c.map(|c| (c - 30.0) / 65.0).unwrap_or(0.0),
+                    );
+                    push_ring(&mut vram_ring, vram_usage.unwrap_or(0.0) / 100.0);
                     let disk_io_ratio = ((disk_read.saturating_add(disk_write) as f32)
                         / (120.0 * 1024.0 * 1024.0))
                         .clamp(0.0, 1.0);
@@ -1196,6 +1213,8 @@ impl AppRuntime {
                             cpu: cpu_ring.iter().copied().collect(),
                             mem: mem_ring.iter().copied().collect(),
                             gpu: gpu_ring.iter().copied().collect(),
+                            temp: temp_ring.iter().copied().collect(),
+                            vram: vram_ring.iter().copied().collect(),
                             disk: disk_ring.iter().copied().collect(),
                             net: net_ring.iter().copied().collect(),
                         },

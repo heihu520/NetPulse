@@ -1,10 +1,11 @@
-//! Pure layout & view-model projection for the NetPulse taskbar widget.
+//! Unified precision layout & view-model projection for the NetPulse taskbar widget.
 //!
-//! Supports 4 structurally distinct styles:
-//! 1. `Dashboard`: Title + Bold Value + 3 DIP short progress bar (classic 3-tier)
-//! 2. `MinimalTwoLine`: Title + Larger Bold Value (no progress bars)
-//! 3. `Stacked2xN`: Hardware metrics paired vertically in 2 rows (~45% narrower)
-//! 4. `SingleLine`: TrafficMonitor ultra-compact single-line flow (`今日 656M · CPU 22% · ↑1.5K ↓1.1K`)
+//! ALL 10 display styles share ONE invariant layout engine:
+//! - Identical module x-positions, widths, height, top alignment line, bottom alignment line,
+//!   and 35px status graphic zone.
+//! - Switching between any of the 10 themes causes 0.0px layout jump.
+//! - Default 6-module compact horizontal layout (`网速 + 今日流量 + CPU + RAM + GPU + 温度`)
+//!   lands cleanly at ~356 DIP without shrinking fonts (`11px` title / `13.5px` value).
 
 use std::collections::HashMap;
 
@@ -31,35 +32,13 @@ pub struct TaskbarTelemetry {
     pub upload_ratio: f32,
     pub download_ratio: f32,
     pub alerts: HashMap<TaskbarModuleKind, AlertLevel>,
-}
-
-/// Compact representation of one hardware / daily-traffic metric item.
-#[derive(Debug, Clone)]
-pub struct MetricItemModel {
-    pub kind: TaskbarModuleKind,
-    pub title: &'static str,
-    pub value: String,
-    pub unit: &'static str,
-    pub ratio: f32,
-    pub accent_rgb: u32,
-    pub alert: AlertLevel,
+    /// Real collected normalized [0..1] historical samples per metric (for Theme 6: LiveTrend).
+    pub history: HashMap<TaskbarModuleKind, Vec<f32>>,
 }
 
 #[derive(Debug, Clone)]
 pub enum TaskbarSlotContent {
-    Hardware {
-        title: &'static str,
-        value: String,
-        unit: &'static str,
-        ratio: f32,
-        accent_rgb: u32,
-        alert: AlertLevel,
-    },
-    /// Used in `TaskbarStyle::Stacked2xN`: two hardware metrics stacked top & bottom.
-    StackedPair {
-        top: MetricItemModel,
-        bottom: Option<MetricItemModel>,
-    },
+    /// Two-row right-aligned number + left-aligned unit network speed slot.
     Network {
         upload_value: String,
         upload_unit: &'static str,
@@ -71,6 +50,24 @@ pub enum TaskbarSlotContent {
         download_rgb: u32,
         alert: AlertLevel,
     },
+    /// Centered two-tier Today Total Traffic slot: title aligned to TOP_LINE, value aligned to BOTTOM_LINE.
+    TodayTraffic {
+        title: &'static str,
+        value: String,
+        unit: &'static str,
+        accent_rgb: u32,
+        alert: AlertLevel,
+    },
+    /// Equal-width 3-tier hardware slot: title (TOP_LINE) -> bold value (center) -> 35px status graphic (BOTTOM_LINE).
+    Hardware {
+        title: &'static str,
+        value: String,
+        unit: &'static str,
+        ratio: f32,
+        accent_rgb: u32,
+        alert: AlertLevel,
+        history: Vec<f32>,
+    },
 }
 
 /// Positioned module rectangle in logical DIPs.
@@ -79,7 +76,7 @@ pub struct TaskbarSlot {
     pub kind: TaskbarModuleKind,
     pub x_dip: f32,
     pub width_dip: f32,
-    /// True if clicking/double-clicking this slot should trigger the floating traffic panel.
+    /// True if clicking/double-clicking this slot triggers the floating traffic panel.
     pub interactive_flyout: bool,
     pub content: TaskbarSlotContent,
 }
@@ -88,17 +85,19 @@ pub struct TaskbarSlot {
 #[derive(Debug, Clone)]
 pub struct TaskbarLayoutPlan {
     pub style: TaskbarStyle,
+    pub show_dividers: bool,
     pub muted_titles: bool,
     pub colored_numbers: bool,
     pub total_width_dip: f32,
     pub height_dip: f32,
+    pub gap_dip: f32,
     pub progress_height_dip: f32,
-    pub hw_bar_width_dip: f32,
-    pub net_bar_width_dip: f32,
+    pub status_graphic_width_dip: f32,
     pub slots: Vec<TaskbarSlot>,
 }
 
-/// Formats byte totals cleanly into `(number, unit)` for the TodayTraffic taskbar slot.
+/// Formats byte totals cleanly into `(number, unit)` for the TodayTraffic taskbar slot
+/// (handles KB, MB, GB, and TB gracefully without overflowing fixed width).
 pub fn format_bytes_parts(bytes: u64, compact: bool) -> (String, &'static str) {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -132,7 +131,15 @@ pub fn format_bytes_parts(bytes: u64, compact: bool) -> (String, &'static str) {
         };
         (num, if compact { "G" } else { "GB" })
     } else {
-        (format!("{:.2}", v / TB), if compact { "T" } else { "TB" })
+        let tb = v / TB;
+        let num = if tb < 10.0 {
+            format!("{tb:.2}")
+        } else if tb < 100.0 {
+            format!("{tb:.1}")
+        } else {
+            format!("{tb:.0}")
+        };
+        (num, if compact { "T" } else { "TB" })
     }
 }
 
@@ -150,8 +157,8 @@ pub fn compact_speed_unit(u: &'static str) -> &'static str {
     }
 }
 
-/// Computes the exact horizontal taskbar layout across all 4 styles with dynamic
-/// width recalculation, threshold alert coloring, and zero empty gaps.
+/// Computes the invariant horizontal taskbar layout shared identically by ALL 10 display themes.
+/// Switching between themes NEVER alters module widths, slot coordinates, or total width.
 pub fn build_taskbar_layout(
     settings: &NetPulseSettings,
     data: &TaskbarTelemetry,
@@ -165,158 +172,50 @@ pub fn build_taskbar_layout(
     };
     let style = settings.display.style;
     let compact = settings.display.compact_units;
-    let font_dip = settings.display.font_size_dip.clamp(8.5, 14.0);
-    let min_hw = (font_dip * 2.9).clamp(28.0, 44.0);
-    let hw_width = settings.display.module_width_dip.max(min_hw).clamp(28.0, 64.0);
-    let hw_bar_w = settings
+    let is_mono_biz = style == TaskbarStyle::MonochromeBusiness;
+    let mono_accent: u32 = if is_dark { 0xCBD5E1 } else { 0x334155 };
+
+    // Unified module widths based on real 11px title / 13.5px bold tabular value geometry.
+    // Default 6 modules: 76 + 58 + 44*4 + 5*7 + 12 = 357 DIP (~356px target).
+    let hw_width = settings.display.module_width_dip.clamp(38.0, 60.0);
+    let graphic_w = settings
         .display
         .hw_bar_width_dip
-        .clamp(20.0, 40.0)
+        .clamp(30.0, 42.0)
         .min(hw_width - 4.0)
-        .max(18.0);
-    let net_bar_w = settings.display.net_bar_width_dip.clamp(36.0, 64.0);
-    let net_content_min = if compact {
-        (font_dip * 3.6).max(net_bar_w)
-    } else {
-        (font_dip * 4.1).max(net_bar_w)
-    };
-    let net_width = match style {
-        TaskbarStyle::SingleLine => (font_dip * 9.8).clamp(84.0, 128.0),
-        _ => (13.5 + 3.5 + net_content_min).clamp(54.0, 84.0),
-    };
-    let gap = settings.display.module_gap_dip.clamp(0.0, 16.0);
-    let pad_x = 4.0f32;
+        .max(28.0);
+    let today_width = if compact { 52.0 } else { 58.0 };
+    let net_width = if compact { 70.0 } else { 76.0 };
+    let gap = settings.display.module_gap_dip.clamp(3.0, 14.0);
+    let pad_x = 6.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
-    let budget_bytes = (settings.monitoring.daily_traffic_budget_gb.max(0.5) as f64)
-        * 1_073_741_824.0;
 
     let alert_of = |k: TaskbarModuleKind| -> AlertLevel {
         data.alerts.get(&k).copied().unwrap_or(AlertLevel::Normal)
     };
+    let resolve_accent = |base: u32, alert: AlertLevel| -> u32 {
+        if alert != AlertLevel::Normal {
+            alert.override_color(base, is_dark)
+        } else if is_mono_biz {
+            mono_accent
+        } else {
+            base
+        }
+    };
+    let hist_of = |k: TaskbarModuleKind| -> Vec<f32> {
+        data.history.get(&k).cloned().unwrap_or_default()
+    };
 
-    // Collect enabled raw items in user-configured order
-    enum RawItem {
-        Metric(MetricItemModel),
-        Network {
-            upload_value: String,
-            upload_unit: &'static str,
-            upload_ratio: f32,
-            upload_rgb: u32,
-            download_value: String,
-            download_unit: &'static str,
-            download_ratio: f32,
-            download_rgb: u32,
-            alert: AlertLevel,
-        },
-    }
+    let mut slots = Vec::new();
+    let mut cursor_x = pad_x;
 
-    let mut raw_items: Vec<RawItem> = Vec::new();
     for item in &settings.display.modules {
         if !item.enabled {
             continue;
         }
         let alert = alert_of(item.kind);
-        let accent_of = |base: u32| alert.override_color(base, is_dark);
 
-        match item.kind {
-            TaskbarModuleKind::TodayTraffic => {
-                let (val, unit) = format_bytes_parts(data.today_total_bytes, compact);
-                let ratio = ((data.today_total_bytes as f64) / budget_bytes).clamp(0.0, 1.0) as f32;
-                raw_items.push(RawItem::Metric(MetricItemModel {
-                    kind: item.kind,
-                    title: "今日",
-                    value: val,
-                    unit,
-                    ratio,
-                    accent_rgb: accent_of(palette.today_traffic),
-                    alert,
-                }));
-            }
-            TaskbarModuleKind::Cpu => {
-                if let Some(m) = build_pct_item(
-                    item.kind,
-                    "CPU",
-                    data.cpu_usage,
-                    accent_of(palette.cpu),
-                    alert,
-                    hide_na,
-                ) {
-                    raw_items.push(RawItem::Metric(m));
-                }
-            }
-            TaskbarModuleKind::CpuTemp => {
-                if let Some(m) = build_temp_item(
-                    item.kind,
-                    "温度",
-                    data.cpu_temp_c,
-                    settings.monitoring.temperature_unit,
-                    accent_of(palette.cpu_temp),
-                    alert,
-                    hide_na,
-                ) {
-                    raw_items.push(RawItem::Metric(m));
-                }
-            }
-            TaskbarModuleKind::Memory => {
-                if let Some(m) = build_pct_item(
-                    item.kind,
-                    "内存",
-                    data.memory_usage,
-                    accent_of(palette.memory),
-                    alert,
-                    hide_na,
-                ) {
-                    raw_items.push(RawItem::Metric(m));
-                }
-            }
-            TaskbarModuleKind::Gpu => {
-                if let Some(m) = build_pct_item(
-                    item.kind,
-                    "GPU",
-                    data.gpu_usage,
-                    accent_of(palette.gpu),
-                    alert,
-                    hide_na,
-                ) {
-                    raw_items.push(RawItem::Metric(m));
-                }
-            }
-            TaskbarModuleKind::Vram => {
-                if let Some(m) = build_pct_item(
-                    item.kind,
-                    "显存",
-                    data.vram_usage,
-                    accent_of(palette.vram),
-                    alert,
-                    hide_na,
-                ) {
-                    raw_items.push(RawItem::Metric(m));
-                }
-            }
-            TaskbarModuleKind::Disk => {
-                if let Some(m) = build_pct_item(
-                    item.kind,
-                    "磁盘",
-                    data.disk_usage,
-                    accent_of(palette.disk),
-                    alert,
-                    hide_na,
-                ) {
-                    raw_items.push(RawItem::Metric(m));
-                }
-            }
-            TaskbarModuleKind::Battery => {
-                if let Some(m) = build_pct_item(
-                    item.kind,
-                    "电池",
-                    data.battery_pct,
-                    accent_of(palette.battery),
-                    alert,
-                    true,
-                ) {
-                    raw_items.push(RawItem::Metric(m));
-                }
-            }
+        let built: Option<(f32, bool, TaskbarSlotContent)> = match item.kind {
             TaskbarModuleKind::Network => {
                 let (up_v, mut up_u) = format_speed(data.upload_bps, settings.monitoring.speed_unit);
                 let (dn_v, mut dn_u) =
@@ -325,195 +224,122 @@ pub fn build_taskbar_layout(
                     up_u = compact_speed_unit(up_u);
                     dn_u = compact_speed_unit(dn_u);
                 }
-                raw_items.push(RawItem::Network {
-                    upload_value: up_v,
-                    upload_unit: up_u,
-                    upload_ratio: if data.upload_bps == 0 {
-                        0.0
-                    } else {
-                        data.upload_ratio.clamp(0.0, 1.0)
-                    },
-                    upload_rgb: accent_of(palette.upload),
-                    download_value: dn_v,
-                    download_unit: dn_u,
-                    download_ratio: if data.download_bps == 0 {
-                        0.0
-                    } else {
-                        data.download_ratio.clamp(0.0, 1.0)
-                    },
-                    download_rgb: accent_of(palette.download),
-                    alert,
-                });
-            }
-        }
-    }
-
-    let mut slots = Vec::new();
-    let mut cursor_x = pad_x;
-
-    match style {
-        TaskbarStyle::Stacked2xN => {
-            // Pair consecutive non-network metrics vertically into 2-row compact columns
-            let pair_w = (font_dip * 5.2).clamp(48.0, 68.0);
-            let mut pending_top: Option<MetricItemModel> = None;
-
-            let push_pair = |slots: &mut Vec<TaskbarSlot>,
-                             cursor_x: &mut f32,
-                             top: MetricItemModel,
-                             bottom: Option<MetricItemModel>| {
-                if !slots.is_empty() {
-                    *cursor_x += gap;
-                }
-                let interactive = top.kind == TaskbarModuleKind::TodayTraffic
-                    || bottom
-                        .as_ref()
-                        .is_some_and(|b| b.kind == TaskbarModuleKind::TodayTraffic);
-                let kind = top.kind;
-                slots.push(TaskbarSlot {
-                    kind,
-                    x_dip: *cursor_x,
-                    width_dip: pair_w,
-                    interactive_flyout: interactive,
-                    content: TaskbarSlotContent::StackedPair { top, bottom },
-                });
-                *cursor_x += pair_w;
-            };
-
-            for item in raw_items {
-                match item {
-                    RawItem::Metric(m) => {
-                        if let Some(top) = pending_top.take() {
-                            push_pair(&mut slots, &mut cursor_x, top, Some(m));
+                Some((
+                    net_width,
+                    true,
+                    TaskbarSlotContent::Network {
+                        upload_value: up_v,
+                        upload_unit: up_u,
+                        upload_ratio: if data.upload_bps == 0 {
+                            0.0
                         } else {
-                            pending_top = Some(m);
-                        }
-                    }
-                    RawItem::Network {
-                        upload_value,
-                        upload_unit,
-                        upload_ratio,
-                        upload_rgb,
-                        download_value,
-                        download_unit,
-                        download_ratio,
-                        download_rgb,
+                            data.upload_ratio.clamp(0.0, 1.0)
+                        },
+                        upload_rgb: resolve_accent(palette.upload, alert),
+                        download_value: dn_v,
+                        download_unit: dn_u,
+                        download_ratio: if data.download_bps == 0 {
+                            0.0
+                        } else {
+                            data.download_ratio.clamp(0.0, 1.0)
+                        },
+                        download_rgb: resolve_accent(palette.download, alert),
                         alert,
-                    } => {
-                        if let Some(top) = pending_top.take() {
-                            push_pair(&mut slots, &mut cursor_x, top, None);
-                        }
-                        if !slots.is_empty() {
-                            cursor_x += gap;
-                        }
-                        slots.push(TaskbarSlot {
-                            kind: TaskbarModuleKind::Network,
-                            x_dip: cursor_x,
-                            width_dip: net_width,
-                            interactive_flyout: true,
-                            content: TaskbarSlotContent::Network {
-                                upload_value,
-                                upload_unit,
-                                upload_ratio,
-                                upload_rgb,
-                                download_value,
-                                download_unit,
-                                download_ratio,
-                                download_rgb,
-                                alert,
-                            },
-                        });
-                        cursor_x += net_width;
-                    }
-                }
+                    },
+                ))
             }
-            if let Some(top) = pending_top.take() {
-                push_pair(&mut slots, &mut cursor_x, top, None);
-            }
-        }
-        TaskbarStyle::Dashboard | TaskbarStyle::MinimalTwoLine | TaskbarStyle::SingleLine => {
-            for item in raw_items {
-                if !slots.is_empty() {
-                    cursor_x += gap;
-                }
-                match item {
-                    RawItem::Metric(m) => {
-                        let w = match style {
-                            TaskbarStyle::SingleLine => {
-                                let extra = if m.kind == TaskbarModuleKind::TodayTraffic {
-                                    1.4
-                                } else {
-                                    1.0
-                                };
-                                (font_dip * 4.5 * extra).clamp(44.0, 74.0)
-                            }
-                            TaskbarStyle::MinimalTwoLine => {
-                                let base = if m.kind == TaskbarModuleKind::TodayTraffic {
-                                    (hw_width + 10.0).max(44.0)
-                                } else {
-                                    hw_width - 2.0
-                                };
-                                base.max(min_hw)
-                            }
-                            TaskbarStyle::Dashboard => {
-                                if m.kind == TaskbarModuleKind::TodayTraffic {
-                                    (hw_width + 10.0).max(46.0)
-                                } else if m.kind == TaskbarModuleKind::CpuTemp {
-                                    hw_width + 2.0
-                                } else {
-                                    hw_width
-                                }
-                            }
-                            TaskbarStyle::Stacked2xN => hw_width,
-                        };
-                        let interactive = m.kind == TaskbarModuleKind::TodayTraffic;
-                        slots.push(TaskbarSlot {
-                            kind: m.kind,
-                            x_dip: cursor_x,
-                            width_dip: w,
-                            interactive_flyout: interactive,
-                            content: TaskbarSlotContent::Hardware {
-                                title: m.title,
-                                value: m.value,
-                                unit: m.unit,
-                                ratio: m.ratio,
-                                accent_rgb: m.accent_rgb,
-                                alert: m.alert,
-                            },
-                        });
-                        cursor_x += w;
-                    }
-                    RawItem::Network {
-                        upload_value,
-                        upload_unit,
-                        upload_ratio,
-                        upload_rgb,
-                        download_value,
-                        download_unit,
-                        download_ratio,
-                        download_rgb,
+            TaskbarModuleKind::TodayTraffic => {
+                let (val, unit) = format_bytes_parts(data.today_total_bytes, compact);
+                Some((
+                    today_width,
+                    true,
+                    TaskbarSlotContent::TodayTraffic {
+                        title: "今日流量",
+                        value: val,
+                        unit,
+                        accent_rgb: resolve_accent(palette.today_traffic, alert),
                         alert,
-                    } => {
-                        slots.push(TaskbarSlot {
-                            kind: TaskbarModuleKind::Network,
-                            x_dip: cursor_x,
-                            width_dip: net_width,
-                            interactive_flyout: true,
-                            content: TaskbarSlotContent::Network {
-                                upload_value,
-                                upload_unit,
-                                upload_ratio,
-                                upload_rgb,
-                                download_value,
-                                download_unit,
-                                download_ratio,
-                                download_rgb,
-                                alert,
-                            },
-                        });
-                        cursor_x += net_width;
-                    }
-                }
+                    },
+                ))
             }
+            TaskbarModuleKind::Cpu => build_pct_slot(
+                "CPU",
+                data.cpu_usage,
+                resolve_accent(palette.cpu, alert),
+                alert,
+                hide_na,
+                hist_of(TaskbarModuleKind::Cpu),
+            )
+            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::Memory => build_pct_slot(
+                "RAM",
+                data.memory_usage,
+                resolve_accent(palette.memory, alert),
+                alert,
+                hide_na,
+                hist_of(TaskbarModuleKind::Memory),
+            )
+            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::Gpu => build_pct_slot(
+                "GPU",
+                data.gpu_usage,
+                resolve_accent(palette.gpu, alert),
+                alert,
+                hide_na,
+                hist_of(TaskbarModuleKind::Gpu),
+            )
+            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::CpuTemp => build_temp_slot(
+                "温度",
+                data.cpu_temp_c,
+                settings.monitoring.temperature_unit,
+                resolve_accent(palette.cpu_temp, alert),
+                alert,
+                hide_na,
+                hist_of(TaskbarModuleKind::CpuTemp),
+            )
+            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::Vram => build_pct_slot(
+                "显存",
+                data.vram_usage,
+                resolve_accent(palette.vram, alert),
+                alert,
+                hide_na,
+                hist_of(TaskbarModuleKind::Vram),
+            )
+            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::Disk => build_pct_slot(
+                "磁盘",
+                data.disk_usage,
+                resolve_accent(palette.disk, alert),
+                alert,
+                hide_na,
+                hist_of(TaskbarModuleKind::Disk),
+            )
+            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::Battery => build_pct_slot(
+                "电池",
+                data.battery_pct,
+                resolve_accent(palette.battery, alert),
+                alert,
+                true,
+                hist_of(TaskbarModuleKind::Battery),
+            )
+            .map(|c| (hw_width, false, c)),
+        };
+
+        if let Some((w, interactive, content)) = built {
+            if !slots.is_empty() {
+                cursor_x += gap;
+            }
+            slots.push(TaskbarSlot {
+                kind: item.kind,
+                x_dip: cursor_x,
+                width_dip: w,
+                interactive_flyout: interactive,
+                content,
+            });
+            cursor_x += w;
         }
     }
 
@@ -525,86 +351,88 @@ pub fn build_taskbar_layout(
 
     TaskbarLayoutPlan {
         style,
+        show_dividers: settings.display.show_dividers,
         muted_titles: settings.display.muted_titles,
         colored_numbers: settings.display.colored_numbers,
         total_width_dip: total_width,
-        height_dip: bar_height_dip.clamp(32.0, 64.0),
+        height_dip: bar_height_dip.clamp(36.0, 64.0),
+        gap_dip: gap,
         progress_height_dip: settings.display.progress_height_dip.clamp(2.0, 3.0),
-        hw_bar_width_dip: hw_bar_w,
-        net_bar_width_dip: net_bar_w.min((net_width - 20.0).max(32.0)).max(32.0),
+        status_graphic_width_dip: graphic_w,
         slots,
     }
 }
 
-fn build_pct_item(
-    kind: TaskbarModuleKind,
+fn build_pct_slot(
     title: &'static str,
     val: Option<f32>,
     accent_rgb: u32,
     alert: AlertLevel,
     hide_na: bool,
-) -> Option<MetricItemModel> {
+    history: Vec<f32>,
+) -> Option<TaskbarSlotContent> {
     match val.filter(|v| v.is_finite()) {
         Some(v) => {
             let clamped = v.clamp(0.0, 100.0);
-            Some(MetricItemModel {
-                kind,
+            Some(TaskbarSlotContent::Hardware {
                 title,
                 value: format!("{clamped:.0}"),
                 unit: "%",
                 ratio: clamped / 100.0,
                 accent_rgb,
                 alert,
+                history,
             })
         }
         None if hide_na => None,
-        None => Some(MetricItemModel {
-            kind,
+        None => Some(TaskbarSlotContent::Hardware {
             title,
             value: "N/A".into(),
             unit: "",
             ratio: 0.0,
             accent_rgb,
             alert: AlertLevel::Normal,
+            history: Vec::new(),
         }),
     }
 }
 
-fn build_temp_item(
-    kind: TaskbarModuleKind,
+fn build_temp_slot(
     title: &'static str,
     celsius: Option<f32>,
     unit: TemperatureUnit,
     accent_rgb: u32,
     alert: AlertLevel,
     hide_na: bool,
-) -> Option<MetricItemModel> {
+    history: Vec<f32>,
+) -> Option<TaskbarSlotContent> {
     match celsius.filter(|v| v.is_finite()) {
         Some(c) => {
             let (disp, unit_str) = match unit {
                 TemperatureUnit::Celsius => (c, "°C"),
                 TemperatureUnit::Fahrenheit => (c * 1.8 + 32.0, "°F"),
             };
-            let ratio = ((c - 25.0) / 75.0).clamp(0.0, 1.0);
-            Some(MetricItemModel {
-                kind,
+            // Real physical thermal range 30°C .. 95°C (never treat raw °C as a percentage!)
+            let ratio = ((c - 30.0) / 65.0).clamp(0.0, 1.0);
+            Some(TaskbarSlotContent::Hardware {
                 title,
                 value: format!("{disp:.0}"),
                 unit: unit_str,
                 ratio,
                 accent_rgb,
                 alert,
+                history,
             })
         }
         None if hide_na => None,
-        None => Some(MetricItemModel {
-            kind,
+        None => Some(TaskbarSlotContent::Hardware {
             title,
             value: "N/A".into(),
             unit: "",
             ratio: 0.0,
             accent_rgb,
             alert: AlertLevel::Normal,
+            history: Vec::new(),
         }),
     }
 }

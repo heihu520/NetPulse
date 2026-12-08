@@ -287,12 +287,7 @@ pub const fn touch_guard_label_zh(m: TouchGuardMode) -> &'static str {
 }
 
 pub const fn taskbar_style_label_zh(s: TaskbarStyle) -> &'static str {
-    match s {
-        TaskbarStyle::Dashboard => "经典仪表盘",
-        TaskbarStyle::MinimalTwoLine => "极简双行",
-        TaskbarStyle::Stacked2xN => "双排堆叠",
-        TaskbarStyle::SingleLine => "单行横排",
-    }
+    s.label_zh()
 }
 
 pub const fn flyout_trigger_label_zh(t: FlyoutTrigger) -> &'static str {

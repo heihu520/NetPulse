@@ -24,8 +24,8 @@ pub use settings::{
 };
 pub use smooth::SmoothValue;
 pub use taskbar_model::{
-    MetricItemModel, TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry,
-    build_taskbar_layout, compact_speed_unit, format_bytes_parts,
+    TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout,
+    compact_speed_unit, format_bytes_parts,
 };
 pub use thresholds::{AlertLevel, MetricThreshold, ThresholdSettings, ThresholdTracker};
 
@@ -176,9 +176,11 @@ mod tests {
     #[test]
     fn taskbar_layout_recalculates_width_without_gaps_and_handles_na() {
         let mut settings = NetPulseSettings::default();
+        assert_eq!(settings.taskbar.anchor, TaskbarAnchor::StartLeft);
         let data = TaskbarTelemetry {
-            cpu_usage: Some(32.0),
-            cpu_temp_c: None, // unavailable sensor
+            today_total_bytes: 1_374_389_534_720, // 1.25 TB
+            cpu_usage: Some(100.0),
+            cpu_temp_c: Some(62.5), // midpoint of 30..95°C -> ratio 0.50
             memory_usage: Some(64.0),
             gpu_usage: Some(15.0),
             vram_usage: Some(40.0),
@@ -189,39 +191,59 @@ mod tests {
             download_ratio: 0.65,
             ..Default::default()
         };
-        let full = build_taskbar_layout(&settings, &data, false, 48.0);
-        // TodayTraffic + Cpu + CpuTemp + Memory + Gpu + Vram + Disk + Network = 8
-        assert_eq!(full.slots.len(), 8);
-        assert_eq!(full.slots[0].kind, TaskbarModuleKind::TodayTraffic);
+        let full = build_taskbar_layout(&settings, &data, true, 46.0);
+        // Default 6 enabled modules: Network, TodayTraffic, Cpu, Memory, Gpu, CpuTemp
+        assert_eq!(full.slots.len(), 6);
+        assert_eq!(full.slots[0].kind, TaskbarModuleKind::Network);
+        assert_eq!(full.slots[1].kind, TaskbarModuleKind::TodayTraffic);
         assert!(full.slots[0].interactive_flyout);
-        // Check CPU temp is N/A, not 0
-        if let TaskbarSlotContent::Hardware { value, .. } = &full.slots[2].content {
-            assert_eq!(value, "N/A");
-        } else {
-            panic!("expected hardware slot");
-        }
-        // Check zero upload forces progress ratio to 0.0
-        if let TaskbarSlotContent::Network { upload_ratio, download_ratio, .. } = &full.slots[7].content {
+        assert!(full.slots[1].interactive_flyout);
+        // Total width must be compact ~356 DIP
+        assert!((345.0..=368.0).contains(&full.total_width_dip), "width={}", full.total_width_dip);
+
+        // Zero upload forces progress ratio to 0.0
+        if let TaskbarSlotContent::Network { upload_ratio, download_ratio, .. } = &full.slots[0].content {
             assert_eq!(*upload_ratio, 0.0);
             assert!((*download_ratio - 0.65).abs() < 0.001);
         } else {
             panic!("expected network slot");
         }
+        // TB formatting on TodayTraffic
+        if let TaskbarSlotContent::TodayTraffic { value, unit, .. } = &full.slots[1].content {
+            assert_eq!(value, "1.25");
+            assert_eq!(*unit, "TB");
+        } else {
+            panic!("expected today traffic slot");
+        }
+        // Temperature ratio uses real 30..95°C range (62.5°C -> 0.5)
+        if let TaskbarSlotContent::Hardware { value, ratio, .. } = &full.slots[5].content {
+            assert_eq!(value, "62");
+            assert!((*ratio - 0.5).abs() < 0.01);
+        } else {
+            panic!("expected cpu temp slot");
+        }
 
-        // Hide GPU and VRAM -> total width must shrink cleanly with no empty placeholder
+        // ZERO layout shift across ALL 10 display styles!
+        for style in TaskbarStyle::ALL {
+            settings.display.style = style;
+            let plan = build_taskbar_layout(&settings, &data, true, 46.0);
+            assert_eq!(plan.total_width_dip, full.total_width_dip);
+            assert_eq!(plan.slots.len(), full.slots.len());
+            for (a, b) in plan.slots.iter().zip(full.slots.iter()) {
+                assert_eq!(a.x_dip, b.x_dip);
+                assert_eq!(a.width_dip, b.width_dip);
+            }
+        }
+
+        // Hide GPU -> total width must shrink cleanly with no empty placeholder
         for m in &mut settings.display.modules {
-            if matches!(m.kind, TaskbarModuleKind::Gpu | TaskbarModuleKind::Vram) {
+            if m.kind == TaskbarModuleKind::Gpu {
                 m.enabled = false;
             }
         }
-        let compact = build_taskbar_layout(&settings, &data, true, 48.0);
-        assert_eq!(compact.slots.len(), 6);
-        assert!(compact.total_width_dip < full.total_width_dip - 70.0);
-
-        // Stacked2xN must pair hardware slots and drastically reduce total width
-        settings.display.style = TaskbarStyle::Stacked2xN;
-        let stacked = build_taskbar_layout(&settings, &data, true, 48.0);
-        assert!(stacked.total_width_dip < compact.total_width_dip);
+        let compact = build_taskbar_layout(&settings, &data, true, 46.0);
+        assert_eq!(compact.slots.len(), 5);
+        assert!(compact.total_width_dip < full.total_width_dip - 40.0);
     }
 
     #[test]

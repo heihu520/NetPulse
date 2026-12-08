@@ -27,37 +27,50 @@ pub enum TaskbarModuleKind {
 impl TaskbarModuleKind {
     pub const fn default_order() -> &'static [Self] {
         &[
+            Self::Network,
             Self::TodayTraffic,
             Self::Cpu,
-            Self::CpuTemp,
             Self::Memory,
             Self::Gpu,
+            Self::CpuTemp,
             Self::Vram,
             Self::Disk,
-            Self::Network,
+            Self::Battery,
         ]
+    }
+
+    pub const fn default_enabled(self) -> bool {
+        matches!(
+            self,
+            Self::Network
+                | Self::TodayTraffic
+                | Self::Cpu
+                | Self::Memory
+                | Self::Gpu
+                | Self::CpuTemp
+        )
     }
 
     pub const fn label_zh(self) -> &'static str {
         match self {
+            Self::Network => "上下行网速",
             Self::TodayTraffic => "今日流量",
             Self::Cpu => "CPU",
-            Self::CpuTemp => "CPU温度",
-            Self::Memory => "内存",
+            Self::CpuTemp => "温度",
+            Self::Memory => "RAM 内存",
             Self::Gpu => "GPU",
             Self::Vram => "显存",
             Self::Disk => "磁盘",
-            Self::Network => "网速",
             Self::Battery => "电池",
         }
     }
 
     pub const fn label_short(self) -> &'static str {
         match self {
-            Self::TodayTraffic => "今日",
+            Self::TodayTraffic => "今日流量",
             Self::Cpu => "CPU",
             Self::CpuTemp => "温度",
-            Self::Memory => "内存",
+            Self::Memory => "RAM",
             Self::Gpu => "GPU",
             Self::Vram => "显存",
             Self::Disk => "磁盘",
@@ -108,52 +121,124 @@ pub enum SpeedUnit {
     BitsPerSec,
 }
 
-/// 4 structurally distinct taskbar layout styles (inspired by Argus & TrafficMonitor).
+/// 10 precision taskbar visual themes sharing ONE unified layout engine (zero layout jump!).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskbarStyle {
-    /// Classic 3-tier gauge: Title + Bold Value + Short 3 DIP progress bar.
+    /// 1. 精密分段弧 C2（默认）：9 个等距微型色块组成对称浅弧，精密仪器质感
     #[default]
-    Dashboard,
-    /// Clean 2-line minimal: Title + Larger Bold Value (no progress bars, higher vertical clarity).
-    MinimalTwoLine,
-    /// Geek 2×N stacked pairs: hardware metrics stacked in top/bottom pairs (~45% narrower!).
-    Stacked2xN,
-    /// TrafficMonitor ultra-compact single-line flow: `今日 656M · CPU 22% · ↑1.5K ↓1.1K`.
-    SingleLine,
+    #[serde(alias = "dashboard")]
+    PrecisionArcC2,
+    /// 2. 极简线条：短圆角进度条，简洁自然
+    #[serde(alias = "minimalTwoLine")]
+    MinimalLine,
+    /// 3. 水平能量条：等宽、等高、等距的分段状态块
+    #[serde(alias = "stacked2xN")]
+    EnergyBar,
+    /// 4. 精密刻度：规则排列的长短刻度，类似专业测量仪器
+    PrecisionScale,
+    /// 5. 珍珠圆点：等距微型圆点，通过点亮数量展示负载
+    PearlDots,
+    /// 6. 实时趋势：统一尺寸的微型历史曲线，展示真实采集数据
+    LiveTrend,
+    /// 7. 极光渐变：低饱和度渐变进度条，避免过度发光
+    AuroraGradient,
+    /// 8. 柔和胶囊：低对比度圆角背景，统一模块边界及内边距
+    SoftCapsule,
+    /// 9. 单色商务：低调单色设计，仅在异常状态下使用警示颜色
+    MonochromeBusiness,
+    /// 10. 连续微弧：平缓的连续弧形进度条，保持左右对称
+    #[serde(alias = "singleLine")]
+    ContinuousArc,
 }
 
-/// 6 curated color presets (both light and dark taskbar variants).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum ColorPreset {
-    #[default]
-    FluentNeon,
-    Monochrome,
-    Nord,
-    Catppuccin,
-    Cyberpunk,
-    ClassicEmerald,
-}
-
-impl ColorPreset {
-    pub const ALL: [Self; 6] = [
-        Self::FluentNeon,
-        Self::Monochrome,
-        Self::Nord,
-        Self::Catppuccin,
-        Self::Cyberpunk,
-        Self::ClassicEmerald,
+impl TaskbarStyle {
+    pub const ALL: [Self; 10] = [
+        Self::PrecisionArcC2,
+        Self::MinimalLine,
+        Self::EnergyBar,
+        Self::PrecisionScale,
+        Self::PearlDots,
+        Self::LiveTrend,
+        Self::AuroraGradient,
+        Self::SoftCapsule,
+        Self::MonochromeBusiness,
+        Self::ContinuousArc,
     ];
 
     pub const fn label_zh(self) -> &'static str {
         match self {
-            Self::FluentNeon => "Fluent 霓虹",
-            Self::Monochrome => "极简纯色",
-            Self::Nord => "Nord 北欧",
-            Self::Catppuccin => "莫兰迪柔色",
-            Self::Cyberpunk => "赛博霓虹",
-            Self::ClassicEmerald => "经典翡翠",
+            Self::PrecisionArcC2 => "精密分段弧 C2",
+            Self::MinimalLine => "极简线条",
+            Self::EnergyBar => "水平能量条",
+            Self::PrecisionScale => "精密刻度",
+            Self::PearlDots => "珍珠圆点",
+            Self::LiveTrend => "实时趋势",
+            Self::AuroraGradient => "极光渐变",
+            Self::SoftCapsule => "柔和胶囊",
+            Self::MonochromeBusiness => "单色商务",
+            Self::ContinuousArc => "连续微弧",
+        }
+    }
+
+    pub const fn desc_zh(self) -> &'static str {
+        match self {
+            Self::PrecisionArcC2 => "9 格微块对称浅弧 · 精密仪表感",
+            Self::MinimalLine => "短圆角极简细条 · 清爽百搭",
+            Self::EnergyBar => "等宽等距分段能量块",
+            Self::PrecisionScale => "长短交替专业测量刻度",
+            Self::PearlDots => "等距微型圆点阶梯点亮",
+            Self::LiveTrend => "真实历史采样微型曲线",
+            Self::AuroraGradient => "低饱和柔和多色渐变条",
+            Self::SoftCapsule => "低对比微胶囊边界包裹",
+            Self::MonochromeBusiness => "低调单色 · 超阈值亮告警",
+            Self::ContinuousArc => "对称平滑连续弧形进度",
+        }
+    }
+}
+
+/// 8 independent color themes freely combinable with any of the 10 display styles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorPreset {
+    #[default]
+    #[serde(alias = "fluentNeon", alias = "cyberpunk")]
+    ClassicMulti,
+    #[serde(alias = "nord")]
+    GlacierBlue,
+    #[serde(alias = "catppuccin")]
+    LotusPurple,
+    SakuraPink,
+    #[serde(alias = "classicEmerald")]
+    EmeraldGreen,
+    AmberGold,
+    #[serde(alias = "monochrome")]
+    TitaniumGray,
+    SeaSaltCyan,
+}
+
+impl ColorPreset {
+    pub const ALL: [Self; 8] = [
+        Self::ClassicMulti,
+        Self::GlacierBlue,
+        Self::LotusPurple,
+        Self::SakuraPink,
+        Self::EmeraldGreen,
+        Self::AmberGold,
+        Self::TitaniumGray,
+        Self::SeaSaltCyan,
+    ];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::ClassicMulti => "经典多彩",
+            Self::GlacierBlue => "冰川蓝",
+            Self::LotusPurple => "藕荷紫",
+            Self::SakuraPink => "樱花粉",
+            Self::EmeraldGreen => "翡翠绿",
+            Self::AmberGold => "琥珀金",
+            Self::TitaniumGray => "钛金灰",
+            Self::SeaSaltCyan => "海盐青",
         }
     }
 }
@@ -176,134 +261,189 @@ pub struct ColorPalette {
 
 impl Default for ColorPalette {
     fn default() -> Self {
-        Self::for_preset(ColorPreset::FluentNeon, false)
+        Self::for_preset(ColorPreset::ClassicMulti, false)
     }
 }
 
 impl ColorPalette {
     pub const fn for_preset(preset: ColorPreset, dark: bool) -> Self {
         match (preset, dark) {
-            (ColorPreset::FluentNeon, false) => Self::light_default(),
-            (ColorPreset::FluentNeon, true) => Self::dark_default(),
-            (ColorPreset::Monochrome, false) => Self {
+            (ColorPreset::ClassicMulti, false) => Self::light_default(),
+            (ColorPreset::ClassicMulti, true) => Self::dark_default(),
+            // 冰川蓝
+            (ColorPreset::GlacierBlue, false) => Self {
+                today_traffic: 0x0284C7,
+                cpu: 0x0369A1,
+                cpu_temp: 0x0E7490,
+                memory: 0x2563EB,
+                gpu: 0x0284C7,
+                vram: 0x1D4ED8,
+                disk: 0x0369A1,
+                upload: 0x0891B2,
+                download: 0x0284C7,
+                battery: 0x0369A1,
+            },
+            (ColorPreset::GlacierBlue, true) => Self {
+                today_traffic: 0x7DD3FC,
+                cpu: 0x38BDF8,
+                cpu_temp: 0x67E8F9,
+                memory: 0x60A5FA,
+                gpu: 0x7DD3FC,
+                vram: 0x93C5FD,
+                disk: 0x38BDF8,
+                upload: 0x67E8F9,
+                download: 0x38BDF8,
+                battery: 0x7DD3FC,
+            },
+            // 藕荷紫
+            (ColorPreset::LotusPurple, false) => Self {
+                today_traffic: 0x7C3AED,
+                cpu: 0x6D28D9,
+                cpu_temp: 0x9333EA,
+                memory: 0x7E22CE,
+                gpu: 0x8B5CF6,
+                vram: 0xA21CAF,
+                disk: 0x6D28D9,
+                upload: 0x9333EA,
+                download: 0x7C3AED,
+                battery: 0x8B5CF6,
+            },
+            (ColorPreset::LotusPurple, true) => Self {
+                today_traffic: 0xC4B5FD,
+                cpu: 0xA78BFA,
+                cpu_temp: 0xD8B4FE,
+                memory: 0xC084FC,
+                gpu: 0xB794F4,
+                vram: 0xE879F9,
+                disk: 0xA78BFA,
+                upload: 0xD8B4FE,
+                download: 0xA78BFA,
+                battery: 0xC4B5FD,
+            },
+            // 樱花粉
+            (ColorPreset::SakuraPink, false) => Self {
+                today_traffic: 0xDB2777,
+                cpu: 0xBE185D,
+                cpu_temp: 0xE11D48,
+                memory: 0xDB2777,
+                gpu: 0xC026D3,
+                vram: 0xE11D48,
+                disk: 0xBE185D,
+                upload: 0xEC4899,
+                download: 0xDB2777,
+                battery: 0xEC4899,
+            },
+            (ColorPreset::SakuraPink, true) => Self {
+                today_traffic: 0xF9A8D4,
+                cpu: 0xF472B6,
+                cpu_temp: 0xFDA4AF,
+                memory: 0xF9A8D4,
+                gpu: 0xF0ABFC,
+                vram: 0xFB7185,
+                disk: 0xF472B6,
+                upload: 0xFBCFE8,
+                download: 0xF472B6,
+                battery: 0xF9A8D4,
+            },
+            // 翡翠绿
+            (ColorPreset::EmeraldGreen, false) => Self {
+                today_traffic: 0x059669,
+                cpu: 0x047857,
+                cpu_temp: 0x0D9488,
+                memory: 0x10B981,
+                gpu: 0x16A34A,
+                vram: 0x0D9488,
+                disk: 0x059669,
+                upload: 0x10B981,
+                download: 0x0D9488,
+                battery: 0x16A34A,
+            },
+            (ColorPreset::EmeraldGreen, true) => Self {
+                today_traffic: 0x6EE7B7,
+                cpu: 0x34D399,
+                cpu_temp: 0x2DD4BF,
+                memory: 0x4ADE80,
+                gpu: 0x10E88A,
+                vram: 0x5EEAD4,
+                disk: 0x34D399,
+                upload: 0x34D399,
+                download: 0x2DD4BF,
+                battery: 0x4ADE80,
+            },
+            // 琥珀金
+            (ColorPreset::AmberGold, false) => Self {
+                today_traffic: 0xB45309,
+                cpu: 0xD97706,
+                cpu_temp: 0xC2410C,
+                memory: 0xCA8A04,
+                gpu: 0xD97706,
+                vram: 0xEA580C,
+                disk: 0xB45309,
+                upload: 0xD97706,
+                download: 0xB45309,
+                battery: 0xCA8A04,
+            },
+            (ColorPreset::AmberGold, true) => Self {
+                today_traffic: 0xFCD34D,
+                cpu: 0xFBBF24,
+                cpu_temp: 0xFB923C,
+                memory: 0xFDE047,
+                gpu: 0xF59E0B,
+                vram: 0xFDBA74,
+                disk: 0xFBBF24,
+                upload: 0xFCD34D,
+                download: 0xF59E0B,
+                battery: 0xFDE047,
+            },
+            // 钛金灰
+            (ColorPreset::TitaniumGray, false) => Self {
                 today_traffic: 0x334155,
                 cpu: 0x334155,
                 cpu_temp: 0x475569,
                 memory: 0x334155,
-                gpu: 0x334155,
+                gpu: 0x475569,
                 vram: 0x475569,
                 disk: 0x475569,
                 upload: 0x1E293B,
-                download: 0x1E293B,
+                download: 0x334155,
                 battery: 0x334155,
             },
-            (ColorPreset::Monochrome, true) => Self {
+            (ColorPreset::TitaniumGray, true) => Self {
                 today_traffic: 0xCBD5E1,
-                cpu: 0xE2E8F0,
-                cpu_temp: 0xCBD5E1,
+                cpu: 0xCBD5E1,
+                cpu_temp: 0x94A3B8,
                 memory: 0xE2E8F0,
-                gpu: 0xE2E8F0,
-                vram: 0xCBD5E1,
-                disk: 0xCBD5E1,
+                gpu: 0xCBD5E1,
+                vram: 0x94A3B8,
+                disk: 0x94A3B8,
                 upload: 0xE2E8F0,
-                download: 0xE2E8F0,
-                battery: 0xE2E8F0,
+                download: 0xCBD5E1,
+                battery: 0xCBD5E1,
             },
-            (ColorPreset::Nord, false) => Self {
-                today_traffic: 0x4C6B8A,
-                cpu: 0x4C7A9B,
-                cpu_temp: 0x5E9CA0,
-                memory: 0x8F6FA6,
-                gpu: 0x6A9666,
-                vram: 0xB46E85,
-                disk: 0xC6974B,
-                upload: 0x4D8B86,
-                download: 0x46709E,
-                battery: 0x6A9666,
-            },
-            (ColorPreset::Nord, true) => Self {
-                today_traffic: 0x88C0D0,
-                cpu: 0x81A1C1,
-                cpu_temp: 0x8FBCBB,
-                memory: 0xB48EAD,
-                gpu: 0xA3BE8C,
-                vram: 0xBF616A,
-                disk: 0xEBCB8B,
-                upload: 0x8FBCBB,
-                download: 0x88C0D0,
-                battery: 0xA3BE8C,
-            },
-            (ColorPreset::Catppuccin, false) => Self {
-                today_traffic: 0x179299,
-                cpu: 0x1E66F5,
-                cpu_temp: 0x04A5E5,
-                memory: 0x8839EF,
-                gpu: 0x40A02B,
-                vram: 0xEA76CB,
-                disk: 0xDF8E1D,
-                upload: 0x179299,
-                download: 0x209FB5,
-                battery: 0x40A02B,
-            },
-            (ColorPreset::Catppuccin, true) => Self {
-                today_traffic: 0x94E2D5,
-                cpu: 0x89B4FA,
-                cpu_temp: 0x89DCEB,
-                memory: 0xCBA6F7,
-                gpu: 0xA6E3A1,
-                vram: 0xF5C2E7,
-                disk: 0xF9E2AF,
-                upload: 0x94E2D5,
-                download: 0x74C7EC,
-                battery: 0xA6E3A1,
-            },
-            (ColorPreset::Cyberpunk, false) => Self {
-                today_traffic: 0x0088AA,
-                cpu: 0x0099CC,
-                cpu_temp: 0xCC2277,
-                memory: 0x8833DD,
-                gpu: 0x109E56,
-                vram: 0xDD3366,
-                disk: 0xCC8800,
-                upload: 0x00A07A,
-                download: 0x0077EE,
-                battery: 0x109E56,
-            },
-            (ColorPreset::Cyberpunk, true) => Self {
-                today_traffic: 0x22EEFF,
-                cpu: 0x00E5FF,
-                cpu_temp: 0xFF4D9E,
-                memory: 0xC084FC,
-                gpu: 0x4ADE80,
-                vram: 0xFB7185,
-                disk: 0xFACC15,
-                upload: 0x2DD4BF,
-                download: 0x38BDF8,
-                battery: 0x4ADE80,
-            },
-            (ColorPreset::ClassicEmerald, false) => Self {
+            // 海盐青
+            (ColorPreset::SeaSaltCyan, false) => Self {
                 today_traffic: 0x0D9488,
-                cpu: 0x0284C7,
-                cpu_temp: 0xEA580C,
-                memory: 0x7C3AED,
-                gpu: 0x16A34A,
-                vram: 0xDB2777,
-                disk: 0xCA8A04,
-                upload: 0x16A34A,
-                download: 0x0284C7,
-                battery: 0x16A34A,
+                cpu: 0x0891B2,
+                cpu_temp: 0x0E7490,
+                memory: 0x0F766E,
+                gpu: 0x0284C7,
+                vram: 0x0891B2,
+                disk: 0x0D9488,
+                upload: 0x0D9488,
+                download: 0x0891B2,
+                battery: 0x0D9488,
             },
-            (ColorPreset::ClassicEmerald, true) => Self {
-                today_traffic: 0x2DD4BF,
-                cpu: 0x38BDF8,
-                cpu_temp: 0xFB923C,
-                memory: 0xA78BFA,
-                gpu: 0x4ADE80,
-                vram: 0xF472B6,
-                disk: 0xFBBF24,
-                upload: 0x34D399,
-                download: 0x38BDF8,
-                battery: 0x4ADE80,
+            (ColorPreset::SeaSaltCyan, true) => Self {
+                today_traffic: 0x5EEAD4,
+                cpu: 0x2DD4BF,
+                cpu_temp: 0x67E8F9,
+                memory: 0x22D3EE,
+                gpu: 0x38BDF8,
+                vram: 0x5EEAD4,
+                disk: 0x2DD4BF,
+                upload: 0x5EEAD4,
+                download: 0x22D3EE,
+                battery: 0x2DD4BF,
             },
         }
     }
@@ -312,10 +452,10 @@ impl ColorPalette {
         Self {
             today_traffic: 0x0D9488,
             cpu: 0x0284C7,
-            cpu_temp: 0x0891B2,
+            cpu_temp: 0xEA580C,
             memory: 0x7C3AED,
-            gpu: 0xDB2777,
-            vram: 0xE11D48,
+            gpu: 0x16A34A,
+            vram: 0xDB2777,
             disk: 0xD97706,
             upload: 0x059669,
             download: 0x0284C7,
@@ -327,10 +467,10 @@ impl ColorPalette {
         Self {
             today_traffic: 0x2DD4BF,
             cpu: 0x38BDF8,
-            cpu_temp: 0x22D3EE,
+            cpu_temp: 0xFB923C,
             memory: 0xA78BFA,
-            gpu: 0xF472B6,
-            vram: 0xFB7185,
+            gpu: 0x4ADE80,
+            vram: 0xF472B6,
             disk: 0xFBBF24,
             upload: 0x34D399,
             download: 0x38BDF8,
@@ -368,28 +508,19 @@ impl LayoutDensity {
         display.density = self;
         match self {
             Self::Compact => {
-                display.font_size_dip = 10.0;
-                display.module_width_dip = 36.0;
-                display.module_gap_dip = 4.0;
-                display.hw_bar_width_dip = 24.0;
-                display.net_bar_width_dip = 42.0;
-                display.compact_units = true;
+                display.module_width_dip = 42.0;
+                display.module_gap_dip = 5.0;
+                display.hw_bar_width_dip = 34.0;
             }
             Self::Standard => {
-                display.font_size_dip = 11.0;
                 display.module_width_dip = 44.0;
                 display.module_gap_dip = 7.0;
-                display.hw_bar_width_dip = 28.0;
-                display.net_bar_width_dip = 50.0;
-                display.compact_units = false;
+                display.hw_bar_width_dip = 35.0;
             }
             Self::Relaxed => {
-                display.font_size_dip = 12.0;
-                display.module_width_dip = 52.0;
-                display.module_gap_dip = 12.0;
-                display.hw_bar_width_dip = 34.0;
-                display.net_bar_width_dip = 58.0;
-                display.compact_units = false;
+                display.module_width_dip = 48.0;
+                display.module_gap_dip = 10.0;
+                display.hw_bar_width_dip = 36.0;
             }
         }
     }
@@ -402,9 +533,11 @@ pub struct DisplaySettings {
     pub style: TaskbarStyle,
     pub density: LayoutDensity,
     pub color_preset: ColorPreset,
+    /// Show low-contrast hairline vertical dividers between taskbar modules.
+    pub show_dividers: bool,
     /// Abbreviate units (`KB/s` -> `K/s`, `MB` -> `M`) for tighter taskbar fit.
     pub compact_units: bool,
-    /// Use Argus-style refined neutral gray titles + colored micro-dot instead of full neon text.
+    /// Use neutral gray titles instead of colored text.
     pub muted_titles: bool,
     /// Colorize numeric values with metric accent instead of neutral ink.
     pub colored_numbers: bool,
@@ -424,31 +557,28 @@ pub struct DisplaySettings {
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        let mut modules: Vec<ModuleItemConfig> = TaskbarModuleKind::default_order()
+        let modules: Vec<ModuleItemConfig> = TaskbarModuleKind::default_order()
             .iter()
             .copied()
             .map(|kind| ModuleItemConfig {
                 kind,
-                enabled: true,
+                enabled: kind.default_enabled(),
             })
             .collect();
-        modules.push(ModuleItemConfig {
-            kind: TaskbarModuleKind::Battery,
-            enabled: false,
-        });
         Self {
             modules,
-            style: TaskbarStyle::Dashboard,
+            style: TaskbarStyle::PrecisionArcC2,
             density: LayoutDensity::Standard,
-            color_preset: ColorPreset::FluentNeon,
-            compact_units: true,
+            color_preset: ColorPreset::ClassicMulti,
+            show_dividers: true,
+            compact_units: false,
             muted_titles: true,
             colored_numbers: false,
-            font_size_dip: 10.5,
+            font_size_dip: 13.5,
             font_weight: 700,
             module_width_dip: 44.0,
-            module_gap_dip: 8.0,
-            hw_bar_width_dip: 26.0,
+            module_gap_dip: 7.0,
+            hw_bar_width_dip: 35.0,
             net_bar_width_dip: 48.0,
             progress_height_dip: 2.5,
             acrylic_opacity: 0.0,
@@ -467,54 +597,25 @@ impl DisplaySettings {
         self.dark_palette = ColorPalette::for_preset(preset, true);
     }
 
-    /// Applies one of 4 designer-tuned turnkey taskbar style presets so users get
-    /// crisp alignment and balanced proportions in 1 click without touching 10 sliders.
+    /// Switches display style cleanly WITHOUT altering module widths, fonts, or gaps
+    /// (zero layout jump invariant across all 10 styles!).
     pub fn apply_style_preset(&mut self, style: TaskbarStyle) {
         self.style = style;
-        self.muted_titles = true;
-        self.colored_numbers = false;
-        self.compact_units = true;
-        self.font_weight = 700;
-        self.progress_height_dip = 2.5;
-        self.density = LayoutDensity::Standard;
-        match style {
-            TaskbarStyle::Dashboard => {
-                self.font_size_dip = 10.5;
-                self.module_width_dip = 44.0;
-                self.module_gap_dip = 8.0;
-                self.hw_bar_width_dip = 26.0;
-                self.net_bar_width_dip = 48.0;
-            }
-            TaskbarStyle::MinimalTwoLine => {
-                self.font_size_dip = 10.5;
-                self.module_width_dip = 42.0;
-                self.module_gap_dip = 8.0;
-                self.hw_bar_width_dip = 26.0;
-                self.net_bar_width_dip = 46.0;
-            }
-            TaskbarStyle::Stacked2xN => {
-                self.font_size_dip = 10.0;
-                self.module_width_dip = 44.0;
-                self.module_gap_dip = 6.0;
-                self.hw_bar_width_dip = 24.0;
-                self.net_bar_width_dip = 46.0;
-            }
-            TaskbarStyle::SingleLine => {
-                self.font_size_dip = 10.5;
-                self.module_width_dip = 46.0;
-                self.module_gap_dip = 8.0;
-                self.hw_bar_width_dip = 26.0;
-                self.net_bar_width_dip = 48.0;
-            }
-        }
+    }
+
+    /// Restores turnkey v0.4.0 taskbar appearance & 6-module compact layout defaults.
+    pub fn reset_taskbar_defaults(&mut self) {
+        let theme = self.theme;
+        *self = Self::default();
+        self.theme = theme;
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskbarAnchor {
-    #[default]
     TrayLeft,
+    #[default]
     StartLeft,
 }
 
@@ -556,7 +657,7 @@ impl Default for TaskbarSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            anchor: TaskbarAnchor::TrayLeft,
+            anchor: TaskbarAnchor::StartLeft,
             offset_x_dip: 0,
             lock_position: true,
             mouse_passthrough: false,
@@ -845,7 +946,7 @@ pub struct NetPulseSettings {
 impl Default for NetPulseSettings {
     fn default() -> Self {
         Self {
-            schema_version: 4,
+            schema_version: 5,
             display: DisplaySettings::default(),
             taskbar: TaskbarSettings::default(),
             tray: TraySettings::default(),
@@ -883,16 +984,17 @@ impl NetPulseSettings {
         if s.webdav.device_id.trim().is_empty() {
             s.webdav.device_id = WebDavSettings::default().device_id;
         }
-        // One-time v0.3.1 Argus Obsidian & balanced taskbar geometry migration
-        if existed && s.schema_version < 4 {
-            let preset = s.display.color_preset;
-            let style = s.display.style;
-            s.display.apply_color_preset(preset);
-            s.display.apply_style_preset(style);
-            s.schema_version = 4;
+        // One-time v0.4.0 precision 10-theme & 8-palette taskbar migration
+        if existed && s.schema_version < 5 {
+            let saved_theme = s.display.theme;
+            s.display = DisplaySettings::default();
+            s.display.theme = saved_theme;
+            s.taskbar.anchor = TaskbarAnchor::StartLeft;
+            s.taskbar.offset_x_dip = 0;
+            s.schema_version = 5;
             let _ = s.save(path.as_ref());
-        } else if s.schema_version < 4 {
-            s.schema_version = 4;
+        } else if s.schema_version < 5 {
+            s.schema_version = 5;
         }
         s
     }

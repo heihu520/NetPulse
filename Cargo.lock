@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "argus"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argus-app",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "argus-app"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argus-core",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "argus-core"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "arc-swap",
  "log",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "argus-service"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "argus-core",
  "reqwest",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "argus-update-signature"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "argus-update-signature",
  "base64 0.23.1",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "argus-view-logic"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "argus-core",
  "log",
@@ -4709,7 +4709,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argus-core",
@@ -4729,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse-core"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4740,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse-history"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "rusqlite",
