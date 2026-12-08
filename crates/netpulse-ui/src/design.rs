@@ -367,6 +367,9 @@ pub fn format_duration_zh(seconds: u64) -> String {
 /// Standard 12-DIP rounded card container differentiated by surface hierarchy.
 pub fn section_card(tokens: &DesignTokens) -> Div {
     div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .p(px(CARD_PAD))
         .rounded(px(CARD_RADIUS))
         .bg(rgb(tokens.card_bg))
@@ -845,6 +848,8 @@ pub fn argus_setting_card(
 ) -> Div {
     div()
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .px(px(16.0))
         .py(px(12.0))
         .rounded(px(8.0))
@@ -858,6 +863,63 @@ pub fn argus_setting_card(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(svg_icon(icon, 16.0, tokens.text_secondary))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_primary))
+                                .child(title.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(tokens.text_secondary))
+                                .child(description.to_string()),
+                        ),
+                ),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
+/// Vertical-stack Argus setting card for multi-option controls (NIC modes, color swatches,
+/// tray card selectors) so wide button groups wrap naturally and never push off-screen.
+pub fn argus_setting_block(
+    icon: IconName,
+    title: &str,
+    description: &str,
+    control: impl IntoElement,
+    tokens: &DesignTokens,
+) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .px(px(16.0))
+        .py(px(12.0))
+        .rounded(px(8.0))
+        .bg(rgb(tokens.card_bg))
+        .border_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w_full()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -885,7 +947,7 @@ pub fn argus_setting_card(
                         ),
                 ),
         )
-        .child(div().flex_shrink_0().child(control))
+        .child(div().w_full().min_w_0().child(control))
 }
 
 /// Argus Screenshot 1 top overview metric strip card with colored dot, ceiling scale,
@@ -1070,6 +1132,8 @@ pub fn setting_row(
 ) -> Div {
     div()
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .py(px(10.0))
         .border_b_1()
         .border_color(rgb(tokens.border_subtle))
@@ -1081,6 +1145,7 @@ pub fn setting_row(
             div()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .gap_1()

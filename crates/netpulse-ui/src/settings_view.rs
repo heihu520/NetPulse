@@ -16,10 +16,10 @@ use netpulse_core::{
 };
 
 use crate::design::{
-    CTRL_RADIUS, DesignTokens, anchor_label_zh, argus_setting_card, fluent_button, fluent_slider,
-    flyout_trigger_label_zh, nic_mode_label_zh, retention_label_zh, scale_mode_label_zh,
-    section_card, seg_item, segmented_group, setting_row, speed_unit_label_zh, svg_icon,
-    taskbar_style_label_zh, temp_unit_label_zh, theme_label_zh, toggle_switch,
+    CTRL_RADIUS, DesignTokens, anchor_label_zh, argus_setting_block, argus_setting_card,
+    fluent_button, fluent_slider, flyout_trigger_label_zh, nic_mode_label_zh, retention_label_zh,
+    scale_mode_label_zh, section_card, seg_item, segmented_group, setting_row, speed_unit_label_zh,
+    svg_icon, taskbar_style_label_zh, temp_unit_label_zh, theme_label_zh, toggle_switch,
     touch_guard_label_zh, tray_icon_style_label_zh,
 };
 use crate::main_window::{NetPulseWindow, WebDavField};
@@ -155,6 +155,8 @@ pub fn render_settings_page(
 
     // 2. Right scrollable independent cards area
     let mut right_col = div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -214,14 +216,18 @@ pub fn render_settings_page(
 
     div()
         .size_full()
+        .min_w_0()
+        .overflow_hidden()
         .flex()
         .child(rail)
         .child(
             div()
                 .id("settings-right-scroll")
                 .flex_1()
+                .min_w_0()
                 .h_full()
                 .overflow_y_scroll()
+                .overflow_x_hidden()
                 .px(px(24.0))
                 .py(px(18.0))
                 .child(right_col),
@@ -1547,14 +1553,14 @@ fn render_tab_taskbar(
             tray_style_seg,
             tokens,
         ))
-        .child(argus_setting_card(
+        .child(argus_setting_block(
             IconName::Gauge,
             "动态托盘展示指标",
             "选择「数字 + 进度条」托盘图标绑定的实时指标",
             tray_metric_opts,
             tokens,
         ))
-        .child(argus_setting_card(
+        .child(argus_setting_block(
             IconName::LayoutDashboard,
             "托盘快捷面板 4 张实时卡片",
             "点击对应格位循环切换展示指标（CPU / 内存 / GPU / 网络 / 温度 / 今日流量）",
@@ -1716,7 +1722,7 @@ fn render_tab_monitoring(
             interval_seg,
             tokens,
         ))
-        .child(argus_setting_card(
+        .child(argus_setting_block(
             IconName::Network,
             "网卡选择模式",
             "智能排除虚拟网卡可防止 Clash / VPN / WSL 虚拟交换机双倍统计",
@@ -2594,16 +2600,46 @@ fn render_tab_system(
     | crate::updater::UpdateState::ReadyToInstall { info, .. } = &upd_state
         && !info.notes.is_empty()
     {
-        upd_card = upd_card.child(
-            div()
-                .my_2()
-                .p_3()
-                .rounded(px(8.0))
-                .bg(rgb(tokens.surface_subtle))
-                .text_size(px(12.0))
-                .text_color(rgb(tokens.text_secondary))
-                .child(format!("{} 更新说明：\n{}", info.title, info.notes)),
-        );
+        let mut notes_box = div()
+            .w_full()
+            .min_w_0()
+            .my_2()
+            .p_3()
+            .rounded(px(8.0))
+            .bg(rgb(tokens.surface_subtle))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(tokens.text_primary))
+                    .child(format!("{} 更新说明", info.title)),
+            );
+        for raw_line in info.notes.lines().take(18) {
+            let cleaned = raw_line
+                .trim()
+                .trim_start_matches('#')
+                .trim()
+                .replace("**", "")
+                .replace('`', "");
+            if cleaned.is_empty() {
+                continue;
+            }
+            notes_box = notes_box.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(11.5))
+                    .text_color(rgb(tokens.text_secondary))
+                    .child(cleaned),
+            );
+        }
+        upd_card = upd_card.child(notes_box);
     }
 
     upd_card = upd_card
