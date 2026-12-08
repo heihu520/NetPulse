@@ -25,7 +25,7 @@ pub use settings::{
 pub use smooth::SmoothValue;
 pub use taskbar_model::{
     TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout,
-    compact_speed_unit, format_bytes_parts,
+    compact_speed_unit, format_bytes_parts, log_speed_ratio,
 };
 pub use thresholds::{AlertLevel, MetricThreshold, ThresholdSettings, ThresholdTracker};
 

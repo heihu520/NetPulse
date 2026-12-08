@@ -91,8 +91,141 @@ pub enum WebDavField {
     UpdateToken,
 }
 
+/// 120Hz exponential smoother for Main Window overview progress bars, sparklines & live numbers.
+/// Only animates while the main window is visible and deltas exceed epsilon; sleeps at 0% CPU when settled or hidden.
+pub struct UiAnimState {
+    pub upload_bar: f32,
+    pub download_bar: f32,
+    pub cpu_temp_bar: f32,
+    pub vram_bar: f32,
+    pub disk_temp_bar: f32,
+    pub cpu_pct: f32,
+    pub mem_pct: f32,
+    pub gpu_pct: f32,
+    pub vram_pct: f32,
+    pub spark_cpu: Vec<f32>,
+    pub spark_mem: Vec<f32>,
+    pub spark_disk: Vec<f32>,
+    pub spark_net: Vec<f32>,
+    pub spark_gpu: Vec<f32>,
+    initialized: bool,
+}
+
+impl Default for UiAnimState {
+    fn default() -> Self {
+        Self {
+            upload_bar: 0.0,
+            download_bar: 0.0,
+            cpu_temp_bar: 0.0,
+            vram_bar: 0.0,
+            disk_temp_bar: 0.0,
+            cpu_pct: 0.0,
+            mem_pct: 0.0,
+            gpu_pct: 0.0,
+            vram_pct: 0.0,
+            spark_cpu: Vec::new(),
+            spark_mem: Vec::new(),
+            spark_disk: Vec::new(),
+            spark_net: Vec::new(),
+            spark_gpu: Vec::new(),
+            initialized: false,
+        }
+    }
+}
+
+impl UiAnimState {
+    fn ease_scalar(cur: &mut f32, target: f32, dt: f32, tau_up: f32, tau_down: f32) -> bool {
+        let diff = target - *cur;
+        if diff.abs() <= 0.0015 {
+            *cur = target;
+            return false;
+        }
+        let tau = if diff > 0.0 { tau_up } else { tau_down }.max(0.02);
+        let alpha = 1.0 - (-dt / tau).exp();
+        *cur += diff * alpha;
+        (target - *cur).abs() > 0.0015
+    }
+
+    fn ease_vec(cur: &mut Vec<f32>, target: &[f32], dt: f32, tau_up: f32, tau_down: f32) -> bool {
+        if cur.len() != target.len() {
+            *cur = target.to_vec();
+            return false;
+        }
+        let mut active = false;
+        for (c, &t) in cur.iter_mut().zip(target.iter()) {
+            let diff = t - *c;
+            if diff.abs() <= 0.002 {
+                *c = t;
+            } else {
+                let tau = if diff > 0.0 { tau_up } else { tau_down }.max(0.02);
+                let alpha = 1.0 - (-dt / tau).exp();
+                *c += diff * alpha;
+                if (t - *c).abs() > 0.002 {
+                    active = true;
+                }
+            }
+        }
+        active
+    }
+
+    pub fn step(&mut self, live: &LiveTelemetry, dt: f32) -> bool {
+        let t_up = netpulse_core::log_speed_ratio(live.network.tx_bps);
+        let t_dn = netpulse_core::log_speed_ratio(live.network.rx_bps);
+        let t_ct = live
+            .cpu_temp_c
+            .map(|c| ((c - 25.0) / 75.0).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        let t_vr = live.active_vram_usage.unwrap_or(0.0) / 100.0;
+        let t_dt = live
+            .active_disk_temp_c
+            .map(|c| ((c - 20.0) / 60.0).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        let t_cpu = live.cpu_usage;
+        let t_mem = live.mem_usage_pct;
+        let t_gpu = live.active_gpu_usage.unwrap_or(0.0);
+        let t_vram_pct = live.active_vram_usage.unwrap_or(0.0);
+
+        if !self.initialized {
+            self.upload_bar = t_up;
+            self.download_bar = t_dn;
+            self.cpu_temp_bar = t_ct;
+            self.vram_bar = t_vr;
+            self.disk_temp_bar = t_dt;
+            self.cpu_pct = t_cpu;
+            self.mem_pct = t_mem;
+            self.gpu_pct = t_gpu;
+            self.vram_pct = t_vram_pct;
+            self.spark_cpu = live.sparklines.cpu.clone();
+            self.spark_mem = live.sparklines.mem.clone();
+            self.spark_disk = live.sparklines.disk.clone();
+            self.spark_net = live.sparklines.net.clone();
+            self.spark_gpu = live.sparklines.gpu.clone();
+            self.initialized = true;
+            return false;
+        }
+
+        let mut active = false;
+        active |= Self::ease_scalar(&mut self.upload_bar, t_up, dt, 0.14, 0.40);
+        active |= Self::ease_scalar(&mut self.download_bar, t_dn, dt, 0.14, 0.40);
+        active |= Self::ease_scalar(&mut self.cpu_temp_bar, t_ct, dt, 0.22, 0.28);
+        active |= Self::ease_scalar(&mut self.vram_bar, t_vr, dt, 0.22, 0.28);
+        active |= Self::ease_scalar(&mut self.disk_temp_bar, t_dt, dt, 0.22, 0.28);
+        active |= Self::ease_scalar(&mut self.cpu_pct, t_cpu, dt, 0.20, 0.24);
+        active |= Self::ease_scalar(&mut self.mem_pct, t_mem, dt, 0.20, 0.24);
+        active |= Self::ease_scalar(&mut self.gpu_pct, t_gpu, dt, 0.20, 0.24);
+        active |= Self::ease_scalar(&mut self.vram_pct, t_vram_pct, dt, 0.20, 0.24);
+        active |= Self::ease_vec(&mut self.spark_cpu, &live.sparklines.cpu, dt, 0.18, 0.24);
+        active |= Self::ease_vec(&mut self.spark_mem, &live.sparklines.mem, dt, 0.18, 0.24);
+        active |= Self::ease_vec(&mut self.spark_disk, &live.sparklines.disk, dt, 0.18, 0.24);
+        active |= Self::ease_vec(&mut self.spark_net, &live.sparklines.net, dt, 0.14, 0.34);
+        active |= Self::ease_vec(&mut self.spark_gpu, &live.sparklines.gpu, dt, 0.18, 0.24);
+        active
+    }
+}
+
 pub struct NetPulseWindow {
     pub runtime: Arc<AppRuntime>,
+    pub ui_anim: UiAnimState,
     hwnd: Option<isize>,
     last_applied_dark: Option<bool>,
     pub page: NavPage,
@@ -173,6 +306,7 @@ impl NetPulseWindow {
         let focus_handle = cx.focus_handle();
         let view = Self {
             runtime,
+            ui_anim: UiAnimState::default(),
             hwnd: raw_hwnd,
             last_applied_dark: Some(initial_dark),
             page: NavPage::Overview,
@@ -350,26 +484,35 @@ impl NetPulseWindow {
         })
         .detach();
 
-        // Coalesced UI refresh loop (300ms): zero blocking DB calls on UI thread!
+        // Adaptive 120Hz smooth UI animation loop:
+        // - Sleeps 300ms (0% GPU/CPU) when hidden in tray
+        // - Runs at ~100-120Hz (9ms) while progress bars/sparklines are gliding
+        // - Relaxes to 100ms idle poll immediately once values settle
         cx.spawn(async move |this, cx| {
             let mut last_live_gen = 0u64;
             let mut last_settings_gen = 0u64;
             let mut last_db_gen = 0u64;
-            let mut tick_count: u32 = 0;
+            let mut last_hist_refresh = std::time::Instant::now();
+            let mut last_frame = std::time::Instant::now();
+            let mut animating = false;
             loop {
+                let wait_ms = if animating { 9 } else { 100 };
                 cx.background_executor()
-                    .timer(Duration::from_millis(300))
+                    .timer(Duration::from_millis(wait_ms))
                     .await;
-                tick_count = tick_count.wrapping_add(1);
-                let keep_going = this.update(cx, |this, cx| {
+                let now = std::time::Instant::now();
+                let dt = now.duration_since(last_frame).as_secs_f32().clamp(0.004, 0.1);
+                last_frame = now;
+
+                let res = this.update(cx, |this, cx| {
                     if this.runtime.shutdown.load(Ordering::Relaxed) {
                         cx.quit();
-                        return false;
+                        return (false, false, false);
                     }
                     // Background GPU/VRAM sleep optimization (Argus v0.8.0):
                     // skip all UI diffing and GPUI redraws while main window is hidden in tray!
                     if !this.runtime.main_window_open.load(Ordering::Relaxed) {
-                        return true;
+                        return (true, false, true);
                     }
                     let mut need_notify = false;
 
@@ -388,18 +531,36 @@ impl NetPulseWindow {
                         need_notify = true;
                     }
 
+                    // Advance 120Hz smooth easing on Overview/Hardware/Network pages
+                    let live_snap = this.runtime.live_snapshot();
+                    let still_moving = this.ui_anim.step(&live_snap, dt);
+                    if still_moving {
+                        need_notify = true;
+                    }
+
                     // Async refresh every ~30s while viewing History (never blocks UI)
-                    if this.page == NavPage::History && tick_count % 100 == 0 {
+                    if this.page == NavPage::History
+                        && last_hist_refresh.elapsed() >= Duration::from_secs(30)
+                    {
+                        last_hist_refresh = std::time::Instant::now();
                         this.request_history_refresh();
                         this.request_heatmap_refresh();
                     }
                     if need_notify {
                         cx.notify();
                     }
-                    true
+                    (true, still_moving, false)
                 });
-                if !keep_going.unwrap_or(false) {
-                    break;
+                match res {
+                    Ok((true, still_moving, hidden)) => {
+                        animating = still_moving;
+                        if hidden {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(220))
+                                .await;
+                        }
+                    }
+                    _ => break,
                 }
             }
         })
@@ -877,17 +1038,14 @@ impl NetPulseWindow {
             },
             None => ("N/A".into(), "", true),
         };
-        let temp_ratio = live
-            .cpu_temp_c
-            .map(|c| ((c - 25.0) / 75.0).clamp(0.0, 1.0))
-            .unwrap_or(0.0);
+        let temp_ratio = self.ui_anim.cpu_temp_bar;
 
         let (gpu_val, gpu_unit) = match live.active_gpu_usage {
-            Some(v) => (format!("{v:.0}"), "%"),
+            Some(_) => (format!("{:.0}", self.ui_anim.gpu_pct), "%"),
             None => ("N/A".into(), ""),
         };
         let (vram_val, vram_unit, vram_na) = match live.active_vram_usage {
-            Some(v) => (format!("{v:.0}"), "%", false),
+            Some(_) => (format!("{:.0}", self.ui_anim.vram_pct), "%", false),
             None => ("N/A".into(), "", true),
         };
         let (disk_val, disk_unit) = match live.active_disk_usage {
@@ -925,7 +1083,33 @@ impl NetPulseWindow {
             _ => "实时监控中".into(),
         };
 
-        // Top 5-card Argus sparkline overview strip (Screenshot 1 aesthetic)
+        let spark_cpu = if self.ui_anim.spark_cpu.is_empty() {
+            &live.sparklines.cpu
+        } else {
+            &self.ui_anim.spark_cpu
+        };
+        let spark_mem = if self.ui_anim.spark_mem.is_empty() {
+            &live.sparklines.mem
+        } else {
+            &self.ui_anim.spark_mem
+        };
+        let spark_disk = if self.ui_anim.spark_disk.is_empty() {
+            &live.sparklines.disk
+        } else {
+            &self.ui_anim.spark_disk
+        };
+        let spark_net = if self.ui_anim.spark_net.is_empty() {
+            &live.sparklines.net
+        } else {
+            &self.ui_anim.spark_net
+        };
+        let spark_gpu = if self.ui_anim.spark_gpu.is_empty() {
+            &live.sparklines.gpu
+        } else {
+            &self.ui_anim.spark_gpu
+        };
+
+        // Top 5-card Argus sparkline overview strip (120Hz smoothly interpolated!)
         let argus_strip = div()
             .w_full()
             .flex()
@@ -934,10 +1118,10 @@ impl NetPulseWindow {
             .child(argus_overview_strip_card(
                 "CPU",
                 "100%",
-                format!("{:.0}", live.cpu_usage),
+                format!("{:.0}", self.ui_anim.cpu_pct),
                 "%",
                 cpu_sub.trim().to_string(),
-                &live.sparklines.cpu,
+                spark_cpu,
                 tokens.cpu,
                 tokens,
             ))
@@ -945,9 +1129,9 @@ impl NetPulseWindow {
                 "内存",
                 &mem_total_str,
                 format!("{mem_used_gb:.1}"),
-                &format!("GB / {:.0}%", live.mem_usage_pct),
+                &format!("GB / {:.0}%", self.ui_anim.mem_pct),
                 format!("可用 {}", format_bytes(live.mem_avail_bytes)),
-                &live.sparklines.mem,
+                spark_mem,
                 tokens.mem,
                 tokens,
             ))
@@ -961,7 +1145,7 @@ impl NetPulseWindow {
                     format_bytes(live.active_disk_read_bps),
                     format_bytes(live.active_disk_write_bps)
                 ),
-                &live.sparklines.disk,
+                spark_disk,
                 tokens.disk,
                 tokens,
             ))
@@ -971,7 +1155,7 @@ impl NetPulseWindow {
                 dn_v.clone(),
                 dn_u,
                 format!("收 {dn_v} {dn_u} · 发 {up_v} {up_u}"),
-                &live.sparklines.net,
+                spark_net,
                 tokens.upload,
                 tokens,
             ))
@@ -981,7 +1165,7 @@ impl NetPulseWindow {
                 gpu_val,
                 gpu_unit,
                 gpu_sub.trim().to_string(),
-                &live.sparklines.gpu,
+                spark_gpu,
                 tokens.gpu,
                 tokens,
             ));
@@ -1081,7 +1265,7 @@ impl NetPulseWindow {
                                             ),
                                     )
                                     .child(progress_bar(
-                                        live.network.upload_ratio,
+                                        self.ui_anim.upload_bar,
                                         tokens.upload,
                                         2.5,
                                         tokens,
@@ -1144,7 +1328,7 @@ impl NetPulseWindow {
                                             ),
                                     )
                                     .child(progress_bar(
-                                        live.network.download_ratio,
+                                        self.ui_anim.download_bar,
                                         tokens.download,
                                         2.5,
                                         tokens,
@@ -1194,7 +1378,7 @@ impl NetPulseWindow {
                         "显存占用",
                         vram_val,
                         vram_unit,
-                        live.active_vram_usage.unwrap_or(0.0) / 100.0,
+                        self.ui_anim.vram_bar,
                         tokens.vram,
                         if live.active_vram_total_bytes > 0 {
                             format!(
@@ -1213,9 +1397,7 @@ impl NetPulseWindow {
                         "磁盘温度与状态",
                         fmt_temp_parts(live.active_disk_temp_c, settings.monitoring.temperature_unit).0,
                         fmt_temp_parts(live.active_disk_temp_c, settings.monitoring.temperature_unit).1,
-                        live.active_disk_temp_c
-                            .map(|c| ((c - 20.0) / 60.0).clamp(0.0, 1.0))
-                            .unwrap_or(0.0),
+                        self.ui_anim.disk_temp_bar,
                         tokens.disk,
                         live.disks
                             .first()

@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::System::Threading::{
-    AttachThreadInput, CreateMutexW, GetCurrentProcessId, GetCurrentThreadId,
+    ABOVE_NORMAL_PRIORITY_CLASS, AttachThreadInput, CreateMutexW, GetCurrentProcess,
+    GetCurrentProcessId, GetCurrentThreadId, NORMAL_PRIORITY_CLASS, SetPriorityClass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowLongW,
@@ -490,20 +491,125 @@ impl Drop for PdhThermalProbe {
     }
 }
 
-/// Enables or disables startup with Windows via HKCU Run key.
-pub fn set_autostart(enabled: bool, start_minimized: bool) -> Result<(), String> {
+const AUTOSTART_TASK_NAME: &str = "NetPulse_AutoStart";
+
+/// Temporarily boosts process scheduling priority during startup so NetPulse attaches
+/// to the taskbar and renders immediately during Windows login contention, then
+/// settles back to NORMAL priority after 8 seconds.
+pub fn boost_startup_priority() {
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+    std::thread::Builder::new()
+        .name("netpulse-boot-prio".into())
+        .spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            unsafe {
+                let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+            }
+        })
+        .ok();
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn register_high_priority_logon_task(exe_path: &str, args: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>NetPulse High-Priority Instant Taskbar Monitor</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{}</Command>
+      {}
+    </Exec>
+  </Actions>
+</Task>"#,
+        xml_escape(exe_path),
+        if args.is_empty() {
+            String::new()
+        } else {
+            format!("<Arguments>{}</Arguments>", xml_escape(args))
+        }
+    );
+
+    let tmp_xml = std::env::temp_dir().join("netpulse_autostart_task.xml");
+    // UTF-16 LE with BOM for schtasks /XML reliability with non-ASCII install paths
+    let mut bytes = vec![0xFFu8, 0xFEu8];
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    std::fs::write(&tmp_xml, &bytes).map_err(|e| format!("write task xml failed: {e}"))?;
+
+    let status = std::process::Command::new("schtasks.exe")
+        .args([
+            "/Create",
+            "/TN",
+            AUTOSTART_TASK_NAME,
+            "/XML",
+            &tmp_xml.to_string_lossy(),
+            "/F",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| format!("invoke schtasks failed: {e}"))?;
+    let _ = std::fs::remove_file(&tmp_xml);
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("schtasks exited with {}", status))
+    }
+}
+
+fn delete_logon_task() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+fn set_run_key(enabled: bool, exe_path: &str, start_minimized: bool) -> Result<(), String> {
     unsafe {
         let mut hkey = Default::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, Some(0), KEY_WRITE, &mut hkey)
             .ok()
             .map_err(|e| format!("open Run key failed: {e}"))?;
         let result = if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("resolve exe path failed: {e}"))?;
             let cmd = if start_minimized {
-                format!("\"{}\" --minimized", exe.display())
+                format!("\"{exe_path}\" --minimized")
             } else {
-                format!("\"{}\"", exe.display())
+                format!("\"{exe_path}\"")
             };
             let wide = HSTRING::from(cmd);
             let bytes = std::slice::from_raw_parts(
@@ -520,4 +626,42 @@ pub fn set_autostart(enabled: bool, start_minimized: bool) -> Result<(), String>
         let _ = RegCloseKey(hkey);
         result
     }
+}
+
+/// Enables or disables instant high-priority startup with Windows:
+/// Prefers a zero-delay, Above-Normal (`Priority=4`) Task Scheduler `ONLOGON` task
+/// (bypasses Explorer's 10–15s `HKCU\Run` startup delay), falling back to `HKCU\Run`
+/// only if Task Scheduler is restricted by policy.
+pub fn set_autostart(enabled: bool, start_minimized: bool) -> Result<(), String> {
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("resolve exe path failed: {e}"))?;
+        let exe_str = exe.to_string_lossy().to_string();
+        let args = if start_minimized { "--minimized" } else { "" };
+        if register_high_priority_logon_task(&exe_str, args).is_ok() {
+            // Remove slower legacy HKCU\Run key to avoid duplicate launch
+            let _ = set_run_key(false, &exe_str, false);
+            Ok(())
+        } else {
+            set_run_key(true, &exe_str, start_minimized)
+        }
+    } else {
+        delete_logon_task();
+        let _ = set_run_key(false, "", false);
+        Ok(())
+    }
+}
+
+/// On boot, silently upgrades legacy slow `HKCU\Run` autostart entries to the
+/// high-priority instant `ONLOGON` scheduled task in the background (0ms boot impact).
+pub fn sync_autostart_priority_async(enabled: bool, start_minimized: bool) {
+    if !enabled {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("netpulse-autostart-sync".into())
+        .spawn(move || {
+            let _ = set_autostart(true, start_minimized);
+        })
+        .ok();
 }

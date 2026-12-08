@@ -518,9 +518,11 @@ fn render_taskbar_preview(
             netpulse_core::TaskbarSlotContent::Network {
                 upload_value,
                 upload_unit,
+                upload_ratio,
                 upload_rgb,
                 download_value,
                 download_unit,
+                download_ratio,
                 download_rgb,
                 alert,
                 ..
@@ -535,42 +537,7 @@ fn render_taskbar_preview(
                 } else {
                     ink
                 };
-                strip = strip.child(
-                    div()
-                        .w(px(slot.width_dip))
-                        .h(px(36.0))
-                        .flex_shrink_0()
-                        .when(is_cap, |d| {
-                            d.px(px(3.0))
-                                .rounded(px(5.0))
-                                .bg(rgba(cap_bg))
-                                .border_1()
-                                .border_color(rgba(div_c))
-                        })
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .child(preview_net_line("↑", upload_value, upload_unit, *upload_rgb, up_vc, unit_ink, weight))
-                        .child(preview_net_line("↓", download_value, download_unit, *download_rgb, dn_vc, unit_ink, weight)),
-                );
-            }
-            netpulse_core::TaskbarSlotContent::TodayTraffic {
-                title,
-                value,
-                unit,
-                accent_rgb,
-                alert,
-            } => {
-                let tc = if plan.muted_titles && *alert == AlertLevel::Normal {
-                    muted_title_ink
-                } else {
-                    *accent_rgb
-                };
-                let vc = if *alert != AlertLevel::Normal || plan.colored_numbers {
-                    *accent_rgb
-                } else {
-                    ink
-                };
+                let net_g_w = plan.status_graphic_width_dip.min(slot.width_dip - 4.0);
                 strip = strip.child(
                     div()
                         .w(px(slot.width_dip))
@@ -589,8 +556,78 @@ fn render_taskbar_preview(
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(10.5))
-                                .line_height(px(12.0))
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.5))
+                                .child(preview_net_line("↑", upload_value, upload_unit, *upload_rgb, up_vc, unit_ink, weight))
+                                .child(preview_net_line("↓", download_value, download_unit, *download_rgb, dn_vc, unit_ink, weight)),
+                        )
+                        .child(
+                            div()
+                                .w(px(net_g_w))
+                                .flex()
+                                .items_end()
+                                .gap(px(2.0))
+                                .child(render_mini_status_graphic(
+                                    plan.style,
+                                    *upload_ratio,
+                                    *upload_rgb,
+                                    track,
+                                    (net_g_w - 2.0) * 0.5,
+                                    &[],
+                                ))
+                                .child(render_mini_status_graphic(
+                                    plan.style,
+                                    *download_ratio,
+                                    *download_rgb,
+                                    track,
+                                    (net_g_w - 2.0) * 0.5,
+                                    &[],
+                                )),
+                        ),
+                );
+            }
+            netpulse_core::TaskbarSlotContent::TodayTraffic {
+                title,
+                value,
+                unit,
+                ratio,
+                accent_rgb,
+                history,
+                alert,
+            } => {
+                let tc = if plan.muted_titles && *alert == AlertLevel::Normal {
+                    muted_title_ink
+                } else {
+                    *accent_rgb
+                };
+                let vc = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                    *accent_rgb
+                } else {
+                    ink
+                };
+                let g_w = plan.status_graphic_width_dip.min(slot.width_dip - 2.0);
+                strip = strip.child(
+                    div()
+                        .w(px(slot.width_dip))
+                        .h(px(36.0))
+                        .flex_shrink_0()
+                        .when(is_cap, |d| {
+                            d.px(px(3.0))
+                                .rounded(px(5.0))
+                                .bg(rgba(cap_bg))
+                                .border_1()
+                                .border_color(rgba(div_c))
+                        })
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .line_height(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(tc))
                                 .whitespace_nowrap()
@@ -605,19 +642,27 @@ fn render_taskbar_preview(
                                 .child(
                                     div()
                                         .text_size(px(12.5))
-                                        .line_height(px(14.0))
+                                        .line_height(px(13.5))
                                         .font_weight(weight)
                                         .text_color(rgb(vc))
                                         .child(value.clone()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(9.5))
+                                        .text_size(px(9.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(unit_ink))
                                         .child(*unit),
                                 ),
-                        ),
+                        )
+                        .child(render_mini_status_graphic(
+                            plan.style,
+                            *ratio,
+                            *accent_rgb,
+                            track,
+                            g_w,
+                            history,
+                        )),
                 );
             }
             netpulse_core::TaskbarSlotContent::Hardware {
@@ -628,6 +673,7 @@ fn render_taskbar_preview(
                 accent_rgb,
                 alert,
                 history,
+                ..
             } => {
                 let tc = if plan.muted_titles && *alert == AlertLevel::Normal {
                     muted_title_ink
@@ -3513,8 +3559,8 @@ fn render_tab_system(
         .child(upd_card)
         .child(argus_setting_card(
             IconName::Zap,
-            "开机自启动",
-            "登录 Windows 时自动在后台启动 NetPulse（无需管理员权限）",
+            "高优先级开机自启动",
+            "采用无延迟高优先级计划任务（Priority 4），绕开系统 10 秒启动节流，登录即秒显任务栏",
             toggle_switch(
                 "sw-autostart",
                 settings.system.autostart,

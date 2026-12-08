@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use crate::network::format_speed;
 use crate::settings::{
-    NetPulseSettings, TaskbarModuleKind, TaskbarStyle, TemperatureUnit,
+    NetPulseSettings, SpeedUnit, TaskbarModuleKind, TaskbarStyle, TemperatureUnit,
 };
 use crate::thresholds::AlertLevel;
 
@@ -34,28 +34,51 @@ pub struct TaskbarTelemetry {
     pub alerts: HashMap<TaskbarModuleKind, AlertLevel>,
     /// Real collected normalized [0..1] historical samples per metric (for Theme 6: LiveTrend).
     pub history: HashMap<TaskbarModuleKind, Vec<f32>>,
+    /// Real collected log-scaled [0..1] upload & download histories (for Network LiveTrend).
+    pub net_up_history: Vec<f32>,
+    pub net_down_history: Vec<f32>,
+}
+
+/// Professional audio-meter logarithmic speed mapper (0..1) across 100 B/s .. 56+ MB/s.
+/// Keeps everyday browsing (20 KB/s..2 MB/s) alive and expressive while preventing harsh linear clipping.
+pub fn log_speed_ratio(bps: u64) -> f32 {
+    if bps == 0 {
+        return 0.0;
+    }
+    let log10 = (bps as f64).max(1.0).log10();
+    (((log10 - 2.0) / 5.75) as f32).clamp(0.06, 1.0)
 }
 
 #[derive(Debug, Clone)]
 pub enum TaskbarSlotContent {
-    /// Two-row right-aligned number + left-aligned unit network speed slot.
+    /// Unified 3-tier network speed slot:
+    /// Upload (top) + Download (mid) + 35px dual-wing theme-matched status graphic (bottom).
     Network {
         upload_value: String,
         upload_unit: &'static str,
+        upload_bps: u64,
         upload_ratio: f32,
         upload_rgb: u32,
         download_value: String,
         download_unit: &'static str,
+        download_bps: u64,
         download_ratio: f32,
         download_rgb: u32,
+        speed_unit: SpeedUnit,
+        compact_units: bool,
+        up_history: Vec<f32>,
+        down_history: Vec<f32>,
         alert: AlertLevel,
     },
-    /// Centered two-tier Today Total Traffic slot: title aligned to TOP_LINE, value aligned to BOTTOM_LINE.
+    /// Unified 3-tier Today Total Traffic slot:
+    /// Title (TOP_LINE) -> Value+Unit (shared middle axis) -> 35px theme-matched status graphic (BOTTOM_LINE).
     TodayTraffic {
         title: &'static str,
         value: String,
         unit: &'static str,
+        ratio: f32,
         accent_rgb: u32,
+        history: Vec<f32>,
         alert: AlertLevel,
     },
     /// Equal-width 3-tier hardware slot: title (TOP_LINE) -> bold value (center) -> 35px status graphic (BOTTOM_LINE).
@@ -63,6 +86,7 @@ pub enum TaskbarSlotContent {
         title: &'static str,
         value: String,
         unit: &'static str,
+        raw_value: Option<f32>,
         ratio: f32,
         accent_rgb: u32,
         alert: AlertLevel,
@@ -186,7 +210,7 @@ pub fn build_taskbar_layout(
         .min(hw_width - 4.0)
         .max(28.0);
     let today_width = if compact { 50.0 } else { 54.0 };
-    let net_width = if compact { 58.0 } else { 62.0 };
+    let net_width = if compact { 56.0 } else { 60.0 };
     let gap = settings.display.module_gap_dip.clamp(3.0, 14.0);
     let pad_x = 6.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
@@ -231,6 +255,7 @@ pub fn build_taskbar_layout(
                     TaskbarSlotContent::Network {
                         upload_value: up_v,
                         upload_unit: up_u,
+                        upload_bps: data.upload_bps,
                         upload_ratio: if data.upload_bps == 0 {
                             0.0
                         } else {
@@ -239,18 +264,33 @@ pub fn build_taskbar_layout(
                         upload_rgb: resolve_accent(palette.upload, alert),
                         download_value: dn_v,
                         download_unit: dn_u,
+                        download_bps: data.download_bps,
                         download_ratio: if data.download_bps == 0 {
                             0.0
                         } else {
                             data.download_ratio.clamp(0.0, 1.0)
                         },
                         download_rgb: resolve_accent(palette.download, alert),
+                        speed_unit: settings.monitoring.speed_unit,
+                        compact_units: compact,
+                        up_history: data.net_up_history.clone(),
+                        down_history: data.net_down_history.clone(),
                         alert,
                     },
                 ))
             }
             TaskbarModuleKind::TodayTraffic => {
                 let (val, unit) = format_bytes_parts(data.today_total_bytes, compact);
+                let budget_bytes =
+                    (settings.monitoring.daily_traffic_budget_gb.max(1.0) as f64)
+                        * 1024.0
+                        * 1024.0
+                        * 1024.0;
+                let ratio = if data.today_total_bytes == 0 {
+                    0.0
+                } else {
+                    ((data.today_total_bytes as f64) / budget_bytes).clamp(0.06, 1.0) as f32
+                };
                 Some((
                     today_width,
                     true,
@@ -258,7 +298,9 @@ pub fn build_taskbar_layout(
                         title: "今日流量",
                         value: val,
                         unit,
+                        ratio,
                         accent_rgb: resolve_accent(palette.today_traffic, alert),
+                        history: hist_of(TaskbarModuleKind::TodayTraffic),
                         alert,
                     },
                 ))
@@ -379,6 +421,7 @@ fn build_pct_slot(
                 title,
                 value: format!("{clamped:.0}"),
                 unit: "%",
+                raw_value: Some(clamped),
                 ratio: clamped / 100.0,
                 accent_rgb,
                 alert,
@@ -390,6 +433,7 @@ fn build_pct_slot(
             title,
             value: "N/A".into(),
             unit: "",
+            raw_value: None,
             ratio: 0.0,
             accent_rgb,
             alert: AlertLevel::Normal,
@@ -419,6 +463,7 @@ fn build_temp_slot(
                 title,
                 value: format!("{disp:.0}"),
                 unit: unit_str,
+                raw_value: Some(disp),
                 ratio,
                 accent_rgb,
                 alert,
@@ -430,6 +475,7 @@ fn build_temp_slot(
             title,
             value: "N/A".into(),
             unit: "",
+            raw_value: None,
             ratio: 0.0,
             accent_rgb,
             alert: AlertLevel::Normal,

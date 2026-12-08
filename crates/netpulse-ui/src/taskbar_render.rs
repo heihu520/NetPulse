@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use netpulse_core::{
     AlertLevel, SmoothValue, TaskbarLayoutPlan, TaskbarModuleKind, TaskbarSlotContent,
-    TaskbarStyle,
+    TaskbarStyle, compact_speed_unit, format_speed,
 };
 use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -40,6 +40,73 @@ fn hex_rgb(rgb: u32) -> Rgb {
         ((rgb >> 8) & 0xFF) as f32 / 255.0,
         (rgb & 0xFF) as f32 / 255.0,
     ]
+}
+
+#[inline]
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+#[inline]
+fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let k = t.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * k,
+        a[1] + (b[1] - a[1]) * k,
+        a[2] + (b[2] - a[2]) * k,
+    ]
+}
+
+/// Asymmetric fast-attack / smooth-decay damper for silky 120Hz motion without harsh flicker.
+struct DampedValue {
+    current: f64,
+    target: f64,
+    tau_up: f64,
+    tau_down: f64,
+    epsilon: f64,
+    snap_zero_below: f64,
+}
+
+impl DampedValue {
+    fn new(initial: f64, tau_up: f64, tau_down: f64, epsilon: f64, snap_zero_below: f64) -> Self {
+        Self {
+            current: initial,
+            target: initial,
+            tau_up,
+            tau_down,
+            epsilon,
+            snap_zero_below,
+        }
+    }
+
+    fn set_target(&mut self, target: f64) {
+        self.target = target;
+    }
+
+    fn value(&self) -> f64 {
+        self.current
+    }
+
+    fn advance(&mut self, dt_secs: f32) -> bool {
+        let diff = self.target - self.current;
+        if diff.abs() <= self.epsilon {
+            self.current = self.target;
+            return false;
+        }
+        let tau = if diff > 0.0 { self.tau_up } else { self.tau_down }.max(0.01);
+        let alpha = 1.0 - (-(dt_secs.max(0.001) as f64) / tau).exp();
+        self.current += diff * alpha;
+        if self.target == 0.0 && self.current.abs() <= self.snap_zero_below {
+            self.current = 0.0;
+            return false;
+        }
+        if (self.target - self.current).abs() <= self.epsilon {
+            self.current = self.target;
+            false
+        } else {
+            true
+        }
+    }
 }
 
 fn blend_pixel(dst: &mut [f32; 4], color: Rgb, alpha: f32) {
@@ -300,33 +367,30 @@ fn draw_status_graphic(
     let gh = (g_bot - g_top).max(3.0);
 
     match style {
-        // 1. 精密分段弧 C2（默认）：9 个等距微型色块组成对称浅弧
+        // 1. 精密分段弧 C2（默认）：9 个等距微型色块组成对称浅弧（120Hz 连续亮度渐亮/渐隐）
         TaskbarStyle::PrecisionArcC2 => {
             const N: usize = 9;
             let seg_gap = (1.1 * scale).max(1.0);
             let seg_w = ((gw - seg_gap * (N as f32 - 1.0)) / N as f32).max(1.5);
             let seg_h = (2.6 * scale).max(2.0);
             let arc_rise = (gh - seg_h).clamp(1.5 * scale, 3.2 * scale);
-            let lit = if r <= 0.004 {
-                0
-            } else {
-                ((r * N as f32).round() as usize).clamp(1, N)
-            };
+            let lit_f = r * N as f32;
             for i in 0..N {
-                let u = (i as f32 + 0.5) / N as f32; // 0..1
-                let curve = 4.0 * (u - 0.5) * (u - 0.5); // 0 at center, 1 at edges
+                let u = (i as f32 + 0.5) / N as f32;
+                let curve = 4.0 * (u - 0.5) * (u - 0.5);
                 let x = gx + i as f32 * (seg_w + seg_gap);
-                // Edges rest at g_bot, center arches gently upward for instrument symmetry
                 let y = g_bot - seg_h - arc_rise * (1.0 - curve);
-                let is_lit = i < lit;
+                let frac = (lit_f - i as f32).clamp(0.0, 1.0);
+                let col = lerp_rgb(track_rgb, accent, frac);
+                let alpha = lerp_f32(track_alpha * 1.15, 0.96, frac);
                 fill_rounded_rect(
                     pixels,
                     width,
                     height,
                     [x, y, x + seg_w, y + seg_h],
                     (0.8 * scale).min(seg_h * 0.45),
-                    if is_lit { accent } else { track_rgb },
-                    if is_lit { 0.96 } else { track_alpha * 1.15 },
+                    col,
+                    alpha,
                 );
             }
         }
@@ -361,75 +425,63 @@ fn draw_status_graphic(
             }
         }
 
-        // 3. 水平能量条：8 个等宽、等高、等距的分段能量块
+        // 3. 水平能量条：8 个等宽、等高、等距的分段能量块（120Hz 连续渐亮）
         TaskbarStyle::EnergyBar => {
             const N: usize = 8;
             let seg_gap = (1.2 * scale).max(1.0);
             let seg_w = ((gw - seg_gap * (N as f32 - 1.0)) / N as f32).max(1.5);
             let seg_h = (3.4 * scale).max(2.5);
             let y = g_bot - seg_h;
-            let lit = if r <= 0.004 {
-                0
-            } else {
-                ((r * N as f32).round() as usize).clamp(1, N)
-            };
+            let lit_f = r * N as f32;
             for i in 0..N {
                 let x = gx + i as f32 * (seg_w + seg_gap);
-                let is_lit = i < lit;
+                let frac = (lit_f - i as f32).clamp(0.0, 1.0);
                 fill_rounded_rect(
                     pixels,
                     width,
                     height,
                     [x, y, x + seg_w, g_bot],
                     (0.75 * scale).min(seg_h * 0.4),
-                    if is_lit { accent } else { track_rgb },
-                    if is_lit { 0.96 } else { track_alpha * 1.1 },
+                    lerp_rgb(track_rgb, accent, frac),
+                    lerp_f32(track_alpha * 1.1, 0.96, frac),
                 );
             }
         }
 
-        // 4. 精密刻度：9 根长短交替规则刻度
+        // 4. 精密刻度：9 根长短交替规则刻度（120Hz 连续渐亮）
         TaskbarStyle::PrecisionScale => {
             const N: usize = 9;
             let tick_w = (1.5 * scale).max(1.2);
             let step = (gw - tick_w) / (N as f32 - 1.0);
             let tall_h = (5.4 * scale).min(gh);
             let short_h = (3.1 * scale).min(gh * 0.62);
-            let lit = if r <= 0.004 {
-                0
-            } else {
-                ((r * N as f32).round() as usize).clamp(1, N)
-            };
+            let lit_f = r * N as f32;
             for i in 0..N {
                 let x = gx + i as f32 * step;
                 let h = if i % 2 == 0 { tall_h } else { short_h };
-                let is_lit = i < lit;
+                let frac = (lit_f - i as f32).clamp(0.0, 1.0);
                 fill_rounded_rect(
                     pixels,
                     width,
                     height,
                     [x, g_bot - h, x + tick_w, g_bot],
                     tick_w * 0.45,
-                    if is_lit { accent } else { track_rgb },
-                    if is_lit { 0.96 } else { track_alpha * 1.25 },
+                    lerp_rgb(track_rgb, accent, frac),
+                    lerp_f32(track_alpha * 1.25, 0.96, frac),
                 );
             }
         }
 
-        // 5. 珍珠圆点：7 颗等距微型圆点
+        // 5. 珍珠圆点：7 颗等距微型圆点（120Hz 连续渐亮）
         TaskbarStyle::PearlDots => {
             const N: usize = 7;
             let rad = (1.65 * scale).max(1.3);
             let step = (gw - rad * 2.0) / (N as f32 - 1.0);
             let cy = g_bot - rad;
-            let lit = if r <= 0.004 {
-                0
-            } else {
-                ((r * N as f32).round() as usize).clamp(1, N)
-            };
+            let lit_f = r * N as f32;
             for i in 0..N {
                 let cx = gx + rad + i as f32 * step;
-                let is_lit = i < lit;
+                let frac = (lit_f - i as f32).clamp(0.0, 1.0);
                 fill_circle(
                     pixels,
                     width,
@@ -437,8 +489,8 @@ fn draw_status_graphic(
                     cx,
                     cy,
                     rad,
-                    if is_lit { accent } else { track_rgb },
-                    if is_lit { 0.96 } else { track_alpha * 1.2 },
+                    lerp_rgb(track_rgb, accent, frac),
+                    lerp_f32(track_alpha * 1.2, 0.96, frac),
                 );
             }
         }
@@ -591,11 +643,283 @@ fn draw_status_graphic(
     }
 }
 
-/// Stateful smooth-interpolated renderer for the NetPulse taskbar strip.
+/// Renders a dual-wing (Left = Upload Emerald, Right = Download Sky Blue) 35px status graphic
+/// matching ALL 10 display themes identically to hardware tiles, with 120Hz fractional glow.
+#[allow(clippy::too_many_arguments)]
+fn draw_dual_network_status_graphic(
+    pixels: &mut [[f32; 4]],
+    width: i32,
+    height: i32,
+    style: TaskbarStyle,
+    gx: f32,
+    g_top: f32,
+    gw: f32,
+    g_bot: f32,
+    up_ratio: f32,
+    dn_ratio: f32,
+    up_rgb: Rgb,
+    dn_rgb: Rgb,
+    track_rgb: Rgb,
+    track_alpha: f32,
+    up_hist: &[f32],
+    dn_hist: &[f32],
+    scale: f32,
+) {
+    let ru = up_ratio.clamp(0.0, 1.0);
+    let rd = dn_ratio.clamp(0.0, 1.0);
+    let gh = (g_bot - g_top).max(3.0);
+
+    match style {
+        // 1. 精密分段弧 C2：9 块对称弧（左 4 绿上传，中 1 锚点，右 4 蓝下载）
+        TaskbarStyle::PrecisionArcC2 => {
+            const N: usize = 9;
+            let seg_gap = (1.1 * scale).max(1.0);
+            let seg_w = ((gw - seg_gap * (N as f32 - 1.0)) / N as f32).max(1.5);
+            let seg_h = (2.6 * scale).max(2.0);
+            let arc_rise = (gh - seg_h).clamp(1.5 * scale, 3.2 * scale);
+            for i in 0..N {
+                let u = (i as f32 + 0.5) / N as f32;
+                let curve = 4.0 * (u - 0.5) * (u - 0.5);
+                let x = gx + i as f32 * (seg_w + seg_gap);
+                let y = g_bot - seg_h - arc_rise * (1.0 - curve);
+                let (col, alpha) = if i < 4 {
+                    let frac = (ru * 4.0 - i as f32).clamp(0.0, 1.0);
+                    (lerp_rgb(track_rgb, up_rgb, frac), lerp_f32(track_alpha * 1.15, 0.96, frac))
+                } else if i == 4 {
+                    let comb = ru.max(rd) * 0.55;
+                    let anchor_c = if rd >= ru { dn_rgb } else { up_rgb };
+                    (lerp_rgb(track_rgb, anchor_c, comb), lerp_f32(track_alpha * 1.35, 0.72, comb))
+                } else {
+                    let idx_r = i - 5;
+                    let frac = (rd * 4.0 - idx_r as f32).clamp(0.0, 1.0);
+                    (lerp_rgb(track_rgb, dn_rgb, frac), lerp_f32(track_alpha * 1.15, 0.96, frac))
+                };
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [x, y, x + seg_w, y + seg_h],
+                    (0.8 * scale).min(seg_h * 0.45),
+                    col,
+                    alpha,
+                );
+            }
+        }
+
+        // 2 / 7 / 8 / 9. 线条/极光/胶囊/单色：左半段上传绿 + 右半段下载蓝（中间 2px 精致微隔）
+        TaskbarStyle::MinimalLine
+        | TaskbarStyle::AuroraGradient
+        | TaskbarStyle::SoftCapsule
+        | TaskbarStyle::MonochromeBusiness => {
+            let bar_h = if style == TaskbarStyle::AuroraGradient {
+                (2.8 * scale).max(2.2)
+            } else {
+                (2.5 * scale).max(2.0)
+            };
+            let y = g_bot - bar_h;
+            let rad = bar_h * 0.5;
+            let mid_gap = (2.2 * scale).max(1.8);
+            let half_w = ((gw - mid_gap) * 0.5).max(4.0);
+            let lx = gx;
+            let rx = gx + half_w + mid_gap;
+            for (bx, ratio, c) in [(lx, ru, up_rgb), (rx, rd, dn_rgb)] {
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [bx, y, bx + half_w, g_bot],
+                    rad,
+                    track_rgb,
+                    track_alpha,
+                );
+                if ratio > 0.004 {
+                    let fw = (half_w * ratio).clamp(bar_h, half_w);
+                    fill_rounded_rect(
+                        pixels,
+                        width,
+                        height,
+                        [bx, y, bx + fw, g_bot],
+                        rad,
+                        c,
+                        0.96,
+                    );
+                }
+            }
+        }
+
+        // 3. 水平能量条：8 格（左 4 绿上传 + 右 4 蓝下载）
+        TaskbarStyle::EnergyBar => {
+            const N: usize = 8;
+            let seg_gap = (1.2 * scale).max(1.0);
+            let seg_w = ((gw - seg_gap * (N as f32 - 1.0)) / N as f32).max(1.5);
+            let seg_h = (3.4 * scale).max(2.5);
+            let y = g_bot - seg_h;
+            for i in 0..N {
+                let x = gx + i as f32 * (seg_w + seg_gap);
+                let (c, frac) = if i < 4 {
+                    (up_rgb, (ru * 4.0 - i as f32).clamp(0.0, 1.0))
+                } else {
+                    (dn_rgb, (rd * 4.0 - (i - 4) as f32).clamp(0.0, 1.0))
+                };
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [x, y, x + seg_w, g_bot],
+                    (0.75 * scale).min(seg_h * 0.4),
+                    lerp_rgb(track_rgb, c, frac),
+                    lerp_f32(track_alpha * 1.1, 0.96, frac),
+                );
+            }
+        }
+
+        // 4. 精密刻度：9 根长短刻度（左 4 绿 + 中锚线 + 右 4 蓝）
+        TaskbarStyle::PrecisionScale => {
+            const N: usize = 9;
+            let tick_w = (1.5 * scale).max(1.2);
+            let step = (gw - tick_w) / (N as f32 - 1.0);
+            let tall_h = (5.4 * scale).min(gh);
+            let short_h = (3.1 * scale).min(gh * 0.62);
+            for i in 0..N {
+                let x = gx + i as f32 * step;
+                let h = if i % 2 == 0 { tall_h } else { short_h };
+                let (col, alpha) = if i < 4 {
+                    let frac = (ru * 4.0 - i as f32).clamp(0.0, 1.0);
+                    (lerp_rgb(track_rgb, up_rgb, frac), lerp_f32(track_alpha * 1.25, 0.96, frac))
+                } else if i == 4 {
+                    let comb = ru.max(rd) * 0.5;
+                    let ac = if rd >= ru { dn_rgb } else { up_rgb };
+                    (lerp_rgb(track_rgb, ac, comb), lerp_f32(track_alpha * 1.35, 0.72, comb))
+                } else {
+                    let frac = (rd * 4.0 - (i - 5) as f32).clamp(0.0, 1.0);
+                    (lerp_rgb(track_rgb, dn_rgb, frac), lerp_f32(track_alpha * 1.25, 0.96, frac))
+                };
+                fill_rounded_rect(
+                    pixels,
+                    width,
+                    height,
+                    [x, g_bot - h, x + tick_w, g_bot],
+                    tick_w * 0.45,
+                    col,
+                    alpha,
+                );
+            }
+        }
+
+        // 5. 珍珠圆点：7 颗等距圆点（左 3 绿 + 中 1 锚点 + 右 3 蓝）
+        TaskbarStyle::PearlDots => {
+            const N: usize = 7;
+            let rad = (1.65 * scale).max(1.3);
+            let step = (gw - rad * 2.0) / (N as f32 - 1.0);
+            let cy = g_bot - rad;
+            for i in 0..N {
+                let cx = gx + rad + i as f32 * step;
+                let (col, alpha) = if i < 3 {
+                    let frac = (ru * 3.0 - i as f32).clamp(0.0, 1.0);
+                    (lerp_rgb(track_rgb, up_rgb, frac), lerp_f32(track_alpha * 1.2, 0.96, frac))
+                } else if i == 3 {
+                    let comb = ru.max(rd) * 0.55;
+                    let ac = if rd >= ru { dn_rgb } else { up_rgb };
+                    (lerp_rgb(track_rgb, ac, comb), lerp_f32(track_alpha * 1.35, 0.72, comb))
+                } else {
+                    let frac = (rd * 3.0 - (i - 4) as f32).clamp(0.0, 1.0);
+                    (lerp_rgb(track_rgb, dn_rgb, frac), lerp_f32(track_alpha * 1.2, 0.96, frac))
+                };
+                fill_circle(pixels, width, height, cx, cy, rad, col, alpha);
+            }
+        }
+
+        // 6. 实时趋势：双色微型实时曲线（上传绿 + 下载蓝）
+        TaskbarStyle::LiveTrend => {
+            let line_h = (5.8 * scale).min(gh);
+            let base_y = g_bot - 0.8 * scale;
+            fill_rounded_rect(
+                pixels,
+                width,
+                height,
+                [gx, g_bot - 1.0 * scale, gx + gw, g_bot],
+                0.5 * scale,
+                track_rgb,
+                track_alpha * 0.85,
+            );
+            let stroke = (1.25 * scale).max(1.0);
+            for (hist, fallback_r, col) in [(up_hist, ru, up_rgb), (dn_hist, rd, dn_rgb)] {
+                let samples: &[f32] = if hist.len() >= 2 {
+                    let start = hist.len().saturating_sub(14);
+                    &hist[start..]
+                } else {
+                    &[]
+                };
+                if samples.len() >= 2 {
+                    let step = gw / (samples.len() as f32 - 1.0);
+                    for i in 0..(samples.len() - 1) {
+                        let v0 = samples[i].clamp(0.0, 1.0);
+                        let v1 = samples[i + 1].clamp(0.0, 1.0);
+                        let p0 = [gx + i as f32 * step, base_y - v0 * line_h];
+                        let p1 = [gx + (i + 1) as f32 * step, base_y - v1 * line_h];
+                        draw_line_segment(pixels, width, height, p0, p1, stroke, col, 0.92);
+                    }
+                } else {
+                    let y = base_y - fallback_r * line_h;
+                    draw_line_segment(pixels, width, height, [gx, y], [gx + gw, y], stroke, col, 0.88);
+                }
+            }
+        }
+
+        // 10. 连续微弧：左半弧上传绿 + 右半弧下载蓝（平滑对称）
+        TaskbarStyle::ContinuousArc => {
+            const STEPS: usize = 16;
+            let stroke = (2.2 * scale).max(1.8);
+            let half_s = stroke * 0.5;
+            let arc_rise = (gh - stroke).clamp(1.6 * scale, 3.2 * scale);
+            let arc_pt = |u: f32| -> [f32; 2] {
+                let x = gx + half_s + u * (gw - stroke).max(1.0);
+                let curve = 4.0 * (u - 0.5) * (u - 0.5);
+                let y = g_bot - half_s - arc_rise * (1.0 - curve);
+                [x, y]
+            };
+            for i in 0..STEPS {
+                let u0 = i as f32 / STEPS as f32;
+                let u1 = (i + 1) as f32 / STEPS as f32;
+                draw_line_segment(pixels, width, height, arc_pt(u0), arc_pt(u1), stroke, track_rgb, track_alpha);
+            }
+            // Left half [0 .. 0.46 * ru] green
+            let up_end = 0.46 * ru;
+            if up_end > 0.005 {
+                for i in 0..8usize {
+                    let u0 = i as f32 / STEPS as f32;
+                    let u1 = ((i + 1) as f32 / STEPS as f32).min(up_end);
+                    if u1 > u0 {
+                        draw_line_segment(pixels, width, height, arc_pt(u0), arc_pt(u1), stroke, up_rgb, 0.96);
+                    }
+                }
+            }
+            // Right half [0.54 .. 0.54 + 0.46 * rd] blue
+            let dn_end = 0.54 + 0.46 * rd;
+            if rd > 0.005 {
+                for i in 8..STEPS {
+                    let u0 = (i as f32 / STEPS as f32).max(0.54);
+                    let u1 = ((i + 1) as f32 / STEPS as f32).min(dn_end);
+                    if u1 > u0 {
+                        draw_line_segment(pixels, width, height, arc_pt(u0), arc_pt(u1), stroke, dn_rgb, 0.96);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Stateful 120Hz smooth-interpolated renderer for the NetPulse taskbar strip.
 pub struct TaskbarPainter {
     hw_smooth: HashMap<TaskbarModuleKind, SmoothValue>,
-    up_smooth: SmoothValue,
-    down_smooth: SmoothValue,
+    hw_val_smooth: HashMap<TaskbarModuleKind, SmoothValue>,
+    today_smooth: SmoothValue,
+    up_smooth: DampedValue,
+    down_smooth: DampedValue,
+    up_bps_smooth: DampedValue,
+    down_bps_smooth: DampedValue,
+    net_num_col_hold: f32,
+    net_num_shrink_timer: f32,
     pixels: Vec<[f32; 4]>,
     bgra: Vec<u8>,
     scratch_dc: windows::Win32::Graphics::Gdi::HDC,
@@ -607,8 +931,14 @@ impl TaskbarPainter {
         let scratch_dc = unsafe { CreateCompatibleDC(None) };
         Self {
             hw_smooth: HashMap::new(),
-            up_smooth: SmoothValue::new(0.0, 0.16),
-            down_smooth: SmoothValue::new(0.0, 0.16),
+            hw_val_smooth: HashMap::new(),
+            today_smooth: SmoothValue::new(0.0, 0.24),
+            up_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
+            down_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
+            up_bps_smooth: DampedValue::new(0.0, 0.12, 0.28, 0.5, 1.5),
+            down_bps_smooth: DampedValue::new(0.0, 0.12, 0.28, 0.5, 1.5),
+            net_num_col_hold: 0.0,
+            net_num_shrink_timer: 0.0,
             pixels: Vec::new(),
             bgra: Vec::new(),
             scratch_dc,
@@ -626,26 +956,47 @@ impl TaskbarPainter {
 
     pub fn step_animations(&mut self, plan: &TaskbarLayoutPlan, dt_secs: f32) -> bool {
         let mut animating = false;
+        self.net_num_shrink_timer = (self.net_num_shrink_timer - dt_secs).max(0.0);
         for slot in &plan.slots {
             match &slot.content {
-                TaskbarSlotContent::Hardware { ratio, .. } => {
+                TaskbarSlotContent::Hardware {
+                    ratio, raw_value, ..
+                } => {
                     let sv = self
                         .hw_smooth
                         .entry(slot.kind)
-                        .or_insert_with(|| SmoothValue::new(*ratio, 0.18));
+                        .or_insert_with(|| SmoothValue::new(*ratio, 0.22));
                     sv.set_target(*ratio);
                     animating |= sv.advance(dt_secs);
+
+                    if let Some(rv) = *raw_value {
+                        let vv = self
+                            .hw_val_smooth
+                            .entry(slot.kind)
+                            .or_insert_with(|| SmoothValue::new(rv, 0.20));
+                        vv.set_target(rv);
+                        animating |= vv.advance(dt_secs);
+                    }
                 }
-                TaskbarSlotContent::TodayTraffic { .. } => {}
+                TaskbarSlotContent::TodayTraffic { ratio, .. } => {
+                    self.today_smooth.set_target(*ratio);
+                    animating |= self.today_smooth.advance(dt_secs);
+                }
                 TaskbarSlotContent::Network {
+                    upload_bps,
+                    download_bps,
                     upload_ratio,
                     download_ratio,
                     ..
                 } => {
-                    self.up_smooth.set_target(*upload_ratio);
-                    self.down_smooth.set_target(*download_ratio);
+                    self.up_smooth.set_target(*upload_ratio as f64);
+                    self.down_smooth.set_target(*download_ratio as f64);
+                    self.up_bps_smooth.set_target(*upload_bps as f64);
+                    self.down_bps_smooth.set_target(*download_bps as f64);
                     animating |= self.up_smooth.advance(dt_secs);
                     animating |= self.down_smooth.advance(dt_secs);
+                    animating |= self.up_bps_smooth.advance(dt_secs);
+                    animating |= self.down_bps_smooth.advance(dt_secs);
                 }
             }
         }
@@ -718,23 +1069,27 @@ impl TaskbarPainter {
         let title_w = FW_SEMIBOLD.0 as i32;
         let unit_w_fw = FW_SEMIBOLD.0 as i32;
 
-        // Spec typography: Title 11px (600), Value 13-14px (700), Unit ~10px (600)
+        // Spec typography: Title 11px Latin / ~10px optically matched CJK (600),
+        // Value 13-14px (700), Unit ~10px (600), Compact Network 11.5px (700)
         let val_dip = font_size_dip.clamp(12.5, 14.5);
         let title_px = (11.0 * scale).clamp(9.0, 34.0);
+        let cjk_title_px = (title_px * 0.90).clamp(8.5, 31.0);
         let value_px = (val_dip * scale).clamp(11.0, 42.0);
         let unit_px = (10.0 * scale).clamp(8.5, 30.0);
-        let net_px = ((val_dip - 0.5).clamp(12.0, 14.0) * scale).clamp(10.5, 40.0);
-        let net_unit_px = (9.5 * scale).clamp(8.5, 28.0);
+        let net_px = (11.5 * scale).clamp(10.0, 34.0);
+        let net_unit_px = (8.8 * scale).clamp(7.8, 26.0);
 
-        // Real font metrics for exact optical TOP_LINE, MID_LINE, BOTTOM_LINE & baseline alignment
-        let (t_lead_cjk, t_asc_cjk, _) = self.measure_font_metrics(title_px, title_w, true);
-        let (t_lead_lat, _, _) = self.measure_font_metrics(title_px, title_w, false);
+        // Real font metrics for exact optical TOP_LINE, MID_LINE, BOTTOM_LINE & CJK/Latin parity
+        let (t_lead_lat, t_asc_lat, _) = self.measure_font_metrics(title_px, title_w, false);
+        let (t_lead_cjk, t_asc_cjk, _) = self.measure_font_metrics(cjk_title_px, title_w, true);
         let (v_lead, v_asc, _) = self.measure_font_metrics(value_px, num_w, false);
         let (_, u_asc, _) = self.measure_font_metrics(unit_px, unit_w_fw, false);
         let (nv_lead, nv_asc, _) = self.measure_font_metrics(net_px, num_w, false);
         let (_, nu_asc, _) = self.measure_font_metrics(net_unit_px, unit_w_fw, false);
 
-        let title_ink_h = (t_asc_cjk - t_lead_cjk).max(title_px * 0.72);
+        // Latin cap-height band is the authoritative TOP_LINE; center CJK glyphs onto that exact band!
+        let lat_cap_h = (t_asc_lat - t_lead_lat).max(title_px * 0.70);
+        let cjk_ink_h = (t_asc_cjk - t_lead_cjk).max(cjk_title_px * 0.75);
         let val_ink_h = (v_asc - v_lead).max(value_px * 0.72);
         let net_ink_h = (nv_asc - nv_lead).max(net_px * 0.72);
 
@@ -747,8 +1102,12 @@ impl TaskbarPainter {
         let graphic_top = bot_ink_y - graphic_h;
         let graphic_w_px = plan.status_graphic_width_dip * scale;
 
-        // Hardware value sits centered optically between title bottom and graphic top
-        let hw_mid_center = ((top_ink_y + title_ink_h) + graphic_top) * 0.5;
+        // Shared TOP title Y: Latin sits at top_ink_y; CJK centers optically inside the Latin cap band
+        let title_y_lat = top_ink_y - t_lead_lat;
+        let title_y_cjk = (top_ink_y + (lat_cap_h - cjk_ink_h) * 0.5) - t_lead_cjk;
+
+        // Shared MIDDLE value axis (used identically by CPU, RAM, GPU, Temp AND TodayTraffic!)
+        let hw_mid_center = ((top_ink_y + lat_cap_h) + graphic_top) * 0.5;
         let hw_val_y = (hw_mid_center - val_ink_h * 0.5) - v_lead;
         let hw_unit_y = hw_val_y + (v_asc - u_asc);
 
@@ -818,14 +1177,15 @@ impl TaskbarPainter {
             }
 
             match &slot.content {
-                // 1. Network Speed Slot: Up top-aligned to top_ink_y, Down bottom-aligned to bot_ink_y
+                // 1. Unified 3-Tier Network Speed Slot (方案 A · 双翼对称跟随 10 套主题):
+                //    Tier 1 (top): ↑ Upload  |  Tier 2 (mid): ↓ Download  |  Tier 3 (bot): 35px dual-wing theme graphic
                 TaskbarSlotContent::Network {
-                    upload_value,
-                    upload_unit,
                     upload_rgb,
-                    download_value,
-                    download_unit,
                     download_rgb,
+                    speed_unit,
+                    compact_units,
+                    up_history,
+                    down_history,
                     alert,
                     ..
                 } => {
@@ -842,22 +1202,38 @@ impl TaskbarPainter {
                         ink
                     };
 
-                    // Compact shared columns for BOTH top & bottom rows:
-                    // Arrows hug the wider of the two numbers tightly (2px gap), numbers right-aligned,
-                    // units left-aligned — eliminating the dead void on short speeds like 113 B/s / 59 B/s.
-                    let arrow_sz = 8.0 * scale;
-                    let arrow_gap = 2.0 * scale;
-                    let unit_gap = 1.8 * scale;
-                    let up_unit_w = self.measure_gdi_text(upload_unit, net_unit_px, unit_w_fw, false);
-                    let dn_unit_w = self.measure_gdi_text(download_unit, net_unit_px, unit_w_fw, false);
+                    // 120Hz smoothly damped speed formatting (eliminates abrupt 1Hz jumps)
+                    let smooth_up_bps = self.up_bps_smooth.value().max(0.0).round() as u64;
+                    let smooth_dn_bps = self.down_bps_smooth.value().max(0.0).round() as u64;
+                    let (up_val_s, mut up_u_s) = format_speed(smooth_up_bps, *speed_unit);
+                    let (dn_val_s, mut dn_u_s) = format_speed(smooth_dn_bps, *speed_unit);
+                    if *compact_units {
+                        up_u_s = compact_speed_unit(up_u_s);
+                        dn_u_s = compact_speed_unit(dn_u_s);
+                    }
+
+                    // Hysteresis-stabilized compact column layout:
+                    // Snug 2.5px arrow-to-number gap when idle (0 B/s), zero horizontal jitter while active!
+                    let arrow_sz = 7.4 * scale;
+                    let arrow_gap = 2.2 * scale;
+                    let unit_gap = 1.6 * scale;
+                    let up_unit_w = self.measure_gdi_text(up_u_s, net_unit_px, unit_w_fw, false);
+                    let dn_unit_w = self.measure_gdi_text(dn_u_s, net_unit_px, unit_w_fw, false);
                     let min_unit_w = self.measure_gdi_text("B/s", net_unit_px, unit_w_fw, false);
                     let unit_col_w = up_unit_w.max(dn_unit_w).max(min_unit_w);
 
-                    let up_num_w = self.measure_gdi_text(upload_value, net_px, num_w, true);
-                    let dn_num_w = self.measure_gdi_text(download_value, net_px, num_w, true);
-                    let min_num_w = self.measure_gdi_text("99", net_px, num_w, true);
-                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w).max(16.0 * scale);
-                    let num_col_w = up_num_w.max(dn_num_w).max(min_num_w).min(avail_num);
+                    let up_num_w = self.measure_gdi_text(&up_val_s, net_px, num_w, true);
+                    let dn_num_w = self.measure_gdi_text(&dn_val_s, net_px, num_w, true);
+                    let min_num_w = self.measure_gdi_text("0", net_px, num_w, true);
+                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w).max(14.0 * scale);
+                    let desired_num_w = up_num_w.max(dn_num_w).max(min_num_w).min(avail_num);
+                    if desired_num_w >= self.net_num_col_hold - 0.5 {
+                        self.net_num_col_hold = desired_num_w;
+                        self.net_num_shrink_timer = 2.8;
+                    } else if self.net_num_shrink_timer <= 0.0 {
+                        self.net_num_col_hold = desired_num_w;
+                    }
+                    let num_col_w = self.net_num_col_hold.clamp(min_num_w, avail_num);
 
                     let content_w = arrow_sz + arrow_gap + num_col_w + unit_gap + unit_col_w;
                     let base_x = sx + ((sw - content_w) * 0.5).max(0.0);
@@ -865,14 +1241,20 @@ impl TaskbarPainter {
                     let num_left = base_x + arrow_sz + arrow_gap;
                     let unit_x = num_left + num_col_w + unit_gap;
 
-                    let up_y = top_ink_y - nv_lead;
-                    let dn_y = bot_ink_y - nv_asc;
-                    let up_arrow_cy = top_ink_y + net_ink_h * 0.5;
-                    let dn_arrow_cy = bot_ink_y - net_ink_h * 0.5;
+                    // Vertically nest both speed rows cleanly above graphic_top (zero hollow canyon!)
+                    let text_zone_h = (graphic_top - top_ink_y - 2.0 * scale).max(net_ink_h * 2.0);
+                    let row_gap = (text_zone_h - net_ink_h * 2.0).clamp(2.0 * scale, 4.0 * scale);
+                    let pair_h = net_ink_h * 2.0 + row_gap;
+                    let pair_top = top_ink_y + ((text_zone_h - pair_h) * 0.5).max(0.0);
+
+                    let up_y = pair_top - nv_lead;
+                    let dn_y = (pair_top + net_ink_h + row_gap) - nv_lead;
+                    let up_arrow_cy = pair_top + net_ink_h * 0.5;
+                    let dn_arrow_cy = pair_top + net_ink_h + row_gap + net_ink_h * 0.5;
 
                     let rows = [
-                        (true, up_y, up_arrow_cy, upload_value.as_str(), *upload_unit, up_c, up_val_c),
-                        (false, dn_y, dn_arrow_cy, download_value.as_str(), *download_unit, dn_c, dn_val_c),
+                        (true, up_y, up_arrow_cy, up_val_s.as_str(), up_u_s, up_c, up_val_c),
+                        (false, dn_y, dn_arrow_cy, dn_val_s.as_str(), dn_u_s, dn_c, dn_val_c),
                     ];
 
                     for (is_up, row_y, arrow_cy, val_s, unit_s, ac, vc) in rows {
@@ -919,15 +1301,41 @@ impl TaskbarPainter {
                             height,
                         );
                     }
+
+                    // Bottom 35px dual-wing status graphic strictly aligned to graphic_top .. bot_ink_y
+                    let cur_gw = graphic_w_px.min(sw - 4.0 * scale).max(24.0 * scale);
+                    let gx = sx + (sw - cur_gw) * 0.5;
+                    draw_dual_network_status_graphic(
+                        &mut self.pixels,
+                        width,
+                        height,
+                        plan.style,
+                        gx,
+                        graphic_top,
+                        cur_gw,
+                        bot_ink_y,
+                        self.up_smooth.value() as f32,
+                        self.down_smooth.value() as f32,
+                        up_c,
+                        dn_c,
+                        track_rgb,
+                        track_alpha,
+                        up_history,
+                        down_history,
+                        scale,
+                    );
                 }
 
-                // 2. Today Total Traffic Slot: Title top-aligned, Value+Unit bottom-aligned, centered
+                // 2. Unified 3-Tier Today Total Traffic Slot (100% pixel-aligned with CPU / RAM / GPU!):
+                //    Tier 1 (top): 今日流量  |  Tier 2 (mid): 3.89 GB  |  Tier 3 (bot): 35px theme graphic
                 TaskbarSlotContent::TodayTraffic {
                     title,
                     value,
                     unit,
                     accent_rgb,
+                    history,
                     alert,
+                    ..
                 } => {
                     let accent = hex_rgb(*accent_rgb);
                     let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
@@ -942,14 +1350,18 @@ impl TaskbarPainter {
                     };
 
                     let is_cjk = has_non_ascii(title);
-                    let t_y = top_ink_y - if is_cjk { t_lead_cjk } else { t_lead_lat };
+                    let (t_y, cur_t_px) = if is_cjk {
+                        (title_y_cjk, cjk_title_px)
+                    } else {
+                        (title_y_lat, title_px)
+                    };
                     self.draw_gdi_text(
                         title,
                         sx,
                         t_y,
                         sw,
-                        title_px * 1.35,
-                        title_px,
+                        cur_t_px * 1.35,
+                        cur_t_px,
                         title_w,
                         TextAlign::Center,
                         false,
@@ -960,23 +1372,21 @@ impl TaskbarPainter {
                         height,
                     );
 
-                    // Bottom-aligned centered value + unit
+                    // Shared MIDDLE value axis (exact same Y as CPU / RAM / GPU!)
                     let val_w = self.measure_gdi_text(value, value_px, num_w, true);
                     let u_w = if unit.is_empty() {
                         0.0
                     } else {
                         self.measure_gdi_text(unit, unit_px, unit_w_fw, false)
                     };
-                    let u_gap = if unit.is_empty() { 0.0 } else { 1.8 * scale };
+                    let u_gap = if unit.is_empty() { 0.0 } else { 1.4 * scale };
                     let pair_w = val_w + u_gap + u_w;
                     let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
-                    let v_y = bot_ink_y - v_asc;
-                    let u_y = v_y + (v_asc - u_asc);
 
                     self.draw_gdi_text(
                         value,
                         pair_x,
-                        v_y,
+                        hw_val_y,
                         val_w + 2.0 * scale,
                         value_px * 1.35,
                         value_px,
@@ -993,7 +1403,7 @@ impl TaskbarPainter {
                         self.draw_gdi_text(
                             unit,
                             pair_x + val_w + u_gap,
-                            u_y,
+                            hw_unit_y,
                             u_w + 2.0 * scale,
                             unit_px * 1.35,
                             unit_px,
@@ -1007,13 +1417,35 @@ impl TaskbarPainter {
                             height,
                         );
                     }
+
+                    // Bottom 35px theme-matched status graphic (aligned with CPU / RAM / GPU)
+                    let cur_gw = graphic_w_px.min(sw - 2.0 * scale).max(24.0 * scale);
+                    let gx = sx + (sw - cur_gw) * 0.5;
+                    draw_status_graphic(
+                        &mut self.pixels,
+                        width,
+                        height,
+                        plan.style,
+                        gx,
+                        graphic_top,
+                        cur_gw,
+                        bot_ink_y,
+                        self.today_smooth.value(),
+                        accent,
+                        track_rgb,
+                        track_alpha,
+                        history,
+                        scale,
+                        is_dark,
+                    );
                 }
 
-                // 3. Equal-width Hardware Slot: Title (top_ink_y) -> Value (mid) -> 35px Graphic (bot_ink_y)
+                // 3. Equal-width Hardware Slot: Title (top_ink_y) -> 120Hz Smooth Value (mid) -> 35px Graphic (bot_ink_y)
                 TaskbarSlotContent::Hardware {
                     title,
                     value,
                     unit,
+                    raw_value,
                     ratio,
                     accent_rgb,
                     alert,
@@ -1034,17 +1466,30 @@ impl TaskbarPainter {
                         .hw_smooth
                         .get(&slot.kind)
                         .map_or(*ratio, SmoothValue::value);
+                    let display_val: String = if raw_value.is_some() {
+                        let sv = self
+                            .hw_val_smooth
+                            .get(&slot.kind)
+                            .map_or_else(|| raw_value.unwrap_or(0.0), SmoothValue::value);
+                        format!("{:.0}", sv.round())
+                    } else {
+                        value.clone()
+                    };
 
-                    // Top-aligned title centered on module axis
+                    // Top-aligned title centered on module axis (CJK/Latin optically matched!)
                     let is_cjk = has_non_ascii(title);
-                    let t_y = top_ink_y - if is_cjk { t_lead_cjk } else { t_lead_lat };
+                    let (t_y, cur_t_px) = if is_cjk {
+                        (title_y_cjk, cjk_title_px)
+                    } else {
+                        (title_y_lat, title_px)
+                    };
                     self.draw_gdi_text(
                         title,
                         sx,
                         t_y,
                         sw,
-                        title_px * 1.35,
-                        title_px,
+                        cur_t_px * 1.35,
+                        cur_t_px,
                         title_w,
                         TextAlign::Center,
                         false,
@@ -1056,7 +1501,7 @@ impl TaskbarPainter {
                     );
 
                     // Middle value + unit centered on exact same axis
-                    let val_w = self.measure_gdi_text(value, value_px, num_w, true);
+                    let val_w = self.measure_gdi_text(&display_val, value_px, num_w, true);
                     let u_w = if unit.is_empty() {
                         0.0
                     } else {
@@ -1067,7 +1512,7 @@ impl TaskbarPainter {
                     let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
 
                     self.draw_gdi_text(
-                        value,
+                        &display_val,
                         pair_x,
                         hw_val_y,
                         val_w + 2.0 * scale,

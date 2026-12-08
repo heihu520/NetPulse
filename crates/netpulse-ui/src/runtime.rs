@@ -56,6 +56,8 @@ pub struct SparklineHistory {
     pub vram: Vec<f32>,
     pub disk: Vec<f32>,
     pub net: Vec<f32>,
+    pub net_up: Vec<f32>,
+    pub net_down: Vec<f32>,
 }
 
 /// Complete immutable live telemetry snapshot shared via `Arc` without holding locks during paint.
@@ -108,6 +110,7 @@ impl LiveTelemetry {
         history.insert(TaskbarModuleKind::CpuTemp, self.sparklines.temp.clone());
         history.insert(TaskbarModuleKind::Vram, self.sparklines.vram.clone());
         history.insert(TaskbarModuleKind::Disk, self.sparklines.disk.clone());
+        history.insert(TaskbarModuleKind::TodayTraffic, self.sparklines.net.clone());
         TaskbarTelemetry {
             today_total_bytes: self.today_tx_bytes.saturating_add(self.today_rx_bytes),
             cpu_usage: Some(self.cpu_usage),
@@ -120,10 +123,13 @@ impl LiveTelemetry {
             battery_pct: self.battery_pct,
             upload_bps: self.network.tx_bps,
             download_bps: self.network.rx_bps,
-            upload_ratio: self.network.upload_ratio,
-            download_ratio: self.network.download_ratio,
+            // Smooth logarithmic ratio prevents dead bars at KB/s and harsh linear spikes
+            upload_ratio: netpulse_core::log_speed_ratio(self.network.tx_bps),
+            download_ratio: netpulse_core::log_speed_ratio(self.network.rx_bps),
             alerts: self.alerts.clone(),
             history,
+            net_up_history: self.sparklines.net_up.clone(),
+            net_down_history: self.sparklines.net_down.clone(),
         }
     }
 }
@@ -959,6 +965,8 @@ impl AppRuntime {
                 let mut vram_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut disk_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut net_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut net_up_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut net_down_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut last_tick = Instant::now();
                 let mut last_auto_sync = Instant::now();
                 let mut today_date = Local::now().format("%Y-%m-%d").to_string();
@@ -1167,10 +1175,11 @@ impl AppRuntime {
                         &mut disk_ring,
                         (disk_usage.unwrap_or(0.0) / 100.0).max(disk_io_ratio),
                     );
-                    push_ring(
-                        &mut net_ring,
-                        net_agg.download_ratio.max(net_agg.upload_ratio),
-                    );
+                    let up_log = netpulse_core::log_speed_ratio(net_agg.tx_bps);
+                    let dn_log = netpulse_core::log_speed_ratio(net_agg.rx_bps);
+                    push_ring(&mut net_up_ring, up_log);
+                    push_ring(&mut net_down_ring, dn_log);
+                    push_ring(&mut net_ring, up_log.max(dn_log));
 
                     if settings.webdav.enabled
                         && settings.webdav.auto_sync_hours > 0
@@ -1220,6 +1229,8 @@ impl AppRuntime {
                             vram: vram_ring.iter().copied().collect(),
                             disk: disk_ring.iter().copied().collect(),
                             net: net_ring.iter().copied().collect(),
+                            net_up: net_up_ring.iter().copied().collect(),
+                            net_down: net_down_ring.iter().copied().collect(),
                         },
                         top_cpu_procs,
                         top_mem_procs,

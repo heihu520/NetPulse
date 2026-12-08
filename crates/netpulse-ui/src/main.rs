@@ -45,8 +45,15 @@ fn main() {
         None => return,
     };
 
+    // Boost startup priority briefly for instant taskbar attachment on Windows login
+    system_integration::boost_startup_priority();
+
     let data_dir = system_integration::app_data_dir();
     let runtime = runtime::AppRuntime::init(data_dir);
+    {
+        let sys = &runtime.settings_snapshot().system;
+        system_integration::sync_autostart_priority_async(sys.autostart, sys.start_minimized);
+    }
 
     let (tray_tx, tray_rx) = std::sync::mpsc::channel();
     taskbar::spawn_taskbar_monitor(std::sync::Arc::clone(&runtime), tray_tx.clone());
