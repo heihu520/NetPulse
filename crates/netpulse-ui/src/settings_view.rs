@@ -808,21 +808,71 @@ fn render_tab_appearance(
     section_card(tokens)
         .flex()
         .flex_col()
-        .child(setting_row(
-            "任务栏布局样式",
-            "4 种差异化结构：三层仪表盘 / 无条极简双行 / 极客 2×N 双排堆叠 / TrafficMonitor 单行横排",
-            style_opts,
-            tokens,
-        ))
-        .child(setting_row(
-            "监控配色方案",
-            "6 套精选深浅双色板（极简纯色仅在超阈值时亮琥珀/红色告警）",
-            preset_opts,
-            tokens,
-        ))
+        .child(
+            // Full-width top-down section for 4 taskbar layout styles (never cramped on the right!)
+            div()
+                .w_full()
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(rgb(tokens.border_subtle))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_baseline()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_primary))
+                                .child("任务栏布局样式"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(tokens.text_secondary))
+                                .child("4 种结构化排布（仪表盘 / 无条双行 / 2×N 双排堆叠 / 单行横排）"),
+                        ),
+                )
+                .child(style_opts),
+        )
+        .child(
+            // Full-width top-down section for 6 color preset swatch cards
+            div()
+                .w_full()
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(rgb(tokens.border_subtle))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_baseline()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_primary))
+                                .child("监控配色方案"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(tokens.text_secondary))
+                                .child("6 套深浅自适应色板（极简纯色仅在超阈值时亮琥珀/红告警）"),
+                        ),
+                )
+                .child(preset_opts),
+        )
         .child(setting_row(
             "任务栏布局密度",
-            "极紧（小字+缩写单位+1px间距）/ 标准 / 舒展，一键拉开视觉差异",
+            "极紧（10 DIP + 缩写单位）/ 标准（11 DIP 推荐）/ 舒展（12 DIP）",
             density_opts,
             tokens,
         ))

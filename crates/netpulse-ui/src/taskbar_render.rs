@@ -323,10 +323,15 @@ impl TaskbarPainter {
         let net_px = (font_size_dip * 0.98 * scale).clamp(9.5, 24.0);
         let net_unit_px = (font_size_dip * 0.78 * scale).clamp(8.0, 19.0);
 
-        // Unified vertical baselines across all hardware & network modules
-        let hw_title_y = 4.5 * scale;
-        let hw_val_y = hw_title_y + title_px * 1.18;
-        let hw_bar_y = (height as f32) - bar_h - 4.5 * scale;
+        // Vertically centered 3-row hardware stack so title, value & bar stay tightly grouped
+        // at any font size (9.0..13.5 DIP) without leaving a hollow gap above the progress bar.
+        let gap_title_val = 1.5 * scale;
+        let gap_val_bar = 3.5 * scale;
+        let stack_h = title_px * 1.15 + gap_title_val + value_px * 1.15 + gap_val_bar + bar_h;
+        let hw_title_y = (((height as f32) - stack_h) * 0.5).max(2.5 * scale);
+        let hw_val_y = hw_title_y + title_px * 1.15 + gap_title_val;
+        let hw_bar_y = (hw_val_y + value_px * 1.15 + gap_val_bar)
+            .min((height as f32) - bar_h - 3.0 * scale);
 
         let mut hit_ranges: Vec<(i32, i32)> = Vec::new();
 
@@ -431,8 +436,9 @@ impl TaskbarPainter {
                         }
                         TaskbarStyle::MinimalTwoLine => {
                             let big_val_px = (font_size_dip * 1.24 * scale).clamp(11.5, 30.0);
-                            let m_title_y = 5.5 * scale;
-                            let m_val_y = m_title_y + title_px * 1.22;
+                            let two_h = title_px * 1.15 + 2.0 * scale + big_val_px * 1.15;
+                            let m_title_y = (((height as f32) - two_h) * 0.5).max(3.0 * scale);
+                            let m_val_y = m_title_y + title_px * 1.15 + 2.0 * scale;
                             self.draw_gdi_text(
                                 title,
                                 sx,

@@ -368,26 +368,26 @@ impl LayoutDensity {
         display.density = self;
         match self {
             Self::Compact => {
-                display.font_size_dip = 9.0;
-                display.module_width_dip = 31.0;
-                display.module_gap_dip = 1.0;
-                display.hw_bar_width_dip = 22.0;
-                display.net_bar_width_dip = 38.0;
+                display.font_size_dip = 10.0;
+                display.module_width_dip = 36.0;
+                display.module_gap_dip = 4.0;
+                display.hw_bar_width_dip = 24.0;
+                display.net_bar_width_dip = 42.0;
                 display.compact_units = true;
             }
             Self::Standard => {
-                display.font_size_dip = 10.5;
-                display.module_width_dip = 42.0;
-                display.module_gap_dip = 6.0;
+                display.font_size_dip = 11.0;
+                display.module_width_dip = 44.0;
+                display.module_gap_dip = 7.0;
                 display.hw_bar_width_dip = 28.0;
-                display.net_bar_width_dip = 48.0;
+                display.net_bar_width_dip = 50.0;
                 display.compact_units = false;
             }
             Self::Relaxed => {
                 display.font_size_dip = 12.0;
                 display.module_width_dip = 52.0;
                 display.module_gap_dip = 12.0;
-                display.hw_bar_width_dip = 36.0;
+                display.hw_bar_width_dip = 34.0;
                 display.net_bar_width_dip = 58.0;
                 display.compact_units = false;
             }
@@ -441,12 +441,12 @@ impl Default for DisplaySettings {
             color_preset: ColorPreset::FluentNeon,
             compact_units: false,
             colored_numbers: false,
-            font_size_dip: 10.5,
+            font_size_dip: 11.0,
             font_weight: 800,
-            module_width_dip: 42.0,
-            module_gap_dip: 6.0,
+            module_width_dip: 44.0,
+            module_gap_dip: 7.0,
             hw_bar_width_dip: 28.0,
-            net_bar_width_dip: 48.0,
+            net_bar_width_dip: 50.0,
             progress_height_dip: 3.0,
             acrylic_opacity: 0.0,
             theme: ThemeMode::System,

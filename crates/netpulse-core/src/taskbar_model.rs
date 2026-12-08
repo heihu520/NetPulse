@@ -447,7 +447,7 @@ pub fn build_taskbar_layout(
                             }
                             TaskbarStyle::MinimalTwoLine => {
                                 let base = if m.kind == TaskbarModuleKind::TodayTraffic {
-                                    hw_width + 6.0
+                                    (hw_width + 10.0).max(44.0)
                                 } else {
                                     hw_width - 2.0
                                 };
@@ -455,7 +455,7 @@ pub fn build_taskbar_layout(
                             }
                             TaskbarStyle::Dashboard => {
                                 if m.kind == TaskbarModuleKind::TodayTraffic {
-                                    (hw_width + 6.0).max(40.0)
+                                    (hw_width + 10.0).max(46.0)
                                 } else if m.kind == TaskbarModuleKind::CpuTemp {
                                     hw_width + 2.0
                                 } else {
