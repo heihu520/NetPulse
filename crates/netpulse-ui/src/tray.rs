@@ -74,6 +74,7 @@ struct TrayState {
     hover_active: bool,
     hover_anchor: POINT,
     last_hover_move: Instant,
+    last_menu_trigger: Instant,
 }
 
 pub fn spawn_tray(runtime: Arc<AppRuntime>, tx: Sender<TrayCommand>) {
@@ -124,6 +125,7 @@ unsafe fn run_tray_loop(runtime: Arc<AppRuntime>, tx: Sender<TrayCommand>) {
         hover_active: false,
         hover_anchor: POINT::default(),
         last_hover_move: Instant::now() - Duration::from_secs(10),
+        last_menu_trigger: Instant::now() - Duration::from_secs(10),
     });
     let state_ptr = Box::into_raw(state);
 
@@ -544,6 +546,12 @@ unsafe extern "system" fn tray_wnd_proc(
                     let _ = state.tx.send(TrayCommand::OpenOverview);
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    // Windows frequently emits both WM_RBUTTONUP and WM_CONTEXTMENU back-to-back
+                    // for one right-click; deduplicate within 300ms to prevent double-open flash.
+                    if state.last_menu_trigger.elapsed() < Duration::from_millis(300) {
+                        return LRESULT(0);
+                    }
+                    state.last_menu_trigger = Instant::now();
                     if state.hover_active {
                         state.hover_active = false;
                         let _ = state.tx.send(TrayCommand::HideTrayHover);

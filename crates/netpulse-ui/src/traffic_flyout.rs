@@ -33,6 +33,7 @@ pub struct TrafficFlyoutView {
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
     visible: bool,
+    shown_at: Instant,
     last_blur_hide: Option<Instant>,
     range: HistoryRange,
     pinned: bool,
@@ -71,9 +72,13 @@ impl TrafficFlyoutView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        // Hide on click-outside unless pinned (reusing HWND for instant <5ms reopen).
+        // Hide on click-outside unless pinned (with 450ms grace period to prevent flash-close).
         cx.observe_window_activation(window, |this, window, _cx| {
-            if !window.is_window_active() && !this.pinned && this.visible {
+            if !window.is_window_active()
+                && !this.pinned
+                && this.visible
+                && this.shown_at.elapsed() >= Duration::from_millis(450)
+            {
                 this.last_blur_hide = Some(Instant::now());
                 this.hide();
             }
@@ -122,6 +127,7 @@ impl TrafficFlyoutView {
             tray_tx,
             hwnd: raw_hwnd,
             visible: true,
+            shown_at: Instant::now(),
             last_blur_hide: None,
             range: HistoryRange::Today,
             pinned: false,
@@ -160,6 +166,7 @@ impl TrafficFlyoutView {
         let settings = self.runtime.settings_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
         self.visible = true;
+        self.shown_at = Instant::now();
         self.last_blur_hide = None;
         self.runtime.request_flyout_query(self.range.clone());
         if let Some(raw) = self.hwnd {

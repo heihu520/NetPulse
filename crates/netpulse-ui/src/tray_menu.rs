@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use netpulse_core::{
@@ -41,6 +41,7 @@ pub struct TrayMenuView {
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
     visible: bool,
+    shown_at: Instant,
     top_mode: TopSortMode,
     focus_handle: FocusHandle,
 }
@@ -77,8 +78,32 @@ impl TrayMenuView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
+        // Re-assert foreground 60ms after initial open to beat Explorer's tray mouse-up bounce.
+        if let Some(raw) = raw_hwnd {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                let _ = this.update(cx, |this, _cx| {
+                    if this.visible {
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                                HWND(raw as *mut _),
+                            );
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+
         cx.observe_window_activation(window, |this, window, _cx| {
-            if !window.is_window_active() && this.visible {
+            // Grace period (450ms) prevents transient Shell_TrayWnd focus handoff from
+            // immediately hiding the panel right after right-clicking the tray icon.
+            if !window.is_window_active()
+                && this.visible
+                && this.shown_at.elapsed() >= Duration::from_millis(450)
+            {
                 this.hide();
             }
         })
@@ -120,6 +145,7 @@ impl TrayMenuView {
             tray_tx,
             hwnd: raw_hwnd,
             visible: true,
+            shown_at: Instant::now(),
             top_mode: TopSortMode::Cpu,
             focus_handle,
         }
@@ -145,6 +171,7 @@ impl TrayMenuView {
         let settings = self.runtime.settings_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
         self.visible = true;
+        self.shown_at = Instant::now();
         self.runtime.tray_panel_open.store(true, Ordering::Relaxed);
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);
@@ -157,6 +184,24 @@ impl TrayMenuView {
                 TRAY_PANEL_HEIGHT_DIP,
                 false,
             );
+            // Re-assert foreground 60ms later in case Explorer finishes mouse-up focus bounce
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                let _ = this.update(cx, |this, _cx| {
+                    if this.visible
+                        && let Some(r) = this.hwnd
+                    {
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                                HWND(r as *mut _),
+                            );
+                        }
+                    }
+                });
+            })
+            .detach();
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
