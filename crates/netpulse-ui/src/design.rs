@@ -6,8 +6,8 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
-    NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TemperatureUnit,
-    ThemeMode, TouchGuardMode,
+    FlyoutTrigger, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor,
+    TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle,
 };
 use netpulse_history::HistoryRange;
 
@@ -180,6 +180,30 @@ pub const fn touch_guard_label_zh(m: TouchGuardMode) -> &'static str {
         TouchGuardMode::SmartGuard => "智能防误触",
         TouchGuardMode::FullPassthrough => "完全穿透",
         TouchGuardMode::FreeInteract => "自由交互",
+    }
+}
+
+pub const fn taskbar_style_label_zh(s: TaskbarStyle) -> &'static str {
+    match s {
+        TaskbarStyle::Dashboard => "经典仪表盘",
+        TaskbarStyle::MinimalTwoLine => "极简双行",
+        TaskbarStyle::Stacked2xN => "双排堆叠",
+        TaskbarStyle::SingleLine => "单行横排",
+    }
+}
+
+pub const fn flyout_trigger_label_zh(t: FlyoutTrigger) -> &'static str {
+    match t {
+        FlyoutTrigger::DoubleClick => "双击网速/流量弹出",
+        FlyoutTrigger::SingleClick => "单击网速/流量弹出",
+    }
+}
+
+pub const fn tray_icon_style_label_zh(s: TrayIconStyle) -> &'static str {
+    match s {
+        TrayIconStyle::Brand => "默认图标",
+        TrayIconStyle::MetricBar => "数字 + 进度条",
+        TrayIconStyle::DualNetSpeed => "双行微缩网速",
     }
 }
 

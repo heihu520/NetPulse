@@ -34,7 +34,8 @@ use crate::system_integration::{
 };
 use crate::traffic_flyout::{TrafficFlyoutView, open_traffic_flyout};
 use crate::tray::TrayCommand;
-use crate::tray_menu::open_tray_menu_popup;
+use crate::tray_hover::{TrayHoverView, open_tray_hover_popup};
+use crate::tray_menu::{TrayMenuView, open_tray_menu_popup};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
@@ -75,6 +76,14 @@ impl NavPage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebDavField {
+    ServerUrl,
+    Username,
+    Password,
+    RemoteDir,
+}
+
 pub struct NetPulseWindow {
     pub runtime: Arc<AppRuntime>,
     hwnd: Option<isize>,
@@ -93,8 +102,12 @@ pub struct NetPulseWindow {
     pub confirm_clear_history: bool,
     pub confirm_reset_defaults: bool,
     pub status_toast: Option<String>,
+    pub active_webdav_field: Option<WebDavField>,
+    pub webdav_pwd_draft: String,
+    pub focus_handle: FocusHandle,
     tray_tx: Sender<TrayCommand>,
-    tray_menu_handle: Option<AnyWindowHandle>,
+    tray_menu: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
+    tray_hover: Option<(AnyWindowHandle, Entity<TrayHoverView>)>,
     traffic_flyout: Option<(AnyWindowHandle, Entity<TrafficFlyoutView>)>,
 }
 
@@ -140,6 +153,7 @@ impl NetPulseWindow {
         let cur_quarter = ((now.month() - 1) / 3 + 1) as u8;
         let today_str = now.format("%Y-%m-%d").to_string();
 
+        let focus_handle = cx.focus_handle();
         let view = Self {
             runtime,
             hwnd: raw_hwnd,
@@ -158,8 +172,12 @@ impl NetPulseWindow {
             confirm_clear_history: false,
             confirm_reset_defaults: false,
             status_toast: None,
+            active_webdav_field: None,
+            webdav_pwd_draft: String::new(),
+            focus_handle,
             tray_tx,
-            tray_menu_handle: None,
+            tray_menu: None,
+            tray_hover: None,
             traffic_flyout: None,
         };
         view.request_history_refresh();
@@ -197,16 +215,67 @@ impl NetPulseWindow {
                                 this.reveal_window(cx);
                             }
                             TrayCommand::ShowTrayMenu { screen_x, screen_y } => {
-                                if let Some(h) = this.tray_menu_handle.take() {
-                                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                                // Hide hover preview card before opening quick panel
+                                if let Some((h, ent)) = &this.tray_hover {
+                                    let e = ent.clone();
+                                    let _ = h.update(cx, |_, _, cx| {
+                                        e.update(cx, |v, _| v.hide());
+                                    });
                                 }
-                                this.tray_menu_handle = open_tray_menu_popup(
-                                    Arc::clone(&this.runtime),
-                                    this.tray_tx.clone(),
-                                    screen_x,
-                                    screen_y,
-                                    cx,
-                                );
+                                let reused = if let Some((handle, entity)) = &this.tray_menu {
+                                    let ent = entity.clone();
+                                    handle
+                                        .update(cx, |_, window, cx| {
+                                            ent.update(cx, |view, cx| {
+                                                view.show_at(screen_x, screen_y, window, cx);
+                                            });
+                                        })
+                                        .is_ok()
+                                } else {
+                                    false
+                                };
+                                if !reused {
+                                    this.tray_menu = open_tray_menu_popup(
+                                        Arc::clone(&this.runtime),
+                                        this.tray_tx.clone(),
+                                        screen_x,
+                                        screen_y,
+                                        cx,
+                                    );
+                                }
+                            }
+                            TrayCommand::ShowTrayHover { screen_x, screen_y } => {
+                                if this.runtime.tray_panel_open.load(Ordering::Relaxed) {
+                                    continue;
+                                }
+                                let reused = if let Some((handle, entity)) = &this.tray_hover {
+                                    let ent = entity.clone();
+                                    handle
+                                        .update(cx, |_, _, cx| {
+                                            ent.update(cx, |view, cx| {
+                                                view.show_at(screen_x, screen_y, cx);
+                                            });
+                                        })
+                                        .is_ok()
+                                } else {
+                                    false
+                                };
+                                if !reused {
+                                    this.tray_hover = open_tray_hover_popup(
+                                        Arc::clone(&this.runtime),
+                                        screen_x,
+                                        screen_y,
+                                        cx,
+                                    );
+                                }
+                            }
+                            TrayCommand::HideTrayHover => {
+                                if let Some((h, ent)) = &this.tray_hover {
+                                    let e = ent.clone();
+                                    let _ = h.update(cx, |_, _, cx| {
+                                        e.update(cx, |v, _| v.hide());
+                                    });
+                                }
                             }
                             TrayCommand::ToggleTrafficFlyout { anchor_x, anchor_y } => {
                                 let toggled = if let Some((handle, entity)) = &this.traffic_flyout {
@@ -236,7 +305,10 @@ impl NetPulseWindow {
                                 }
                             }
                             TrayCommand::ExitApp => {
-                                if let Some(h) = this.tray_menu_handle.take() {
+                                if let Some((h, _)) = this.tray_menu.take() {
+                                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                                }
+                                if let Some((h, _)) = this.tray_hover.take() {
                                     let _ = h.update(cx, |_, window, _| window.remove_window());
                                 }
                                 if let Some((h, _)) = this.traffic_flyout.take() {
@@ -275,6 +347,11 @@ impl NetPulseWindow {
                     if this.runtime.shutdown.load(Ordering::Relaxed) {
                         cx.quit();
                         return false;
+                    }
+                    // Background GPU/VRAM sleep optimization (Argus v0.8.0):
+                    // skip all UI diffing and GPUI redraws while main window is hidden in tray!
+                    if !this.runtime.main_window_open.load(Ordering::Relaxed) {
+                        return true;
                     }
                     let mut need_notify = false;
 
@@ -1258,10 +1335,81 @@ impl Render for NetPulseWindow {
         };
 
         div()
+            .id("netpulse-main-root")
+            .track_focus(&self.focus_handle)
             .size_full()
             .flex()
             .bg(rgb(tokens.page_bg))
             .text_color(rgb(tokens.text_primary))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                let Some(field) = this.active_webdav_field else {
+                    return;
+                };
+                let key = ev.keystroke.key.as_str();
+                if key == "escape" || key == "enter" {
+                    if field == WebDavField::Password && !this.webdav_pwd_draft.is_empty() {
+                        if let Ok(enc) = crate::webdav::protect_password(&this.webdav_pwd_draft) {
+                            this.runtime.update_settings(|s| {
+                                s.webdav.encrypted_password_b64 = enc;
+                            });
+                            this.status_toast = Some("WebDAV 密码已通过 Windows DPAPI 加密保存".into());
+                        }
+                        this.webdav_pwd_draft.clear();
+                    }
+                    this.active_webdav_field = None;
+                    cx.notify();
+                    return;
+                }
+                let paste_text = if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && key.eq_ignore_ascii_case("v")
+                {
+                    cx.read_from_clipboard()
+                        .and_then(|c| c.text())
+                        .map(|t| t.trim().to_string())
+                } else {
+                    None
+                };
+                let is_backspace = key == "backspace";
+                let typed = if paste_text.is_some() {
+                    paste_text
+                } else if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt {
+                    ev.keystroke.key_char.clone().filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
+
+                if field == WebDavField::Password {
+                    if is_backspace {
+                        this.webdav_pwd_draft.pop();
+                    } else if let Some(s) = typed {
+                        this.webdav_pwd_draft.push_str(&s);
+                    }
+                    if let Ok(enc) = crate::webdav::protect_password(&this.webdav_pwd_draft) {
+                        this.runtime.update_settings(|cfg| {
+                            cfg.webdav.encrypted_password_b64 = enc;
+                        });
+                    }
+                    cx.notify();
+                    return;
+                }
+
+                if is_backspace || typed.is_some() {
+                    this.runtime.update_settings(|cfg| {
+                        let target = match field {
+                            WebDavField::ServerUrl => &mut cfg.webdav.server_url,
+                            WebDavField::Username => &mut cfg.webdav.username,
+                            WebDavField::RemoteDir => &mut cfg.webdav.remote_dir,
+                            WebDavField::Password => return,
+                        };
+                        if is_backspace {
+                            target.pop();
+                        } else if let Some(s) = typed {
+                            target.push_str(&s);
+                        }
+                    });
+                    cx.notify();
+                }
+            }))
             .child(self.render_sidebar(&tokens, cx))
             .child(
                 div()

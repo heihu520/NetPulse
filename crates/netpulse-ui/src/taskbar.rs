@@ -16,7 +16,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use netpulse_core::{TaskbarAnchor, TaskbarModuleKind, TouchGuardMode, build_taskbar_layout};
+use netpulse_core::{FlyoutTrigger, TaskbarAnchor, TouchGuardMode, build_taskbar_layout};
 use windows::Win32::Foundation::{
     COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
@@ -51,9 +51,13 @@ struct TaskbarState {
     last_frame: Instant,
     last_size: (i32, i32),
     last_pos: (i32, i32),
-    /// Physical pixel X range `[left, right]` of the network slot inside the widget
-    /// for SmartGuard hit-testing and double-click flyout trigger.
-    net_slot_x_px: Option<(i32, i32)>,
+    /// Physical pixel X ranges `[left, right]` of interactive flyout slots (Network / TodayTraffic)
+    /// for SmartGuard hit-testing and 100% reliable double-click / single-click flyout triggers.
+    interactive_ranges_px: Vec<(i32, i32)>,
+    /// Self-managed double-click detector (never misses even if Explorer drops WM_LBUTTONDBLCLK).
+    last_click: Option<(Instant, i32, i32)>,
+    /// Dedup timer so WM_LBUTTONDOWN #2 + WM_LBUTTONDBLCLK never double-fire.
+    last_flyout_fire: Option<Instant>,
     last_refresh_hz: u32,
     animating: bool,
     last_live_gen: u64,
@@ -126,7 +130,9 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayCommand
         last_frame: Instant::now(),
         last_size: (0, 0),
         last_pos: (0, 0),
-        net_slot_x_px: None,
+        interactive_ranges_px: Vec::new(),
+        last_click: None,
+        last_flyout_fire: None,
         last_refresh_hz: 120,
         animating: true,
         last_live_gen: 0,
@@ -283,9 +289,13 @@ unsafe extern "system" fn wnd_proc(
     }
 
     match msg {
-        WM_DISPLAYCHANGE => {
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             state.last_refresh_hz = detect_monitor_refresh_hz(state.parent_tray);
+            state.last_pos = (0, 0);
+            state.last_size = (0, 0);
+            state.last_shell_probe = Instant::now() - Duration::from_secs(10);
             state.animating = true;
+            update_and_paint(state);
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
@@ -299,15 +309,16 @@ unsafe extern "system" fn wnd_proc(
                 TouchGuardMode::FullPassthrough => LRESULT(HTTRANSPARENT_VAL),
                 TouchGuardMode::FreeInteract => LRESULT(HTCLIENT as isize),
                 TouchGuardMode::SmartGuard => {
-                    // Only the network slot receives double-click; all hardware slots pass through!
-                    if let Some((nx0, nx1)) = state.net_slot_x_px {
-                        let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
-                        let mut wr = RECT::default();
-                        if GetWindowRect(hwnd, &mut wr).is_ok() {
-                            let local_x = screen_x - wr.left;
-                            if local_x >= nx0 && local_x <= nx1 {
-                                return LRESULT(HTCLIENT as isize);
-                            }
+                    let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let mut wr = RECT::default();
+                    if GetWindowRect(hwnd, &mut wr).is_ok() {
+                        let local_x = screen_x - wr.left;
+                        if state
+                            .interactive_ranges_px
+                            .iter()
+                            .any(|&(x0, x1)| local_x >= x0 && local_x <= x1)
+                        {
+                            return LRESULT(HTCLIENT as isize);
                         }
                     }
                     LRESULT(HTTRANSPARENT_VAL)
@@ -315,27 +326,46 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_LBUTTONDBLCLK => {
-            let mode = state.runtime.settings_snapshot().taskbar.touch_guard;
-            if mode != TouchGuardMode::FullPassthrough
-                && let Some((nx0, nx1)) = state.net_slot_x_px
-            {
+            let tb = state.runtime.settings_snapshot().taskbar.clone();
+            if tb.touch_guard != TouchGuardMode::FullPassthrough {
                 let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
-                if local_x >= nx0 && local_x <= nx1 {
-                    let mut wr = RECT::default();
-                    if GetWindowRect(hwnd, &mut wr).is_ok() {
-                        let anchor_x = wr.left + (nx0 + nx1) / 2;
-                        let anchor_y = wr.top;
-                        let _ = state.tray_tx.send(TrayCommand::ToggleTrafficFlyout {
-                            anchor_x,
-                            anchor_y,
-                        });
-                    }
-                }
+                fire_flyout_if_hit(state, hwnd, local_x);
             }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let tb = state.runtime.settings_snapshot().taskbar.clone();
+            let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let local_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+            if tb.touch_guard != TouchGuardMode::FullPassthrough {
+                let in_flyout_slot = state
+                    .interactive_ranges_px
+                    .iter()
+                    .any(|&(x0, x1)| local_x >= x0 && local_x <= x1);
+                if in_flyout_slot {
+                    match tb.flyout_trigger {
+                        FlyoutTrigger::SingleClick => {
+                            fire_flyout_if_hit(state, hwnd, local_x);
+                        }
+                        FlyoutTrigger::DoubleClick => {
+                            let now = Instant::now();
+                            let is_dbl = state.last_click.is_some_and(|(t, cx, cy)| {
+                                now.duration_since(t) <= Duration::from_millis(480)
+                                    && (local_x - cx).abs() <= 14
+                                    && (local_y - cy).abs() <= 14
+                            });
+                            if is_dbl {
+                                state.last_click = None;
+                                fire_flyout_if_hit(state, hwnd, local_x);
+                            } else {
+                                state.last_click = Some((now, local_x, local_y));
+                            }
+                        }
+                    }
+                }
+            }
+
             if tb.touch_guard == TouchGuardMode::FreeInteract && !tb.lock_position {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
@@ -371,6 +401,31 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn fire_flyout_if_hit(state: &mut TaskbarState, hwnd: HWND, local_x: i32) {
+    if state
+        .last_flyout_fire
+        .is_some_and(|t| t.elapsed() < Duration::from_millis(280))
+    {
+        return;
+    }
+    if let Some(&(x0, x1)) = state
+        .interactive_ranges_px
+        .iter()
+        .find(|&&(a, b)| local_x >= a && local_x <= b)
+    {
+        let mut wr = RECT::default();
+        if GetWindowRect(hwnd, &mut wr).is_ok() {
+            state.last_flyout_fire = Some(Instant::now());
+            let anchor_x = wr.left + (x0 + x1) / 2;
+            let anchor_y = wr.top;
+            let _ = state.tray_tx.send(TrayCommand::ToggleTrafficFlyout {
+                anchor_x,
+                anchor_y,
+            });
+        }
     }
 }
 
@@ -446,17 +501,16 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
     let is_dark = state.cached_dark;
     let plan = build_taskbar_layout(&settings, &live, is_dark, bar_height_dip);
 
-    // Record network slot horizontal physical pixel bounds for SmartGuard double-click hit-test
-    state.net_slot_x_px = plan
-        .slots
-        .iter()
-        .find(|s| s.kind == TaskbarModuleKind::Network)
-        .map(|s| {
-            (
+    // Record all interactive flyout slots (Network + TodayTraffic) for hit-testing
+    state.interactive_ranges_px.clear();
+    for s in &plan.slots {
+        if s.interactive_flyout {
+            state.interactive_ranges_px.push((
                 (s.x_dip * scale).floor() as i32,
                 ((s.x_dip + s.width_dip) * scale).ceil() as i32,
-            )
-        });
+            ));
+        }
+    }
 
     if plan.total_width_dip <= 1.0 {
         let _ = ShowWindow(state.hwnd, SW_HIDE);

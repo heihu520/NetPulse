@@ -26,7 +26,11 @@ mod traffic_flyout;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod tray_hover;
+#[cfg(windows)]
 mod tray_menu;
+#[cfg(windows)]
+mod webdav;
 
 #[cfg(windows)]
 fn main() {
@@ -55,6 +59,10 @@ fn main() {
         start_minimized,
     );
 
+    if runtime.settings_snapshot().webdav.enabled && runtime.settings_snapshot().webdav.sync_on_exit {
+        runtime.request_webdav_upload();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     runtime.flush_history();
     runtime
         .shutdown

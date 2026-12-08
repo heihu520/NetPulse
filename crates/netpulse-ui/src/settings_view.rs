@@ -5,17 +5,19 @@
 
 use gpui_kit::*;
 use netpulse_core::{
-    LayoutDensity, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor,
-    TaskbarModuleKind, TemperatureUnit, ThemeMode, TouchGuardMode, build_taskbar_layout,
-    format_bytes,
+    AlertLevel, ColorPalette, ColorPreset, FlyoutTrigger, LayoutDensity, NetPulseSettings,
+    NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TaskbarModuleKind, TaskbarStyle,
+    TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind,
+    build_taskbar_layout, format_bytes,
 };
 
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, anchor_label_zh, fluent_button, fluent_slider,
-    nic_mode_label_zh, retention_label_zh, scale_mode_label_zh, section_card, setting_row,
-    speed_unit_label_zh, temp_unit_label_zh, theme_label_zh, toggle_switch, touch_guard_label_zh,
+    flyout_trigger_label_zh, nic_mode_label_zh, retention_label_zh, scale_mode_label_zh,
+    section_card, setting_row, speed_unit_label_zh, taskbar_style_label_zh, temp_unit_label_zh,
+    theme_label_zh, toggle_switch, touch_guard_label_zh, tray_icon_style_label_zh,
 };
-use crate::main_window::NetPulseWindow;
+use crate::main_window::{NetPulseWindow, WebDavField};
 use crate::runtime::LiveTelemetry;
 use crate::system_integration::set_autostart;
 
@@ -42,10 +44,10 @@ impl SettingsTab {
     pub const fn label_zh(self) -> &'static str {
         match self {
             Self::Display => "显示",
-            Self::Appearance => "外观",
-            Self::Taskbar => "任务栏",
-            Self::Monitoring => "监控",
-            Self::Data => "数据管理",
+            Self::Appearance => "外观与配色",
+            Self::Taskbar => "任务栏与托盘",
+            Self::Monitoring => "监控与阈值",
+            Self::Data => "数据与云同步",
             Self::System => "系统",
         }
     }
@@ -169,9 +171,46 @@ fn render_taskbar_preview(
                 unit,
                 ratio,
                 accent_rgb,
+                alert,
             } => {
-                strip = strip.child(
-                    div()
+                let val_c = if *alert != AlertLevel::Normal || plan.colored_numbers {
+                    *accent_rgb
+                } else {
+                    ink
+                };
+                if plan.style == TaskbarStyle::SingleLine {
+                    strip = strip.child(
+                        div()
+                            .w(px(slot.width_dip))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_baseline()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(*accent_rgb))
+                                    .child(*title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(weight)
+                                    .text_color(rgb(val_c))
+                                    .child(value.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .text_color(rgb(tokens.text_secondary))
+                                    .child(*unit),
+                            ),
+                    );
+                } else {
+                    let show_bar = plan.style != TaskbarStyle::MinimalTwoLine;
+                    let mut col = div()
                         .w(px(slot.width_dip))
                         .flex_shrink_0()
                         .flex()
@@ -183,7 +222,9 @@ fn render_taskbar_preview(
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_center()
-                                .text_size(px((settings.display.font_size_dip * 0.84).clamp(8.5, 12.0)))
+                                .text_size(px(
+                                    (settings.display.font_size_dip * 0.84).clamp(8.5, 12.0),
+                                ))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(*accent_rgb))
                                 .child(*title),
@@ -197,20 +238,27 @@ fn render_taskbar_preview(
                                 .gap(px(1.0))
                                 .child(
                                     div()
-                                        .text_size(px(settings.display.font_size_dip.clamp(9.5, 14.0)))
+                                        .text_size(px(if show_bar {
+                                            settings.display.font_size_dip.clamp(9.0, 14.0)
+                                        } else {
+                                            (settings.display.font_size_dip * 1.15).clamp(10.5, 15.0)
+                                        }))
                                         .font_weight(weight)
-                                        .text_color(rgb(ink))
+                                        .text_color(rgb(val_c))
                                         .child(value.clone()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px((settings.display.font_size_dip * 0.78).clamp(8.0, 11.0)))
+                                        .text_size(px(
+                                            (settings.display.font_size_dip * 0.78).clamp(8.0, 11.0),
+                                        ))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(tokens.text_secondary))
                                         .child(*unit),
                                 ),
-                        )
-                        .child(
+                        );
+                    if show_bar {
+                        col = col.child(
                             div()
                                 .w(px(hw_bar_w.min(slot.width_dip)))
                                 .h(px(3.0))
@@ -220,12 +268,31 @@ fn render_taskbar_preview(
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(relative(if *ratio <= 0.002 { 0.0 } else { ratio.clamp(0.0, 1.0) }))
+                                        .w(relative(if *ratio <= 0.002 {
+                                            0.0
+                                        } else {
+                                            ratio.clamp(0.0, 1.0)
+                                        }))
                                         .rounded_full()
                                         .bg(rgb(*accent_rgb)),
                                 ),
-                        ),
-                );
+                        );
+                    }
+                    strip = strip.child(col);
+                }
+            }
+            netpulse_core::TaskbarSlotContent::StackedPair { top, bottom } => {
+                let mut pair = div()
+                    .w(px(slot.width_dip))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(preview_stacked_row(top, ink, plan.colored_numbers, weight));
+                if let Some(b) = bottom {
+                    pair = pair.child(preview_stacked_row(b, ink, plan.colored_numbers, weight));
+                }
+                strip = strip.child(pair);
             }
             netpulse_core::TaskbarSlotContent::Network {
                 upload_value,
@@ -236,36 +303,61 @@ fn render_taskbar_preview(
                 download_unit,
                 download_ratio,
                 download_rgb,
+                ..
             } => {
-                strip = strip.child(
-                    div()
-                        .w(px(slot.width_dip))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(preview_net_row(
-                            "↑",
-                            upload_value,
-                            upload_unit,
-                            *upload_ratio,
-                            *upload_rgb,
-                            ink,
-                            track,
-                            net_bar_w,
-                            weight,
-                        ))
-                        .child(preview_net_row(
-                            "↓",
-                            download_value,
-                            download_unit,
-                            *download_ratio,
-                            *download_rgb,
-                            ink,
-                            track,
-                            net_bar_w,
-                            weight,
-                        )),
-                );
+                if plan.style == TaskbarStyle::SingleLine {
+                    strip = strip.child(
+                        div()
+                            .w(px(slot.width_dip))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .gap_2()
+                            .text_size(px(10.5))
+                            .font_weight(weight)
+                            .child(
+                                div()
+                                    .text_color(rgb(*upload_rgb))
+                                    .child(format!("↑{upload_value}{upload_unit}")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(*download_rgb))
+                                    .child(format!("↓{download_value}{download_unit}")),
+                            ),
+                    );
+                } else {
+                    strip = strip.child(
+                        div()
+                            .w(px(slot.width_dip))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(preview_net_row(
+                                "↑",
+                                upload_value,
+                                upload_unit,
+                                *upload_ratio,
+                                *upload_rgb,
+                                ink,
+                                track,
+                                net_bar_w,
+                                weight,
+                            ))
+                            .child(preview_net_row(
+                                "↓",
+                                download_value,
+                                download_unit,
+                                *download_ratio,
+                                *download_rgb,
+                                ink,
+                                track,
+                                net_bar_w,
+                                weight,
+                            )),
+                    );
+                }
             }
         }
     }
@@ -297,6 +389,38 @@ fn render_taskbar_preview(
                 ),
         )
         .child(strip)
+}
+
+fn preview_stacked_row(
+    item: &netpulse_core::MetricItemModel,
+    ink: u32,
+    colored_nums: bool,
+    weight: FontWeight,
+) -> Div {
+    let vc = if item.alert != AlertLevel::Normal || colored_nums {
+        item.accent_rgb
+    } else {
+        ink
+    };
+    div()
+        .w_full()
+        .flex()
+        .justify_between()
+        .items_baseline()
+        .child(
+            div()
+                .text_size(px(9.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(item.accent_rgb))
+                .child(item.title),
+        )
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_weight(weight)
+                .text_color(rgb(vc))
+                .child(format!("{}{}", item.value, item.unit)),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -398,6 +522,7 @@ fn render_tab_display(
         let kind = item.kind;
         let enabled = item.enabled;
         let dot_color = match kind {
+            TaskbarModuleKind::TodayTraffic => tokens.upload,
             TaskbarModuleKind::Cpu => tokens.cpu,
             TaskbarModuleKind::CpuTemp => tokens.cpu_temp,
             TaskbarModuleKind::Memory => tokens.mem,
@@ -513,7 +638,31 @@ fn render_tab_display(
                 ),
         );
     }
-    card
+    card.child(setting_row(
+        "今日流量进度条预算上限",
+        "左侧「今日流量」模块进度条对应的每日参考总量（2 ~ 100 GB）",
+        fluent_slider(
+            "sl-daily-budget",
+            (settings.monitoring.daily_traffic_budget_gb - 2.0) / 98.0,
+            format!("{:.0} GB", settings.monitoring.daily_traffic_budget_gb),
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.monitoring.daily_traffic_budget_gb =
+                        (s.monitoring.daily_traffic_budget_gb - 2.0).clamp(2.0, 100.0);
+                });
+                cx.notify();
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.monitoring.daily_traffic_budget_gb =
+                        (s.monitoring.daily_traffic_budget_gb + 2.0).clamp(2.0, 100.0);
+                });
+                cx.notify();
+            }),
+        ),
+        tokens,
+    ))
 }
 
 fn render_tab_appearance(
@@ -521,6 +670,86 @@ fn render_tab_appearance(
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
+    let mut style_opts = div().flex().flex_wrap().gap_1();
+    for st in [
+        TaskbarStyle::Dashboard,
+        TaskbarStyle::MinimalTwoLine,
+        TaskbarStyle::Stacked2xN,
+        TaskbarStyle::SingleLine,
+    ] {
+        style_opts = style_opts.child(fluent_button(
+            ("app-style", st as usize),
+            taskbar_style_label_zh(st),
+            settings.display.style == st,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.display.style = st;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut preset_opts = div().flex().flex_wrap().gap_2();
+    for preset in ColorPreset::ALL {
+        let active = settings.display.color_preset == preset;
+        let pal = ColorPalette::for_preset(preset, tokens.dark);
+        preset_opts = preset_opts.child(
+            div()
+                .id(("app-preset", preset as usize))
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(CTRL_RADIUS))
+                .bg(rgb(if active {
+                    tokens.nav_active_bg
+                } else {
+                    tokens.surface_subtle
+                }))
+                .border_1()
+                .border_color(rgb(if active {
+                    tokens.accent
+                } else {
+                    tokens.border_subtle
+                }))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.apply_color_preset(preset);
+                    });
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(2.5))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(pal.cpu)))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(pal.memory)))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(pal.gpu)))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(pal.upload))),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(rgb(if active {
+                            tokens.accent
+                        } else {
+                            tokens.text_primary
+                        }))
+                        .child(preset.label_zh()),
+                ),
+        );
+    }
+
     let mut theme_opts = div().flex().gap_1();
     for t in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
         theme_opts = theme_opts.child(fluent_button(
@@ -557,9 +786,9 @@ fn render_tab_appearance(
 
     let mut density_opts = div().flex().gap_1();
     for (d, label) in [
-        (LayoutDensity::Compact, "紧凑"),
+        (LayoutDensity::Compact, "极紧"),
         (LayoutDensity::Standard, "标准"),
-        (LayoutDensity::Relaxed, "宽松"),
+        (LayoutDensity::Relaxed, "舒展"),
     ] {
         density_opts = density_opts.child(fluent_button(
             ("app-density", d as usize),
@@ -580,9 +809,53 @@ fn render_tab_appearance(
         .flex()
         .flex_col()
         .child(setting_row(
+            "任务栏布局样式",
+            "4 种差异化结构：三层仪表盘 / 无条极简双行 / 极客 2×N 双排堆叠 / TrafficMonitor 单行横排",
+            style_opts,
+            tokens,
+        ))
+        .child(setting_row(
+            "监控配色方案",
+            "6 套精选深浅双色板（极简纯色仅在超阈值时亮琥珀/红色告警）",
+            preset_opts,
+            tokens,
+        ))
+        .child(setting_row(
             "任务栏布局密度",
-            "一键切换紧凑、标准或宽松排布预设（同步调整字号、宽度与间距）",
+            "极紧（小字+缩写单位+1px间距）/ 标准 / 舒展，一键拉开视觉差异",
             density_opts,
+            tokens,
+        ))
+        .child(setting_row(
+            "精简单位写法",
+            "将 KB/s 缩写为 K/s、MB 缩写为 M，显著节省任务栏横向空间",
+            toggle_switch(
+                "sw-compact-unit",
+                settings.display.compact_units,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.compact_units = !s.display.compact_units;
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "任务栏数值彩色显示",
+            "开启后数字同步采用指标强调色；关闭则保持纯白/深灰高对比数字",
+            toggle_switch(
+                "sw-color-num",
+                settings.display.colored_numbers,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.colored_numbers = !s.display.colored_numbers;
+                    });
+                    cx.notify();
+                }),
+            ),
             tokens,
         ))
         .child(setting_row(
@@ -772,6 +1045,85 @@ fn render_tab_taskbar(
         ));
     }
 
+    let mut trigger_opts = div().flex().gap_1();
+    for t in [FlyoutTrigger::DoubleClick, FlyoutTrigger::SingleClick] {
+        trigger_opts = trigger_opts.child(fluent_button(
+            ("tb-trig", t as usize),
+            flyout_trigger_label_zh(t),
+            settings.taskbar.flyout_trigger == t,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.taskbar.flyout_trigger = t;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut tray_style_opts = div().flex().gap_1();
+    for st in [
+        TrayIconStyle::Brand,
+        TrayIconStyle::MetricBar,
+        TrayIconStyle::DualNetSpeed,
+    ] {
+        tray_style_opts = tray_style_opts.child(fluent_button(
+            ("tr-style", st as usize),
+            tray_icon_style_label_zh(st),
+            settings.tray.icon_style == st,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.tray.icon_style = st;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut tray_metric_opts = div().flex().flex_wrap().gap_1();
+    for m in TrayMetricKind::ALL_ICON {
+        tray_metric_opts = tray_metric_opts.child(fluent_button(
+            ("tr-met", m as usize),
+            m.label_zh(),
+            settings.tray.icon_metric == m,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.tray.icon_metric = m;
+                    s.tray.icon_style = TrayIconStyle::MetricBar;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut panel_card_opts = div().flex().flex_wrap().gap_1();
+    for idx in 0..4usize {
+        let cur = settings.tray.panel_cards[idx];
+        panel_card_opts = panel_card_opts.child(fluent_button(
+            ("tr-card", idx),
+            &format!("格{}：{}", idx + 1, cur.label_zh()),
+            true,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    let all = TrayMetricKind::ALL_CARD;
+                    let pos = all
+                        .iter()
+                        .position(|&x| x == s.tray.panel_cards[idx])
+                        .unwrap_or(0);
+                    s.tray.panel_cards[idx] = all[(pos + 1) % all.len()];
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
     let mut anchor_opts = div().flex().gap_1();
     for a in [TaskbarAnchor::TrayLeft, TaskbarAnchor::StartLeft] {
         anchor_opts = anchor_opts.child(fluent_button(
@@ -831,6 +1183,12 @@ fn render_tab_taskbar(
             guard_opts,
             tokens,
         ))
+        .child(setting_row(
+            "流量面板呼出方式",
+            "在任务栏「网速」或「今日流量」区域触发独立悬浮流量面板",
+            trigger_opts,
+            tokens,
+        ))
         .child(setting_row("停靠位置", "选择停靠在任务栏左侧或系统托盘左侧", anchor_opts, tokens))
         .child(setting_row(
             "水平位置微调",
@@ -881,6 +1239,56 @@ fn render_tab_taskbar(
                 cx.listener(|this, _, _, cx| {
                     this.runtime.update_settings(|s| {
                         s.taskbar.hide_in_fullscreen = !s.taskbar.hide_in_fullscreen;
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "系统托盘图标样式",
+            "仿 Argus 动态数字+底部进度条，或双行微缩实时网速直接显示在托盘区",
+            tray_style_opts,
+            tokens,
+        ))
+        .child(setting_row(
+            "动态托盘展示指标",
+            "选择「数字 + 进度条」托盘图标绑定的实时指标（超阈值自动变色）",
+            tray_metric_opts,
+            tokens,
+        ))
+        .child(setting_row(
+            "托盘右键面板 4 张实时卡片",
+            "点击对应格位循环切换卡片展示指标（CPU / 内存 / GPU / 网络 / 温度 / 今日流量）",
+            panel_card_opts,
+            tokens,
+        ))
+        .child(setting_row(
+            "托盘悬停实时预览卡",
+            "鼠标悬停系统托盘图标时显示 Fluent 实时监控摘要卡",
+            toggle_switch(
+                "sw-tr-hover",
+                settings.tray.show_hover_card,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.tray.show_hover_card = !s.tray.show_hover_card;
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "托盘快捷面板显示 Top 3 进程",
+            "仅在右键快捷面板展开时采样进程，关闭后零后台 CPU 占用",
+            toggle_switch(
+                "sw-tr-procs",
+                settings.tray.show_top_processes,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.tray.show_top_processes = !s.tray.show_top_processes;
                     });
                     cx.notify();
                 }),
@@ -1026,6 +1434,136 @@ fn render_tab_monitoring(
             ),
             tokens,
         ))
+        .child(setting_row(
+            "PDH 热区温度采集（防笔记本锁频开关）",
+            "部分笔记本轮询 ACPI 热区温度可能触发固件限频，如遇 CPU 降频请关闭此项",
+            toggle_switch(
+                "sw-pdh-therm",
+                settings.monitoring.enable_pdh_thermal,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.monitoring.enable_pdh_thermal = !s.monitoring.enable_pdh_thermal;
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "双显卡笔记本独显休眠保护",
+            "独立显卡连续空闲时自动降频轮询，避免反复唤醒独显造成耗电发热",
+            toggle_switch(
+                "sw-gpu-sleep",
+                settings.monitoring.skip_sleeping_gpu,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.monitoring.skip_sleeping_gpu = !s.monitoring.skip_sleeping_gpu;
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "指标高负载阈值变色告警",
+            "超过偏高阈值显示琥珀色，超过严重阈值显示绯红色（任务栏与托盘同步联动）",
+            toggle_switch(
+                "sw-thresh-en",
+                settings.thresholds.enabled,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.enabled = !s.thresholds.enabled;
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "阈值持续防抖时长",
+            "持续超标达到设定秒数后才变色，避免瞬间毛刺闪烁",
+            {
+                let mut row = div().flex().gap_1();
+                for (sec, lbl) in [(0u32, "立即"), (3, "3 秒"), (5, "5 秒"), (10, "10 秒")] {
+                    row = row.child(fluent_button(
+                        ("th-sus", sec as usize),
+                        lbl,
+                        settings.thresholds.sustain_secs == sec,
+                        false,
+                        tokens,
+                        cx.listener(move |this, _, _, cx| {
+                            this.runtime.update_settings(|s| {
+                                s.thresholds.sustain_secs = sec;
+                            });
+                            cx.notify();
+                        }),
+                    ));
+                }
+                row
+            },
+            tokens,
+        ))
+        .child(setting_row(
+            "CPU / 内存告警阈值（偏高）",
+            "严重告警阈值自动按偏高阈值 +15% 递进",
+            fluent_slider(
+                "sl-th-cpu",
+                (settings.thresholds.cpu_pct.warn - 50.0) / 40.0,
+                format!("{:.0}% / {:.0}%", settings.thresholds.cpu_pct.warn, settings.thresholds.cpu_pct.critical),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        let w = (s.thresholds.cpu_pct.warn - 5.0).clamp(50.0, 90.0);
+                        s.thresholds.cpu_pct.warn = w;
+                        s.thresholds.cpu_pct.critical = (w + 15.0).clamp(65.0, 99.0);
+                        s.thresholds.memory_pct.warn = w;
+                        s.thresholds.memory_pct.critical = (w + 12.0).clamp(65.0, 99.0);
+                    });
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        let w = (s.thresholds.cpu_pct.warn + 5.0).clamp(50.0, 90.0);
+                        s.thresholds.cpu_pct.warn = w;
+                        s.thresholds.cpu_pct.critical = (w + 15.0).clamp(65.0, 99.0);
+                        s.thresholds.memory_pct.warn = w;
+                        s.thresholds.memory_pct.critical = (w + 12.0).clamp(65.0, 99.0);
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
+        .child(setting_row(
+            "CPU 温度告警阈值（偏高 / 严重）",
+            "温度持续超标时任务栏温度模块同步亮起琥珀/红色",
+            fluent_slider(
+                "sl-th-temp",
+                (settings.thresholds.cpu_temp_c.warn - 55.0) / 35.0,
+                format!("{:.0}° / {:.0}°", settings.thresholds.cpu_temp_c.warn, settings.thresholds.cpu_temp_c.critical),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        let w = (s.thresholds.cpu_temp_c.warn - 5.0).clamp(55.0, 90.0);
+                        s.thresholds.cpu_temp_c.warn = w;
+                        s.thresholds.cpu_temp_c.critical = (w + 12.0).clamp(68.0, 100.0);
+                    });
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        let w = (s.thresholds.cpu_temp_c.warn + 5.0).clamp(55.0, 90.0);
+                        s.thresholds.cpu_temp_c.warn = w;
+                        s.thresholds.cpu_temp_c.critical = (w + 12.0).clamp(68.0, 100.0);
+                    });
+                    cx.notify();
+                }),
+            ),
+            tokens,
+        ))
 }
 
 fn render_tab_data(
@@ -1118,111 +1656,384 @@ fn render_tab_data(
         ));
     }
 
-    section_card(tokens)
+    let dav = &settings.webdav;
+    let dav_status = if dav.last_sync_status.is_empty() {
+        "支持坚果云、Nextcloud、群晖 NAS、Alist 等标准 WebDAV；密码由 Windows DPAPI 加密保存".into()
+    } else {
+        format!("状态：{}", dav.last_sync_status)
+    };
+
+    let mut auto_sync_opts = div().flex().flex_shrink_0().gap_1();
+    for (hrs, lbl) in [(0u32, "手动"), (1, "1 小时"), (6, "6 小时"), (24, "24 小时")] {
+        auto_sync_opts = auto_sync_opts.child(fluent_button(
+            ("dav-auto", hrs as usize),
+            lbl,
+            dav.auto_sync_hours == hrs,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.webdav.auto_sync_hours = hrs;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let webdav_card = section_card(tokens)
         .flex()
         .flex_col()
-        .child(setting_row(
-            "历史明细保留周期",
-            "按天/月/年汇总永久保留，修改选项不会自动删除已有数据",
-            ret_opts,
-            tokens,
-        ))
-        .child(setting_row(
-            "本地数据存储",
-            &storage_dir_str,
+        .child(
             div()
-                .flex_shrink_0()
-                .px_2()
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .bg(rgb(tokens.surface_subtle))
+                .pb_2()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.text_primary))
+                        .child("WebDAV 多端云同步"),
+                )
+                .child(toggle_switch(
+                    "sw-dav-en",
+                    dav.enabled,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.webdav.enabled = !s.webdav.enabled;
+                        });
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .pb_2()
                 .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(tokens.text_secondary))
-                .child(db_size_str),
+                .child(dav_status),
+        )
+        .child(webdav_input_row(
+            this,
+            "服务器地址",
+            "例如 https://dav.jianguoyun.com/dav/",
+            WebDavField::ServerUrl,
+            &dav.server_url,
+            false,
+            tokens,
+            cx,
+        ))
+        .child(webdav_input_row(
+            this,
+            "用户名",
+            "WebDAV 账号或邮箱",
+            WebDavField::Username,
+            &dav.username,
+            false,
+            tokens,
+            cx,
+        ))
+        .child(webdav_input_row(
+            this,
+            "应用专用密码",
+            if dav.encrypted_password_b64.is_empty() {
+                "点击后直接键入或粘贴（Windows DPAPI 加密存储）"
+            } else {
+                "已安全加密保存（点击可重新输入或粘贴）"
+            },
+            WebDavField::Password,
+            if this.active_webdav_field == Some(WebDavField::Password) {
+                &this.webdav_pwd_draft
+            } else if !dav.encrypted_password_b64.is_empty() {
+                "••••••••••••"
+            } else {
+                ""
+            },
+            true,
+            tokens,
+            cx,
+        ))
+        .child(webdav_input_row(
+            this,
+            "远程目录",
+            "/NetPulse",
+            WebDavField::RemoteDir,
+            &dav.remote_dir,
+            false,
+            tokens,
+            cx,
+        ))
+        .child(setting_row(
+            "定时自动上传周期",
+            "后台异步上传配置与本机日汇总，零阻塞采集与 UI",
+            auto_sync_opts,
             tokens,
         ))
         .child(setting_row(
-            "备份与恢复数据库",
-            "使用 SQLite 在线热备份 API 安全导出或恢复，不阻塞采集",
+            "立即执行同步操作",
+            "多端拉取自动按日幂等合并，绝不覆盖本地更高流量记录",
             div()
                 .flex()
+                .flex_shrink_0()
                 .gap_2()
                 .child(fluent_button(
-                    "data-backup",
-                    "备份数据库",
+                    "dav-test",
+                    "测试连接",
                     false,
                     false,
                     tokens,
                     cx.listener(|this, _, _, cx| {
-                        if let Some(dest) = rfd::FileDialog::new()
-                            .set_file_name("netpulse_backup.db")
-                            .add_filter("SQLite 数据库", &["db"])
-                            .save_file()
-                        {
-                            this.runtime.request_backup(dest);
-                            this.status_toast = Some("正在后台热备份数据库...".into());
-                            cx.notify();
-                        }
+                        this.runtime.request_webdav_test();
+                        this.status_toast = Some("正在测试 WebDAV 连接...".into());
+                        cx.notify();
                     }),
                 ))
                 .child(fluent_button(
-                    "data-restore",
-                    "从备份恢复",
+                    "dav-up",
+                    "立即上传",
+                    true,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.request_webdav_upload();
+                        this.status_toast = Some("正在后台上传配置与历史流量...".into());
+                        cx.notify();
+                    }),
+                ))
+                .child(fluent_button(
+                    "dav-down",
+                    "拉取并合并",
                     false,
                     false,
                     tokens,
                     cx.listener(|this, _, _, cx| {
-                        if let Some(src) = rfd::FileDialog::new()
-                            .add_filter("SQLite 数据库", &["db"])
-                            .pick_file()
-                        {
-                            this.runtime.request_restore(
-                                src,
-                                this.heatmap_year,
-                                this.heatmap_quarter,
-                                this.history_range.clone(),
-                                this.history_granularity,
-                            );
-                            this.status_toast = Some("正在后台恢复数据库...".into());
-                            cx.notify();
-                        }
+                        this.runtime.request_webdav_download();
+                        this.status_toast = Some("正在从云端拉取并合并历史数据...".into());
+                        cx.notify();
                     }),
                 )),
             tokens,
-        ))
-        .child(setting_row(
-            "内部运行诊断",
-            &diag_summary,
-            fluent_button(
-                "data-export-diag",
-                "导出脱敏诊断日志",
+        ));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(CARD_GAP))
+        .child(webdav_card)
+        .child(
+            section_card(tokens)
+                .flex()
+                .flex_col()
+                .child(setting_row(
+                    "历史明细保留周期",
+                    "按天/月/年汇总永久保留，修改选项不会自动删除已有数据",
+                    ret_opts,
+                    tokens,
+                ))
+                .child(setting_row(
+                    "本地数据存储",
+                    &storage_dir_str,
+                    div()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(tokens.surface_subtle))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(db_size_str),
+                    tokens,
+                ))
+                .child(setting_row(
+                    "备份与恢复数据库",
+                    "使用 SQLite 在线热备份 API 安全导出或恢复，不阻塞采集",
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(fluent_button(
+                            "data-backup",
+                            "备份数据库",
+                            false,
+                            false,
+                            tokens,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(dest) = rfd::FileDialog::new()
+                                    .set_file_name("netpulse_backup.db")
+                                    .add_filter("SQLite 数据库", &["db"])
+                                    .save_file()
+                                {
+                                    this.runtime.request_backup(dest);
+                                    this.status_toast = Some("正在后台热备份数据库...".into());
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(fluent_button(
+                            "data-restore",
+                            "从备份恢复",
+                            false,
+                            false,
+                            tokens,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(src) = rfd::FileDialog::new()
+                                    .add_filter("SQLite 数据库", &["db"])
+                                    .pick_file()
+                                {
+                                    this.runtime.request_restore(
+                                        src,
+                                        this.heatmap_year,
+                                        this.heatmap_quarter,
+                                        this.history_range.clone(),
+                                        this.history_granularity,
+                                    );
+                                    this.status_toast = Some("正在后台恢复数据库...".into());
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                    tokens,
+                ))
+                .child(setting_row(
+                    "内部运行诊断",
+                    &diag_summary,
+                    fluent_button(
+                        "data-export-diag",
+                        "导出脱敏诊断日志",
+                        false,
+                        false,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .set_file_name("netpulse_diagnostics.log")
+                                .add_filter("日志文件", &["log", "txt"])
+                                .save_file()
+                            {
+                                let res = this.runtime.diagnostics.export_sanitized(&dest);
+                                this.status_toast = Some(match res {
+                                    Ok(()) => format!("脱敏诊断日志已导出至 {}", dest.display()),
+                                    Err(e) => format!("导出失败：{e}"),
+                                });
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                    tokens,
+                ))
+                .child(setting_row(
+                    "清空全部历史记录",
+                    "不可撤销操作，需二次确认",
+                    clear_ctrl,
+                    tokens,
+                )),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn webdav_input_row(
+    this: &NetPulseWindow,
+    title: &str,
+    placeholder: &str,
+    field: WebDavField,
+    value: &str,
+    masked: bool,
+    tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
+) -> Div {
+    let focused = this.active_webdav_field == Some(field);
+    let shown = if value.is_empty() {
+        placeholder.to_string()
+    } else if masked && focused {
+        "•".repeat(value.chars().count()) + "|"
+    } else if focused {
+        format!("{value}|")
+    } else {
+        value.to_string()
+    };
+    let text_color = if value.is_empty() {
+        tokens.text_muted
+    } else {
+        tokens.text_primary
+    };
+
+    setting_row(
+        title,
+        if focused {
+            "编辑中：直接键盘输入、Ctrl+V 粘贴，按 Enter 完成"
+        } else {
+            placeholder
+        },
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id(("dav-in", field as usize))
+                    .w(px(230.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(tokens.surface_subtle))
+                    .border_1()
+                    .border_color(rgb(if focused {
+                        tokens.accent
+                    } else {
+                        tokens.border_subtle
+                    }))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .text_color(rgb(text_color))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.active_webdav_field = Some(field);
+                        if field == WebDavField::Password {
+                            this.webdav_pwd_draft.clear();
+                        }
+                        this.focus_handle.focus(window, cx);
+                        cx.notify();
+                    }))
+                    .child(shown),
+            )
+            .child(fluent_button(
+                ("dav-paste", field as usize),
+                "粘贴",
                 false,
                 false,
                 tokens,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(dest) = rfd::FileDialog::new()
-                        .set_file_name("netpulse_diagnostics.log")
-                        .add_filter("日志文件", &["log", "txt"])
-                        .save_file()
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(txt) = cx
+                        .read_from_clipboard()
+                        .and_then(|c| c.text())
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty())
                     {
-                        let res = this.runtime.diagnostics.export_sanitized(&dest);
-                        this.status_toast = Some(match res {
-                            Ok(()) => format!("脱敏诊断日志已导出至 {}", dest.display()),
-                            Err(e) => format!("导出失败：{e}"),
-                        });
+                        if field == WebDavField::Password {
+                            if let Ok(enc) = crate::webdav::protect_password(&txt) {
+                                this.runtime.update_settings(|s| {
+                                    s.webdav.encrypted_password_b64 = enc;
+                                });
+                                this.status_toast =
+                                    Some("已粘贴并通过 DPAPI 加密保存密码".into());
+                            }
+                        } else {
+                            this.runtime.update_settings(|s| match field {
+                                WebDavField::ServerUrl => s.webdav.server_url = txt,
+                                WebDavField::Username => s.webdav.username = txt,
+                                WebDavField::RemoteDir => s.webdav.remote_dir = txt,
+                                WebDavField::Password => {}
+                            });
+                        }
                         cx.notify();
                     }
                 }),
-            ),
-            tokens,
-        ))
-        .child(setting_row(
-            "清空全部历史记录",
-            "不可撤销操作，需二次确认",
-            clear_ctrl,
-            tokens,
-        ))
+            )),
+        tokens,
+    )
 }
 
 fn render_tab_system(

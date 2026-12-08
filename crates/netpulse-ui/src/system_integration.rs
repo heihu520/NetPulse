@@ -15,9 +15,11 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SWP_SHOWWINDOW,
-    SendMessageW, SetForegroundWindow, SetWindowPos, WM_SETICON,
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG,
+    ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SW_SHOW, SWP_NOOWNERZORDER,
+    SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_SETICON,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{
@@ -28,7 +30,6 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use netpulse_core::ThemeMode;
@@ -229,6 +230,7 @@ pub fn position_popup_window(
         let x = raw_x.clamp(work.left + margin, max_x);
         let y = raw_y.clamp(work.top + margin, max_y);
 
+        let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -236,9 +238,23 @@ pub fn position_popup_window(
             y,
             w_px,
             h_px,
-            SWP_SHOWWINDOW,
+            SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
         );
+        // Reliably break through Windows foreground lock when invoked from taskbar/tray.
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid
+            && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
     }
 }
 

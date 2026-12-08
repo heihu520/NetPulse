@@ -13,6 +13,7 @@
 
 #![cfg(windows)]
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -21,12 +22,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use argus_core::hardware::{BatteryStats, DiskStats, GpuStats, HardwareTracker};
+use argus_core::process::ProcessTracker;
 use argus_core::system::SystemTracker;
+use argus_core::MetaStore;
 use chrono::{Local, Utc};
 use netpulse_core::win_net::collect_raw_adapters;
 use netpulse_core::{
-    AggregatedNetworkRate, LatencyStats, LatencyWindow, NetPulseSettings, NetworkRateProcessor,
-    TaskbarTelemetry, probe_ipv4_icmp,
+    AggregatedNetworkRate, AlertLevel, LatencyStats, LatencyWindow, NetPulseSettings,
+    NetworkRateProcessor, TaskbarModuleKind, TaskbarTelemetry, ThresholdTracker, probe_ipv4_icmp,
 };
 use netpulse_history::{
     HardwareSample, HistoryRange, HistoryStore, HistorySummary, NicSample, PeriodGranularity,
@@ -34,6 +37,23 @@ use netpulse_history::{
 };
 
 use crate::diagnostics::DiagnosticsState;
+
+/// Lightweight process entry for the Argus-style tray quick panel Top 3 list.
+#[derive(Debug, Clone, Default)]
+pub struct TopProcessItem {
+    pub name: String,
+    pub cpu_pct: f32,
+    pub mem_bytes: u64,
+}
+
+/// Compact normalized [0..1] sparkline history (28 recent ticks) for the tray quick panel.
+#[derive(Debug, Clone, Default)]
+pub struct SparklineHistory {
+    pub cpu: Vec<f32>,
+    pub mem: Vec<f32>,
+    pub gpu: Vec<f32>,
+    pub net: Vec<f32>,
+}
 
 /// Complete immutable live telemetry snapshot shared via `Arc` without holding locks during paint.
 #[derive(Debug, Clone, Default)]
@@ -70,11 +90,16 @@ pub struct LiveTelemetry {
     pub latency: LatencyStats,
     pub today_tx_bytes: u64,
     pub today_rx_bytes: u64,
+    pub alerts: HashMap<TaskbarModuleKind, AlertLevel>,
+    pub sparklines: SparklineHistory,
+    pub top_cpu_procs: Vec<TopProcessItem>,
+    pub top_mem_procs: Vec<TopProcessItem>,
 }
 
 impl LiveTelemetry {
     pub fn to_taskbar_telemetry(&self) -> TaskbarTelemetry {
         TaskbarTelemetry {
+            today_total_bytes: self.today_tx_bytes.saturating_add(self.today_rx_bytes),
             cpu_usage: Some(self.cpu_usage),
             cpu_temp_c: self.cpu_temp_c,
             memory_usage: Some(self.mem_usage_pct),
@@ -87,6 +112,7 @@ impl LiveTelemetry {
             download_bps: self.network.rx_bps,
             upload_ratio: self.network.upload_ratio,
             download_ratio: self.network.download_ratio,
+            alerts: self.alerts.clone(),
         }
     }
 }
@@ -139,6 +165,8 @@ enum DbCommand {
         range: HistoryRange,
         granularity: PeriodGranularity,
     },
+    WebDavUpload,
+    WebDavDownload,
 }
 
 /// Shared application state accessible from taskbar, tray, and GPUI main window.
@@ -149,6 +177,7 @@ pub struct AppRuntime {
     pub live: RwLock<Arc<LiveTelemetry>>,
     pub diagnostics: Arc<DiagnosticsState>,
     pub main_window_open: AtomicBool,
+    pub tray_panel_open: AtomicBool,
     pub shutdown: AtomicBool,
     /// Monotonic counter incremented on every new fast sample.
     pub live_gen: AtomicU64,
@@ -167,6 +196,7 @@ pub struct AppRuntime {
     sampler_wake: (Mutex<u64>, Condvar),
     power_resumed: AtomicBool,
     hw_snapshot: RwLock<Arc<HwDeviceSnapshot>>,
+    top_procs: RwLock<(Vec<TopProcessItem>, Vec<TopProcessItem>)>,
     latency: Mutex<LatencyStats>,
     thermal_c: Mutex<Option<f32>>,
 }
@@ -211,6 +241,7 @@ impl AppRuntime {
             })),
             diagnostics,
             main_window_open: AtomicBool::new(false),
+            tray_panel_open: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             live_gen: AtomicU64::new(1),
             settings_gen: AtomicU64::new(1),
@@ -225,6 +256,7 @@ impl AppRuntime {
             sampler_wake: (Mutex::new(0), Condvar::new()),
             power_resumed: AtomicBool::new(false),
             hw_snapshot: RwLock::new(Arc::new(HwDeviceSnapshot::default())),
+            top_procs: RwLock::new((Vec::new(), Vec::new())),
             latency: Mutex::new(LatencyStats::default()),
             thermal_c: Mutex::new(None),
         });
@@ -364,6 +396,29 @@ impl AppRuntime {
             quarter,
             range,
             granularity,
+        });
+    }
+
+    pub fn request_webdav_upload(&self) {
+        let _ = self.db_tx.try_send(DbCommand::WebDavUpload);
+    }
+
+    pub fn request_webdav_download(&self) {
+        let _ = self.db_tx.try_send(DbCommand::WebDavDownload);
+    }
+
+    pub fn request_webdav_test(self: &Arc<Self>) {
+        let rt = Arc::clone(self);
+        thread::spawn(move || {
+            let cfg = rt.settings_snapshot().webdav.clone();
+            let msg = match crate::webdav::test_connection(&cfg) {
+                Ok(ok) => ok,
+                Err(err) => format!("连接失败：{err}"),
+            };
+            rt.update_settings(|s| {
+                s.webdav.last_sync_status = msg.clone();
+            });
+            rt.set_db_toast(msg);
         });
     }
 
@@ -527,6 +582,68 @@ impl AppRuntime {
                             };
                             rt.set_db_toast(msg);
                         }
+                        DbCommand::WebDavUpload => {
+                            let settings = rt.settings_snapshot();
+                            let records = store.export_daily_records().unwrap_or_default();
+                            let now_utc = Utc::now().timestamp();
+                            let msg = match crate::webdav::upload_sync(
+                                &settings.webdav,
+                                &settings,
+                                &records,
+                                now_utc,
+                            ) {
+                                Ok(ok) => {
+                                    rt.update_settings(|s| {
+                                        s.webdav.last_sync_utc = now_utc;
+                                        s.webdav.last_sync_status = ok.clone();
+                                    });
+                                    ok
+                                }
+                                Err(err) => {
+                                    let e_msg = format!("同步上传失败：{err}");
+                                    rt.update_settings(|s| {
+                                        s.webdav.last_sync_status = e_msg.clone();
+                                    });
+                                    e_msg
+                                }
+                            };
+                            rt.set_db_toast(msg);
+                        }
+                        DbCommand::WebDavDownload => {
+                            let settings = rt.settings_snapshot();
+                            let now_utc = Utc::now().timestamp();
+                            let msg = match crate::webdav::download_sync(&settings.webdav) {
+                                Ok((maybe_s, records)) => {
+                                    let merged = store.merge_daily_records(&records).unwrap_or(0);
+                                    if let Some(cloud_s) = maybe_s {
+                                        rt.update_settings(|local| {
+                                            local.display = cloud_s.display;
+                                            local.thresholds = cloud_s.thresholds;
+                                            local.tray = cloud_s.tray;
+                                            local.webdav.last_sync_utc = now_utc;
+                                            local.webdav.last_sync_status =
+                                                format!("已拉取配置并合并 {merged} 条历史记录");
+                                        });
+                                        format!("已拉取配置并合并 {merged} 条日汇总")
+                                    } else {
+                                        let m = format!("已合并 {merged} 条云端日汇总");
+                                        rt.update_settings(|local| {
+                                            local.webdav.last_sync_utc = now_utc;
+                                            local.webdav.last_sync_status = m.clone();
+                                        });
+                                        m
+                                    }
+                                }
+                                Err(err) => {
+                                    let e_msg = format!("拉取同步失败：{err}");
+                                    rt.update_settings(|s| {
+                                        s.webdav.last_sync_status = e_msg.clone();
+                                    });
+                                    e_msg
+                                }
+                            };
+                            rt.set_db_toast(msg);
+                        }
                     }
                 }
                 let _ = store.flush();
@@ -543,13 +660,74 @@ impl AppRuntime {
             .spawn(move || {
                 rt.diagnostics.info("hw-sampler thread started");
                 let mut hw_tracker = HardwareTracker::new();
+                let mut proc_tracker = ProcessTracker::new(MetaStore::new());
+                let logical_cpus = std::thread::available_parallelism()
+                    .map(|n| n.get() as u32)
+                    .unwrap_or(4);
+                let mut gpu_idle_streak: u32 = 0;
+                let mut gpu_skip_ticks: u32 = 0;
+
                 while !rt.shutdown.load(Ordering::Relaxed) {
                     let settings = rt.settings_snapshot();
                     let main_open = rt.main_window_open.load(Ordering::Relaxed);
-                    let active = settings.active_collectors(main_open);
+                    let tray_open = rt.tray_panel_open.load(Ordering::Relaxed);
+                    let active = settings.active_collectors(main_open || tray_open);
                     let t0 = Instant::now();
 
-                    let hw = hw_tracker.sample_hardware(active.gpu, active.disk, active.battery);
+                    // Hybrid laptop dGPU sleep protection (Argus v0.8.0 #219)
+                    let poll_gpu = if !active.gpu {
+                        false
+                    } else if settings.monitoring.skip_sleeping_gpu && gpu_idle_streak >= 6 {
+                        gpu_skip_ticks = gpu_skip_ticks.wrapping_add(1);
+                        gpu_skip_ticks % 6 == 0
+                    } else {
+                        true
+                    };
+
+                    let hw = hw_tracker.sample_hardware(poll_gpu, active.disk, active.battery);
+                    if poll_gpu {
+                        let dgpu_idle = hw.gpus.len() > 1
+                            && hw.gpus.iter().any(|g| !g.info.intel_integrated && g.util <= 0.1);
+                        if dgpu_idle {
+                            gpu_idle_streak = gpu_idle_streak.saturating_add(1);
+                        } else {
+                            gpu_idle_streak = 0;
+                            gpu_skip_ticks = 0;
+                        }
+                    }
+
+                    // Only collect Top 3 processes while the Argus-style tray quick panel is open!
+                    if tray_open && settings.tray.show_top_processes {
+                        let rows = proc_tracker.sample(logical_cpus, None);
+                        let mut by_cpu: Vec<TopProcessItem> = rows
+                            .iter()
+                            .filter(|r| {
+                                r.pid != 0
+                                    && !r.name.eq_ignore_ascii_case("System Idle Process")
+                            })
+                            .map(|r| TopProcessItem {
+                                name: r
+                                    .description
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or(&r.name)
+                                    .to_string(),
+                                cpu_pct: r.cpu.clamp(0.0, 100.0),
+                                mem_bytes: r.private_ws,
+                            })
+                            .collect();
+                        by_cpu.sort_by(|a, b| {
+                            b.cpu_pct
+                                .partial_cmp(&a.cpu_pct)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        let top_cpu = by_cpu.iter().take(3).cloned().collect();
+
+                        by_cpu.sort_by(|a, b| b.mem_bytes.cmp(&a.mem_bytes));
+                        let top_mem = by_cpu.into_iter().take(3).collect();
+                        *rt.top_procs.write().unwrap() = (top_cpu, top_mem);
+                    }
+
                     let elapsed_us = t0.elapsed().as_micros() as u64;
                     rt.diagnostics
                         .last_hw_duration_us
@@ -565,6 +743,12 @@ impl AppRuntime {
                         ));
                     }
 
+                    let prev_gpus = if !poll_gpu {
+                        rt.hw_snapshot.read().unwrap().gpus.clone()
+                    } else {
+                        hw.gpus
+                    };
+
                     let snap = Arc::new(HwDeviceSnapshot {
                         cpu_name: hw.cpu.name.clone(),
                         cpu_mhz: hw.cpu_mhz,
@@ -574,7 +758,7 @@ impl AppRuntime {
                             .as_ref()
                             .and_then(|s| s.package_celsius)
                             .filter(|v| v.is_finite() && *v > 0.0 && *v < 150.0),
-                        gpus: hw.gpus,
+                        gpus: prev_gpus,
                         disks: hw.disks,
                         batteries: hw.batteries,
                     });
@@ -595,17 +779,26 @@ impl AppRuntime {
     }
 
     /// Dedicated thermal probe thread so PDH thermal queries never stall fast sampling.
+    /// Respects `monitoring.enable_pdh_thermal` (laptop anti-throttling protection, Argus #218/#226).
     fn spawn_thermal_prober(rt: Arc<Self>) {
         thread::Builder::new()
             .name("netpulse-thermal".into())
             .spawn(move || {
-                let probe = crate::system_integration::PdhThermalProbe::new();
+                let mut probe: Option<crate::system_integration::PdhThermalProbe> = None;
                 while !rt.shutdown.load(Ordering::Relaxed) {
-                    if let Some(p) = &probe {
-                        let reading = p.sample_celsius();
-                        *rt.thermal_c.lock().unwrap() = reading;
+                    let enabled = rt.settings_snapshot().monitoring.enable_pdh_thermal;
+                    if enabled {
+                        if probe.is_none() {
+                            probe = crate::system_integration::PdhThermalProbe::new();
+                        }
+                        if let Some(p) = &probe {
+                            let reading = p.sample_celsius();
+                            *rt.thermal_c.lock().unwrap() = reading;
+                        }
+                    } else {
+                        *rt.thermal_c.lock().unwrap() = None;
                     }
-                    for _ in 0..20 {
+                    for _ in 0..50 {
                         if rt.shutdown.load(Ordering::Relaxed) {
                             return;
                         }
@@ -624,7 +817,13 @@ impl AppRuntime {
             .spawn(move || {
                 let mut sys_tracker = SystemTracker::new();
                 let mut net_proc = NetworkRateProcessor::new();
+                let mut threshold_tracker = ThresholdTracker::new();
+                let mut cpu_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut mem_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut gpu_ring: VecDeque<f32> = VecDeque::with_capacity(32);
+                let mut net_ring: VecDeque<f32> = VecDeque::with_capacity(32);
                 let mut last_tick = Instant::now();
+                let mut last_auto_sync = Instant::now();
                 let mut today_date = Local::now().format("%Y-%m-%d").to_string();
                 let mut today_tx = initial_today.0;
                 let mut today_rx = initial_today.1;
@@ -794,6 +993,44 @@ impl AppRuntime {
                     }
 
                     let latency = *rt.latency.lock().unwrap();
+                    let today_total = today_tx.saturating_add(today_rx);
+                    let alerts = threshold_tracker.evaluate_all(
+                        &settings.thresholds,
+                        Some(sys.cpu),
+                        cpu_temp_c,
+                        Some(mem_usage),
+                        gpu_usage,
+                        vram_usage,
+                        disk_usage,
+                        net_agg.tx_bps.saturating_add(net_agg.rx_bps),
+                        today_total,
+                    );
+
+                    let push_ring = |ring: &mut VecDeque<f32>, v: f32| {
+                        if ring.len() >= 28 {
+                            ring.pop_front();
+                        }
+                        ring.push_back(v.clamp(0.0, 1.0));
+                    };
+                    push_ring(&mut cpu_ring, sys.cpu / 100.0);
+                    push_ring(&mut mem_ring, mem_usage / 100.0);
+                    push_ring(&mut gpu_ring, gpu_usage.unwrap_or(0.0) / 100.0);
+                    push_ring(
+                        &mut net_ring,
+                        net_agg.download_ratio.max(net_agg.upload_ratio),
+                    );
+
+                    if settings.webdav.enabled
+                        && settings.webdav.auto_sync_hours > 0
+                        && !settings.webdav.server_url.trim().is_empty()
+                        && last_auto_sync.elapsed()
+                            >= Duration::from_secs(settings.webdav.auto_sync_hours as u64 * 3600)
+                    {
+                        last_auto_sync = Instant::now();
+                        rt.request_webdav_upload();
+                    }
+
+                    let (top_cpu_procs, top_mem_procs) = rt.top_procs.read().unwrap().clone();
                     let snapshot = Arc::new(LiveTelemetry {
                         cpu_name: hw.cpu_name.clone(),
                         cpu_usage: sys.cpu,
@@ -822,6 +1059,15 @@ impl AppRuntime {
                         latency,
                         today_tx_bytes: today_tx,
                         today_rx_bytes: today_rx,
+                        alerts,
+                        sparklines: SparklineHistory {
+                            cpu: cpu_ring.iter().copied().collect(),
+                            mem: mem_ring.iter().copied().collect(),
+                            gpu: gpu_ring.iter().copied().collect(),
+                            net: net_ring.iter().copied().collect(),
+                        },
+                        top_cpu_procs,
+                        top_mem_procs,
                     });
 
                     *rt.live.write().unwrap() = snapshot;

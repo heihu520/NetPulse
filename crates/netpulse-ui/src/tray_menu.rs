@@ -1,44 +1,47 @@
-//! Custom Windows 11 Fluent Acrylic tray context menu.
-//! Compact 28-DIP row height matching native Win11 context menus, uniform monochrome
-//! glyphs (zero emoji fallback), exact height calculation (never clips bottom items),
-//! inline expandable submenus, Esc/blur dismissal, and DPI-safe screen clamping.
+//! Argus v0.8.0-inspired Fluent Acrylic Quick Monitor Panel (right-click on tray icon).
+//!
+//! Layout:
+//! - Header: NetPulse icon + version + quick toggle pills (TouchGuard / Lock / Taskbar / Dock)
+//! - 2×2 customizable live metric cards with 28-tick mini bar sparklines
+//! - Top 3 highest-usage processes (CPU / Memory switcher, collected only while panel is open!)
+//! - Footer: Primary accent button "打开 NetPulse" + quick icon buttons (Traffic Flyout / Settings / Sync / Exit)
 
 #![cfg(windows)]
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use netpulse_core::{TaskbarAnchor, TouchGuardMode};
+use netpulse_core::{
+    AlertLevel, TaskbarAnchor, TaskbarModuleKind, TouchGuardMode, TrayMetricKind, format_bytes,
+    format_speed,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
-use crate::design::{DesignTokens, anchor_label_zh, touch_guard_label_zh};
-use crate::runtime::AppRuntime;
+use crate::design::{DesignTokens, anchor_label_zh, icon_badge, touch_guard_label_zh};
+use crate::runtime::{AppRuntime, LiveTelemetry};
 use crate::system_integration::{apply_window_backdrop, position_popup_window};
 use crate::tray::TrayCommand;
 
-pub const TRAY_MENU_WIDTH_DIP: f32 = 218.0;
-// Exact height: 9 rows * 28 + 2 dividers * 9 + 12 padding + 10 gaps + 14 safety = 306 DIP
-const BASE_MENU_HEIGHT_DIP: f32 = 306.0;
-const SUBMENU_EXTRA_GUARD_DIP: f32 = 90.0;
-const SUBMENU_EXTRA_DOCK_DIP: f32 = 64.0;
+pub const TRAY_PANEL_WIDTH_DIP: f32 = 352.0;
+pub const TRAY_PANEL_HEIGHT_DIP: f32 = 456.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExpandedSubmenu {
-    None,
-    TouchGuard,
-    DockPosition,
+enum TopSortMode {
+    Cpu,
+    Memory,
 }
 
 pub struct TrayMenuView {
     runtime: Arc<AppRuntime>,
     tray_tx: Sender<TrayCommand>,
-    anchor_x: i32,
-    anchor_y: i32,
     hwnd: Option<isize>,
-    expanded: ExpandedSubmenu,
+    visible: bool,
+    top_mode: TopSortMode,
     focus_handle: FocusHandle,
 }
 
@@ -64,19 +67,50 @@ impl TrayMenuView {
                 hwnd,
                 anchor_x,
                 anchor_y,
-                TRAY_MENU_WIDTH_DIP,
-                BASE_MENU_HEIGHT_DIP,
+                TRAY_PANEL_WIDTH_DIP,
+                TRAY_PANEL_HEIGHT_DIP,
                 false,
             );
         }
 
+        runtime.tray_panel_open.store(true, Ordering::Relaxed);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        // Dismiss cleanly when user clicks outside the popup menu.
-        cx.observe_window_activation(window, |_this, window, _cx| {
-            if !window.is_window_active() {
-                window.remove_window();
+        cx.observe_window_activation(window, |this, window, _cx| {
+            if !window.is_window_active() && this.visible {
+                this.hide();
+            }
+        })
+        .detach();
+
+        // Live refresh while visible (0% CPU/GPU while hidden)
+        cx.spawn(async move |this, cx| {
+            let mut last_live = 0u64;
+            let mut last_set = 0u64;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.runtime.shutdown.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    if !this.visible {
+                        return true;
+                    }
+                    let lg = this.runtime.live_gen.load(Ordering::Acquire);
+                    let sg = this.runtime.settings_gen.load(Ordering::Acquire);
+                    if lg != last_live || sg != last_set {
+                        last_live = lg;
+                        last_set = sg;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !alive.unwrap_or(false) {
+                    break;
+                }
             }
         })
         .detach();
@@ -84,384 +118,662 @@ impl TrayMenuView {
         Self {
             runtime,
             tray_tx,
-            anchor_x,
-            anchor_y,
             hwnd: raw_hwnd,
-            expanded: ExpandedSubmenu::None,
+            visible: true,
+            top_mode: TopSortMode::Cpu,
             focus_handle,
         }
     }
 
-    fn sync_popup_height(&self) {
-        let h = BASE_MENU_HEIGHT_DIP
-            + match self.expanded {
-                ExpandedSubmenu::None => 0.0,
-                ExpandedSubmenu::TouchGuard => SUBMENU_EXTRA_GUARD_DIP,
-                ExpandedSubmenu::DockPosition => SUBMENU_EXTRA_DOCK_DIP,
-            };
+    pub fn hide(&mut self) {
+        self.visible = false;
+        self.runtime.tray_panel_open.store(false, Ordering::Relaxed);
         if let Some(raw) = self.hwnd {
-            position_popup_window(
-                HWND(raw as *mut _),
-                self.anchor_x,
-                self.anchor_y,
-                TRAY_MENU_WIDTH_DIP,
-                h,
-                false,
-            );
+            unsafe {
+                let _ = ShowWindow(HWND(raw as *mut _), SW_HIDE);
+            }
         }
     }
 
-    fn menu_item(
-        id: impl Into<ElementId>,
-        glyph: &'static str,
-        label: &str,
-        trailing: Option<String>,
-        accent_glyph: Option<u32>,
-        danger: bool,
-        compact: bool,
-        tokens: &DesignTokens,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
-        let hover_bg = if tokens.dark { 0x2F3B4A } else { 0xE6EEF6 };
-        let fg = if danger {
-            tokens.danger
-        } else {
-            tokens.text_primary
-        };
-        let g_color = accent_glyph.unwrap_or(if danger {
-            tokens.danger
-        } else {
-            tokens.text_secondary
-        });
-        let row_h = if compact { 25.0 } else { 28.0 };
+    pub fn show_at(
+        &mut self,
+        anchor_x: i32,
+        anchor_y: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self.runtime.settings_snapshot();
+        let tokens = DesignTokens::from_settings(&settings);
+        self.visible = true;
+        self.runtime.tray_panel_open.store(true, Ordering::Relaxed);
+        if let Some(raw) = self.hwnd {
+            let hwnd = HWND(raw as *mut _);
+            apply_window_backdrop(hwnd, tokens.dark, true);
+            position_popup_window(
+                hwnd,
+                anchor_x,
+                anchor_y,
+                TRAY_PANEL_WIDTH_DIP,
+                TRAY_PANEL_HEIGHT_DIP,
+                false,
+            );
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+}
 
-        div()
-            .id(id)
-            .w_full()
-            .h(px(row_h))
-            .px(px(10.0))
-            .rounded(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(hover_bg)))
-            .on_click(on_click)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(14.0))
-                            .text_center()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(g_color))
-                            .child(glyph),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(fg))
-                            .child(label.to_string()),
-                    ),
+fn render_sparkline(samples: &[f32], accent: u32, dark: bool) -> Div {
+    let mut row = div()
+        .w_full()
+        .h(px(22.0))
+        .flex()
+        .items_end()
+        .gap(px(1.5));
+    let count = 24usize;
+    let start = samples.len().saturating_sub(count);
+    let pad = count.saturating_sub(samples.len());
+    let base_alpha_bg = if dark { 0x2A3442 } else { 0xE2E8F0 };
+    for _ in 0..pad {
+        row = row.child(
+            div()
+                .flex_1()
+                .h(px(2.0))
+                .rounded_t(px(1.0))
+                .bg(rgb(base_alpha_bg)),
+        );
+    }
+    for &v in &samples[start..] {
+        let h = (v.clamp(0.0, 1.0) * 20.0).max(2.0);
+        row = row.child(
+            div()
+                .flex_1()
+                .h(px(h))
+                .rounded_t(px(1.5))
+                .bg(rgb(accent)),
+        );
+    }
+    row
+}
+
+fn render_panel_card(
+    kind: TrayMetricKind,
+    live: &LiveTelemetry,
+    settings: &netpulse_core::NetPulseSettings,
+    tokens: &DesignTokens,
+) -> Div {
+    let card_bg = if tokens.dark { 0x232B36 } else { 0xFFFFFF };
+    let alert_of = |k: TaskbarModuleKind| live.alerts.get(&k).copied().unwrap_or(AlertLevel::Normal);
+
+    let (glyph, title, right_sub, main_val, accent, spark): (
+        &'static str,
+        &'static str,
+        String,
+        String,
+        u32,
+        &[f32],
+    ) = match kind {
+        TrayMetricKind::Cpu => (
+            "▣",
+            "CPU",
+            live.cpu_temp_c
+                .map(|c| format!("{c:.0}°C"))
+                .unwrap_or_default(),
+            format!("{:.0}%", live.cpu_usage),
+            alert_of(TaskbarModuleKind::Cpu).override_color(tokens.cpu, tokens.dark),
+            &live.sparklines.cpu,
+        ),
+        TrayMetricKind::Memory => (
+            "▤",
+            "内存",
+            format!(
+                "{:.1} / {:.1} GB",
+                live.mem_used_bytes as f64 / 1_073_741_824.0,
+                live.mem_total_bytes as f64 / 1_073_741_824.0
+            ),
+            format!("{:.0}%", live.mem_usage_pct),
+            alert_of(TaskbarModuleKind::Memory).override_color(tokens.mem, tokens.dark),
+            &live.sparklines.mem,
+        ),
+        TrayMetricKind::Gpu => (
+            "◇",
+            "GPU",
+            live.active_gpu_temp_c
+                .map(|c| format!("{c:.0}°C"))
+                .unwrap_or_default(),
+            live.active_gpu_usage
+                .map(|v| format!("{v:.0}%"))
+                .unwrap_or_else(|| "N/A".into()),
+            alert_of(TaskbarModuleKind::Gpu).override_color(tokens.gpu, tokens.dark),
+            &live.sparklines.gpu,
+        ),
+        TrayMetricKind::CpuTemp => (
+            "◎",
+            "温度",
+            "CPU 封装".into(),
+            live.cpu_temp_c
+                .map(|c| format!("{c:.0}°C"))
+                .unwrap_or_else(|| "N/A".into()),
+            alert_of(TaskbarModuleKind::CpuTemp).override_color(tokens.cpu_temp, tokens.dark),
+            &live.sparklines.cpu,
+        ),
+        TrayMetricKind::TodayTraffic => {
+            let tot = live.today_tx_bytes.saturating_add(live.today_rx_bytes);
+            (
+                "∑",
+                "今日流量",
+                format!("↑{}", format_bytes(live.today_tx_bytes)),
+                format_bytes(tot),
+                alert_of(TaskbarModuleKind::TodayTraffic)
+                    .override_color(tokens.accent, tokens.dark),
+                &live.sparklines.net,
             )
-            .when_some(trailing, |d, t| {
-                d.child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(tokens.text_secondary))
-                        .child(t),
-                )
-            })
-    }
+        }
+        TrayMetricKind::Network | TrayMetricKind::Download | TrayMetricKind::Upload => {
+            let (uv, uu) = format_speed(live.network.tx_bps, settings.monitoring.speed_unit);
+            let (dv, du) = format_speed(live.network.rx_bps, settings.monitoring.speed_unit);
+            (
+                "⇅",
+                "网络",
+                format!("↑ {uv} {uu}"),
+                format!("↓ {dv} {du}"),
+                alert_of(TaskbarModuleKind::Network).override_color(tokens.upload, tokens.dark),
+                &live.sparklines.net,
+            )
+        }
+    };
 
-    fn divider(tokens: &DesignTokens) -> Div {
-        div()
-            .w_full()
-            .h(px(1.0))
-            .my(px(4.0))
-            .bg(rgb(tokens.border_subtle))
-    }
+    div()
+        .flex_1()
+        .min_w(px(148.0))
+        .p(px(10.0))
+        .rounded(px(10.0))
+        .bg(rgb(card_bg))
+        .border_1()
+        .border_color(rgb(tokens.border_subtle))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(accent))
+                                .child(glyph),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.text_secondary))
+                                .child(title),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(rgb(tokens.text_muted))
+                        .child(right_sub),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(21.0))
+                .line_height(px(24.0))
+                .font_weight(FontWeight::BOLD)
+                .whitespace_nowrap()
+                .text_color(rgb(tokens.text_primary))
+                .child(main_val),
+        )
+        .child(render_sparkline(spark, accent, tokens.dark))
 }
 
 impl Render for TrayMenuView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.runtime.settings_snapshot();
+        let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
-        let surface_bg = if tokens.dark {
-            rgba(0x1F2732F2)
-        } else {
-            rgba(0xF8FAFCF5)
-        };
-        let sub_bg = if tokens.dark { 0x171E28 } else { 0xEDF2F7 };
 
+        let surface_bg = if tokens.dark {
+            rgba(0x1B212BF4)
+        } else {
+            rgba(0xF5F8FCF6)
+        };
+        let chip_bg = if tokens.dark { 0x262F3C } else { 0xE7EEF6 };
+        let cards = settings.tray.panel_cards;
         let locked = settings.taskbar.lock_position;
         let enabled = settings.taskbar.enabled;
         let guard_mode = settings.taskbar.touch_guard;
         let anchor = settings.taskbar.anchor;
 
-        // Full-bleed surface so DWM DWMWCP_ROUND provides crisp native Win11 corners without double borders.
-        let mut list = div()
-            .id("tray-menu-root")
+        let procs = match self.top_mode {
+            TopSortMode::Cpu => &live.top_cpu_procs,
+            TopSortMode::Memory => &live.top_mem_procs,
+        };
+
+        let mut proc_section = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(tokens.text_secondary))
+                            .child("占用最高"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("tp-sort-cpu")
+                                    .text_size(px(11.0))
+                                    .font_weight(if self.top_mode == TopSortMode::Cpu {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if self.top_mode == TopSortMode::Cpu {
+                                        tokens.accent
+                                    } else {
+                                        tokens.text_muted
+                                    }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.top_mode = TopSortMode::Cpu;
+                                        cx.notify();
+                                    }))
+                                    .child("CPU"),
+                            )
+                            .child(
+                                div()
+                                    .id("tp-sort-mem")
+                                    .text_size(px(11.0))
+                                    .font_weight(if self.top_mode == TopSortMode::Memory {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if self.top_mode == TopSortMode::Memory {
+                                        tokens.accent
+                                    } else {
+                                        tokens.text_muted
+                                    }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.top_mode = TopSortMode::Memory;
+                                        cx.notify();
+                                    }))
+                                    .child("内存"),
+                            ),
+                    ),
+            );
+
+        if procs.is_empty() {
+            proc_section = proc_section.child(
+                div()
+                    .py(px(6.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("正在读取活跃进程..."),
+            );
+        } else {
+            for p in procs.iter().take(3) {
+                let right_val = match self.top_mode {
+                    TopSortMode::Cpu => format!("{:.1}%", p.cpu_pct),
+                    TopSortMode::Memory => format_bytes(p.mem_bytes),
+                };
+                proc_section = proc_section.child(
+                    div()
+                        .w_full()
+                        .py(px(2.5))
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.0))
+                                .text_color(rgb(tokens.text_primary))
+                                .child(p.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child(right_val),
+                        ),
+                );
+            }
+        }
+
+        // Quick toggle chips strip (TouchGuard / Lock / Taskbar / Dock)
+        let quick_toggles = div()
+            .flex()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .id("tp-guard")
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(chip_bg))
+                    .text_size(px(10.5))
+                    .text_color(rgb(tokens.text_secondary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.touch_guard = match s.taskbar.touch_guard {
+                                TouchGuardMode::SmartGuard => TouchGuardMode::FullPassthrough,
+                                TouchGuardMode::FullPassthrough => TouchGuardMode::FreeInteract,
+                                TouchGuardMode::FreeInteract => TouchGuardMode::SmartGuard,
+                            };
+                            s.taskbar.mouse_passthrough =
+                                s.taskbar.touch_guard == TouchGuardMode::FullPassthrough;
+                        });
+                        cx.notify();
+                    }))
+                    .child(touch_guard_label_zh(guard_mode)),
+            )
+            .child(
+                div()
+                    .id("tp-lock")
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(if locked { tokens.nav_active_bg } else { chip_bg }))
+                    .text_size(px(10.5))
+                    .text_color(rgb(if locked {
+                        tokens.accent
+                    } else {
+                        tokens.text_secondary
+                    }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.lock_position = !s.taskbar.lock_position;
+                        });
+                        cx.notify();
+                    }))
+                    .child(if locked { "已锁定" } else { "未锁定" }),
+            )
+            .child(
+                div()
+                    .id("tp-dock")
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(chip_bg))
+                    .text_size(px(10.5))
+                    .text_color(rgb(tokens.text_secondary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.anchor = match s.taskbar.anchor {
+                                TaskbarAnchor::TrayLeft => TaskbarAnchor::StartLeft,
+                                TaskbarAnchor::StartLeft => TaskbarAnchor::TrayLeft,
+                            };
+                            s.taskbar.offset_x_dip = 0;
+                        });
+                        cx.notify();
+                    }))
+                    .child(anchor_label_zh(anchor)),
+            )
+            .child(
+                div()
+                    .id("tp-show")
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(if enabled { tokens.nav_active_bg } else { chip_bg }))
+                    .text_size(px(10.5))
+                    .text_color(rgb(if enabled {
+                        tokens.upload
+                    } else {
+                        tokens.text_muted
+                    }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.enabled = !s.taskbar.enabled;
+                        });
+                        cx.notify();
+                    }))
+                    .child(if enabled { "显示中" } else { "已隐藏" }),
+            );
+
+        div()
+            .id("tray-quick-panel-root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .p(px(6.0))
+            .p(px(14.0))
             .bg(surface_bg)
             .flex()
             .flex_col()
-            .gap(px(1.0))
-            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, _cx| {
+            .justify_between()
+            .gap(px(10.0))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, _cx| {
                 if ev.keystroke.key == "escape" {
-                    window.remove_window();
+                    this.hide();
                 }
             }))
-            .child(Self::menu_item(
-                "tm-open-main",
-                "□",
-                "打开主窗口",
-                None,
-                Some(tokens.accent),
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, window, _cx| {
-                    let _ = this.tray_tx.send(TrayCommand::OpenOverview);
-                    window.remove_window();
-                }),
-            ))
-            .child(Self::menu_item(
-                "tm-open-hist",
-                "≡",
-                "历史流量",
-                None,
-                Some(tokens.download),
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, window, _cx| {
-                    let _ = this.tray_tx.send(TrayCommand::OpenHistory);
-                    window.remove_window();
-                }),
-            ))
-            .child(Self::menu_item(
-                "tm-open-set",
-                "⋯",
-                "偏好设置",
-                None,
-                None,
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, window, _cx| {
-                    let _ = this.tray_tx.send(TrayCommand::OpenSettings);
-                    window.remove_window();
-                }),
-            ))
-            .child(Self::divider(&tokens))
-            .child(Self::menu_item(
-                "tm-sub-guard",
-                "◦",
-                "防误触",
-                Some(if self.expanded == ExpandedSubmenu::TouchGuard {
-                    "▾".into()
-                } else {
-                    format!("{} ›", touch_guard_label_zh(guard_mode))
-                }),
-                None,
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.expanded = if this.expanded == ExpandedSubmenu::TouchGuard {
-                        ExpandedSubmenu::None
-                    } else {
-                        ExpandedSubmenu::TouchGuard
-                    };
-                    this.sync_popup_height();
-                    cx.notify();
-                }),
-            ));
-
-        if self.expanded == ExpandedSubmenu::TouchGuard {
-            let mut sub = div()
-                .mx(px(4.0))
-                .my(px(2.0))
-                .p(px(3.0))
-                .rounded(px(6.0))
-                .bg(rgb(sub_bg))
-                .flex()
-                .flex_col()
-                .gap(px(1.0));
-            for mode in [
-                TouchGuardMode::SmartGuard,
-                TouchGuardMode::FullPassthrough,
-                TouchGuardMode::FreeInteract,
-            ] {
-                let checked = guard_mode == mode;
-                sub = sub.child(Self::menu_item(
-                    ("tm-guard-opt", mode as usize),
-                    if checked { "✓" } else { " " },
-                    touch_guard_label_zh(mode),
-                    None,
-                    if checked { Some(tokens.accent) } else { None },
-                    false,
-                    true,
-                    &tokens,
-                    cx.listener(move |this, _, window, _cx| {
-                        this.runtime.update_settings(|s| {
-                            s.taskbar.touch_guard = mode;
-                            s.taskbar.mouse_passthrough = mode == TouchGuardMode::FullPassthrough;
-                        });
-                        window.remove_window();
-                    }),
-                ));
-            }
-            list = list.child(sub);
-        }
-
-        list = list
-            .child(Self::menu_item(
-                "tm-lock",
-                if locked { "✓" } else { " " },
-                "位置锁定",
-                None,
-                if locked { Some(tokens.accent) } else { None },
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, window, _cx| {
-                    this.runtime.update_settings(|s| {
-                        s.taskbar.lock_position = !s.taskbar.lock_position;
-                    });
-                    window.remove_window();
-                }),
-            ))
-            .child(Self::menu_item(
-                "tm-show",
-                if enabled { "✓" } else { " " },
-                "显示监控",
-                None,
-                if enabled { Some(tokens.upload) } else { None },
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, window, _cx| {
-                    this.runtime.update_settings(|s| {
-                        s.taskbar.enabled = !s.taskbar.enabled;
-                    });
-                    window.remove_window();
-                }),
-            ))
-            .child(Self::menu_item(
-                "tm-sub-dock",
-                "↔",
-                "停靠位置",
-                Some(if self.expanded == ExpandedSubmenu::DockPosition {
-                    "▾".into()
-                } else {
-                    format!("{} ›", anchor_label_zh(anchor))
-                }),
-                None,
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, _, cx| {
-                    this.expanded = if this.expanded == ExpandedSubmenu::DockPosition {
-                        ExpandedSubmenu::None
-                    } else {
-                        ExpandedSubmenu::DockPosition
-                    };
-                    this.sync_popup_height();
-                    cx.notify();
-                }),
-            ));
-
-        if self.expanded == ExpandedSubmenu::DockPosition {
-            let mut sub = div()
-                .mx(px(4.0))
-                .my(px(2.0))
-                .p(px(3.0))
-                .rounded(px(6.0))
-                .bg(rgb(sub_bg))
-                .flex()
-                .flex_col()
-                .gap(px(1.0));
-            for a in [TaskbarAnchor::TrayLeft, TaskbarAnchor::StartLeft] {
-                let checked = anchor == a;
-                sub = sub.child(Self::menu_item(
-                    ("tm-dock-opt", a as usize),
-                    if checked { "✓" } else { " " },
-                    anchor_label_zh(a),
-                    None,
-                    if checked { Some(tokens.accent) } else { None },
-                    false,
-                    true,
-                    &tokens,
-                    cx.listener(move |this, _, window, _cx| {
-                        this.runtime.update_settings(|s| {
-                            s.taskbar.anchor = a;
-                            s.taskbar.offset_x_dip = 0;
-                        });
-                        window.remove_window();
-                    }),
-                ));
-            }
-            list = list.child(sub);
-        }
-
-        list = list
-            .child(Self::divider(&tokens))
-            .child(Self::menu_item(
-                "tm-save",
-                "↓",
-                "保存数据",
-                None,
-                None,
-                false,
-                false,
-                &tokens,
-                cx.listener(|this, _, window, _cx| {
-                    this.runtime.flush_history();
-                    window.remove_window();
-                }),
-            ))
-            .child(Self::menu_item(
-                "tm-exit",
-                "×",
-                "退出",
-                None,
-                None,
-                true,
-                false,
-                &tokens,
-                cx.listener(|this, _, window, _cx| {
-                    let _ = this.tray_tx.send(TrayCommand::ExitApp);
-                    window.remove_window();
-                }),
-            ));
-
-        list
+            // 1. Header: Logo + NetPulse v0.2.0 + Quick Toggles
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(icon_badge("∿", tokens.accent, &tokens))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(tokens.text_primary))
+                                                    .child("NetPulse"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(tokens.text_muted))
+                                                    .child("v0.2.0"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(tokens.text_secondary))
+                                    .child(format!(
+                                        "今日 {}",
+                                        format_bytes(
+                                            live.today_tx_bytes.saturating_add(live.today_rx_bytes)
+                                        )
+                                    )),
+                            ),
+                    )
+                    .child(quick_toggles),
+            )
+            // 2. 2×2 Customizable Live Metric Cards (Argus style)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(render_panel_card(cards[0], &live, &settings, &tokens))
+                            .child(render_panel_card(cards[1], &live, &settings, &tokens)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(render_panel_card(cards[2], &live, &settings, &tokens))
+                            .child(render_panel_card(cards[3], &live, &settings, &tokens)),
+                    ),
+            )
+            // 3. Top 3 Processes
+            .child(proc_section)
+            // 4. Footer: Primary Accent Button + Icon Actions
+            .child(
+                div()
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(rgb(tokens.border_subtle))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("tp-open-main")
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(tokens.upload))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x0B1519))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _window, _cx| {
+                                this.hide();
+                                let _ = this.tray_tx.send(TrayCommand::OpenOverview);
+                            }))
+                            .child("□  打开 NetPulse"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(footer_icon_btn(
+                                "tp-hist",
+                                "≡",
+                                chip_bg,
+                                tokens.text_primary,
+                                cx.listener(|this, _, _window, _cx| {
+                                    this.hide();
+                                    let _ = this.tray_tx.send(TrayCommand::OpenHistory);
+                                }),
+                            ))
+                            .child(footer_icon_btn(
+                                "tp-set",
+                                "⋯",
+                                chip_bg,
+                                tokens.text_primary,
+                                cx.listener(|this, _, _window, _cx| {
+                                    this.hide();
+                                    let _ = this.tray_tx.send(TrayCommand::OpenSettings);
+                                }),
+                            ))
+                            .child(footer_icon_btn(
+                                "tp-save",
+                                "↓",
+                                chip_bg,
+                                tokens.text_primary,
+                                cx.listener(|this, _, _window, _cx| {
+                                    this.runtime.flush_history();
+                                    if this.runtime.settings_snapshot().webdav.enabled {
+                                        this.runtime.request_webdav_upload();
+                                    }
+                                    this.hide();
+                                }),
+                            ))
+                            .child(footer_icon_btn(
+                                "tp-exit",
+                                "×",
+                                chip_bg,
+                                tokens.danger,
+                                cx.listener(|this, _, _window, _cx| {
+                                    this.hide();
+                                    let _ = this.tray_tx.send(TrayCommand::ExitApp);
+                                }),
+                            )),
+                    ),
+            )
     }
 }
 
-/// Opens the custom Fluent Acrylic tray menu popup near screen `(screen_x, screen_y)`.
+fn footer_icon_btn(
+    id: &'static str,
+    glyph: &'static str,
+    bg: u32,
+    fg: u32,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(30.0))
+        .h(px(30.0))
+        .rounded(px(7.0))
+        .bg(rgb(bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(fg))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(glyph)
+}
+
+/// Opens the Argus-style Fluent Acrylic quick monitor panel above the tray icon.
 pub fn open_tray_menu_popup(
     runtime: Arc<AppRuntime>,
     tray_tx: Sender<TrayCommand>,
     screen_x: i32,
     screen_y: i32,
     cx: &mut App,
-) -> Option<AnyWindowHandle> {
+) -> Option<(AnyWindowHandle, Entity<TrayMenuView>)> {
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.0), px(0.0)),
-            size(px(TRAY_MENU_WIDTH_DIP), px(BASE_MENU_HEIGHT_DIP)),
+            size(px(TRAY_PANEL_WIDTH_DIP), px(TRAY_PANEL_HEIGHT_DIP)),
         ))),
         titlebar: None,
         focus: true,
@@ -477,5 +789,4 @@ pub fn open_tray_menu_popup(
         cx.new(|cx| TrayMenuView::new(runtime, tray_tx, screen_x, screen_y, window, cx))
     })
     .ok()
-    .map(|(h, _)| h)
 }

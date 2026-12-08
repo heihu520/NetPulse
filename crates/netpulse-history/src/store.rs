@@ -822,6 +822,127 @@ impl HistoryStore {
         Ok(())
     }
 
+    /// Exports all daily rollup records for WebDAV cloud sync.
+    pub fn export_daily_records(&mut self) -> Result<Vec<crate::model::DailySyncRecord>> {
+        self.flush()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT local_date, local_month, local_year, first_ts_utc, last_ts_utc,
+                    sample_seconds, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max,
+                    cpu_sum, cpu_cnt, cpu_max, cpu_temp_sum, cpu_temp_cnt, cpu_temp_max,
+                    mem_sum, mem_cnt, mem_max, gpu_sum, gpu_cnt, gpu_max
+             FROM metrics_daily ORDER BY local_date ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(crate::model::DailySyncRecord {
+                local_date: r.get(0)?,
+                local_month: r.get(1)?,
+                local_year: r.get(2)?,
+                first_ts_utc: r.get(3)?,
+                last_ts_utc: r.get(4)?,
+                sample_seconds: r.get::<_, i64>(5)?.max(0) as u64,
+                tx_bytes: r.get::<_, i64>(6)?.max(0) as u64,
+                rx_bytes: r.get::<_, i64>(7)?.max(0) as u64,
+                tx_bps_max: r.get::<_, i64>(8)?.max(0) as u64,
+                rx_bps_max: r.get::<_, i64>(9)?.max(0) as u64,
+                cpu_sum: r.get(10)?,
+                cpu_cnt: r.get(11)?,
+                cpu_max: r.get(12)?,
+                cpu_temp_sum: r.get(13)?,
+                cpu_temp_cnt: r.get(14)?,
+                cpu_temp_max: r.get(15)?,
+                mem_sum: r.get(16)?,
+                mem_cnt: r.get(17)?,
+                mem_max: r.get(18)?,
+                gpu_sum: r.get(19)?,
+                gpu_cnt: r.get(20)?,
+                gpu_max: r.get(21)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Idempotently merges remote WebDAV daily records into `metrics_daily` without
+    /// overwriting larger local totals or losing un-synced days.
+    pub fn merge_daily_records(&mut self, records: &[crate::model::DailySyncRecord]) -> Result<usize> {
+        self.flush()?;
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let mut merged = 0usize;
+        for rec in records {
+            if rec.local_date.len() != 10 {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO metrics_daily (
+                    local_date, local_month, local_year, first_ts_utc, last_ts_utc,
+                    sample_seconds, tx_bytes, rx_bytes, tx_bps_sum, rx_bps_sum,
+                    tx_bps_max, rx_bps_max,
+                    cpu_sum, cpu_cnt, cpu_max, cpu_temp_sum, cpu_temp_cnt, cpu_temp_max,
+                    mem_sum, mem_cnt, mem_max, gpu_sum, gpu_cnt, gpu_max,
+                    gpu_temp_sum, gpu_temp_cnt, gpu_temp_max,
+                    vram_sum, vram_cnt, vram_max, disk_temp_sum, disk_temp_cnt, disk_temp_max
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0.0, 0.0, ?9, ?10,
+                          ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
+                          0.0, 0, NULL, 0.0, 0, NULL, 0.0, 0, NULL)
+                ON CONFLICT(local_date) DO UPDATE SET
+                    first_ts_utc = MIN(first_ts_utc, excluded.first_ts_utc),
+                    last_ts_utc = MAX(last_ts_utc, excluded.last_ts_utc),
+                    sample_seconds = MAX(sample_seconds, excluded.sample_seconds),
+                    tx_bytes = MAX(tx_bytes, excluded.tx_bytes),
+                    rx_bytes = MAX(rx_bytes, excluded.rx_bytes),
+                    tx_bps_max = MAX(tx_bps_max, excluded.tx_bps_max),
+                    rx_bps_max = MAX(rx_bps_max, excluded.rx_bps_max),
+                    cpu_sum = CASE WHEN excluded.cpu_cnt > cpu_cnt THEN excluded.cpu_sum ELSE cpu_sum END,
+                    cpu_cnt = MAX(cpu_cnt, excluded.cpu_cnt),
+                    cpu_max = CASE
+                        WHEN cpu_max IS NULL THEN excluded.cpu_max
+                        WHEN excluded.cpu_max IS NULL THEN cpu_max
+                        ELSE MAX(cpu_max, excluded.cpu_max)
+                    END,
+                    mem_sum = CASE WHEN excluded.mem_cnt > mem_cnt THEN excluded.mem_sum ELSE mem_sum END,
+                    mem_cnt = MAX(mem_cnt, excluded.mem_cnt),
+                    mem_max = CASE
+                        WHEN mem_max IS NULL THEN excluded.mem_max
+                        WHEN excluded.mem_max IS NULL THEN mem_max
+                        ELSE MAX(mem_max, excluded.mem_max)
+                    END",
+                params![
+                    rec.local_date,
+                    rec.local_month,
+                    rec.local_year,
+                    rec.first_ts_utc,
+                    rec.last_ts_utc,
+                    rec.sample_seconds as i64,
+                    rec.tx_bytes as i64,
+                    rec.rx_bytes as i64,
+                    rec.tx_bps_max as i64,
+                    rec.rx_bps_max as i64,
+                    rec.cpu_sum,
+                    rec.cpu_cnt,
+                    rec.cpu_max,
+                    rec.cpu_temp_sum,
+                    rec.cpu_temp_cnt,
+                    rec.cpu_temp_max,
+                    rec.mem_sum,
+                    rec.mem_cnt,
+                    rec.mem_max,
+                    rec.gpu_sum,
+                    rec.gpu_cnt,
+                    rec.gpu_max,
+                ],
+            )?;
+            merged += 1;
+        }
+        tx.commit()?;
+        Ok(merged)
+    }
+
     /// Clears all persisted history tables and resets the in-memory ring.
     pub fn clear_all(&mut self) -> Result<()> {
         self.pending = None;

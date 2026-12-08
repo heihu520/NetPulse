@@ -6,9 +6,9 @@ pub mod schema;
 pub mod store;
 
 pub use model::{
-    CoverageInfo, HardwareHistoryStats, HardwareSample, HeatmapDayRecord, HistoryRange,
-    HistorySummary, MetricAvgMax, NetworkHistoryStats, NicSample, NicTrafficRow, PeriodBucketRow,
-    PeriodGranularity, QuarterHeatmapData, RetentionPolicy, SecondSample,
+    CoverageInfo, DailySyncRecord, HardwareHistoryStats, HardwareSample, HeatmapDayRecord,
+    HistoryRange, HistorySummary, MetricAvgMax, NetworkHistoryStats, NicSample, NicTrafficRow,
+    PeriodBucketRow, PeriodGranularity, QuarterHeatmapData, RetentionPolicy, SecondSample,
 };
 pub use ring::SecondRing;
 pub use store::{HistoryError, HistoryStore, Result};

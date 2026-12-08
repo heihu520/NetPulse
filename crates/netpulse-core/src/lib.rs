@@ -6,6 +6,7 @@ pub mod ping;
 pub mod settings;
 pub mod smooth;
 pub mod taskbar_model;
+pub mod thresholds;
 #[cfg(windows)]
 pub mod win_net;
 
@@ -15,13 +16,18 @@ pub use network::{
 };
 pub use ping::{LatencyStats, LatencyWindow, probe_ipv4_icmp};
 pub use settings::{
-    ActiveCollectors, ColorPalette, DisplaySettings, HistorySettings, LayoutDensity,
-    ModuleItemConfig, MonitoringSettings, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit,
-    SystemSettings, TaskbarAnchor, TaskbarModuleKind, TaskbarSettings, TemperatureUnit, ThemeMode,
-    TouchGuardMode,
+    ActiveCollectors, ColorPalette, ColorPreset, DisplaySettings, FlyoutTrigger, HistorySettings,
+    LayoutDensity, ModuleItemConfig, MonitoringSettings, NetPulseSettings, NicSelectionMode,
+    ScaleMode, SpeedUnit, SystemSettings, TaskbarAnchor, TaskbarModuleKind, TaskbarSettings,
+    TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind,
+    TraySettings, WebDavSettings,
 };
 pub use smooth::SmoothValue;
-pub use taskbar_model::{TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout};
+pub use taskbar_model::{
+    MetricItemModel, TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry,
+    build_taskbar_layout, compact_speed_unit, format_bytes_parts,
+};
+pub use thresholds::{AlertLevel, MetricThreshold, ThresholdSettings, ThresholdTracker};
 
 #[cfg(test)]
 mod tests {
@@ -184,15 +190,18 @@ mod tests {
             ..Default::default()
         };
         let full = build_taskbar_layout(&settings, &data, false, 48.0);
-        assert_eq!(full.slots.len(), 7);
+        // TodayTraffic + Cpu + CpuTemp + Memory + Gpu + Vram + Disk + Network = 8
+        assert_eq!(full.slots.len(), 8);
+        assert_eq!(full.slots[0].kind, TaskbarModuleKind::TodayTraffic);
+        assert!(full.slots[0].interactive_flyout);
         // Check CPU temp is N/A, not 0
-        if let TaskbarSlotContent::Hardware { value, .. } = &full.slots[1].content {
+        if let TaskbarSlotContent::Hardware { value, .. } = &full.slots[2].content {
             assert_eq!(value, "N/A");
         } else {
             panic!("expected hardware slot");
         }
         // Check zero upload forces progress ratio to 0.0
-        if let TaskbarSlotContent::Network { upload_ratio, download_ratio, .. } = &full.slots[6].content {
+        if let TaskbarSlotContent::Network { upload_ratio, download_ratio, .. } = &full.slots[7].content {
             assert_eq!(*upload_ratio, 0.0);
             assert!((*download_ratio - 0.65).abs() < 0.001);
         } else {
@@ -206,8 +215,13 @@ mod tests {
             }
         }
         let compact = build_taskbar_layout(&settings, &data, true, 48.0);
-        assert_eq!(compact.slots.len(), 5);
+        assert_eq!(compact.slots.len(), 6);
         assert!(compact.total_width_dip < full.total_width_dip - 70.0);
+
+        // Stacked2xN must pair hardware slots and drastically reduce total width
+        settings.display.style = TaskbarStyle::Stacked2xN;
+        let stacked = build_taskbar_layout(&settings, &data, true, 48.0);
+        assert!(stacked.total_width_dip < compact.total_width_dip);
     }
 
     #[test]

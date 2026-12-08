@@ -239,3 +239,31 @@ pub struct QuarterHeatmapData {
     pub peak_day_date: Option<String>,
     pub peak_day_bytes: u64,
 }
+
+/// Compact daily summary record used for multi-device WebDAV cloud sync.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DailySyncRecord {
+    pub local_date: String,
+    pub local_month: String,
+    pub local_year: String,
+    pub first_ts_utc: i64,
+    pub last_ts_utc: i64,
+    pub sample_seconds: u64,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub tx_bps_max: u64,
+    pub rx_bps_max: u64,
+    pub cpu_sum: f64,
+    pub cpu_cnt: i64,
+    pub cpu_max: Option<f64>,
+    pub cpu_temp_sum: f64,
+    pub cpu_temp_cnt: i64,
+    pub cpu_temp_max: Option<f64>,
+    pub mem_sum: f64,
+    pub mem_cnt: i64,
+    pub mem_max: Option<f64>,
+    pub gpu_sum: f64,
+    pub gpu_cnt: i64,
+    pub gpu_max: Option<f64>,
+}
