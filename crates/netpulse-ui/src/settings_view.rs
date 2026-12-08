@@ -537,7 +537,7 @@ fn render_taskbar_preview(
                 } else {
                     ink
                 };
-                let net_g_w = plan.status_graphic_width_dip.min(slot.width_dip - 4.0);
+                let net_g_w = (slot.width_dip - 6.0).max(plan.status_graphic_width_dip);
                 strip = strip.child(
                     div()
                         .w(px(slot.width_dip))

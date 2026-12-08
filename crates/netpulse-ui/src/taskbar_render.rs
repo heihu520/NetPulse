@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use netpulse_core::{
     AlertLevel, SmoothValue, TaskbarLayoutPlan, TaskbarModuleKind, TaskbarSlotContent,
-    TaskbarStyle, compact_speed_unit, format_speed,
+    TaskbarStyle,
 };
 use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -806,23 +806,23 @@ fn draw_dual_network_status_graphic(
             }
         }
 
-        // 5. 珍珠圆点：7 颗等距圆点（左 3 绿 + 中 1 锚点 + 右 3 蓝）
+        // 5. 珍珠圆点：宽槽位（网速区）使用 9 颗等距圆点（左 4 绿 + 中 1 锚点 + 右 4 蓝），与左侧 7 颗保持相同点距！
         TaskbarStyle::PearlDots => {
-            const N: usize = 7;
+            const N: usize = 9;
             let rad = (1.65 * scale).max(1.3);
             let step = (gw - rad * 2.0) / (N as f32 - 1.0);
             let cy = g_bot - rad;
             for i in 0..N {
                 let cx = gx + rad + i as f32 * step;
-                let (col, alpha) = if i < 3 {
-                    let frac = (ru * 3.0 - i as f32).clamp(0.0, 1.0);
+                let (col, alpha) = if i < 4 {
+                    let frac = (ru * 4.0 - i as f32).clamp(0.0, 1.0);
                     (lerp_rgb(track_rgb, up_rgb, frac), lerp_f32(track_alpha * 1.2, 0.96, frac))
-                } else if i == 3 {
+                } else if i == 4 {
                     let comb = ru.max(rd) * 0.55;
                     let ac = if rd >= ru { dn_rgb } else { up_rgb };
                     (lerp_rgb(track_rgb, ac, comb), lerp_f32(track_alpha * 1.35, 0.72, comb))
                 } else {
-                    let frac = (rd * 3.0 - (i - 4) as f32).clamp(0.0, 1.0);
+                    let frac = (rd * 4.0 - (i - 5) as f32).clamp(0.0, 1.0);
                     (lerp_rgb(track_rgb, dn_rgb, frac), lerp_f32(track_alpha * 1.2, 0.96, frac))
                 };
                 fill_circle(pixels, width, height, cx, cy, rad, col, alpha);
@@ -910,16 +910,13 @@ fn draw_dual_network_status_graphic(
 }
 
 /// Stateful 120Hz smooth-interpolated renderer for the NetPulse taskbar strip.
+/// Graphics (arcs, dots, bars, ticks) glide smoothly at 120Hz while text numerals update cleanly
+/// at the real sampling cadence (no distracting slot-machine number spinning).
 pub struct TaskbarPainter {
     hw_smooth: HashMap<TaskbarModuleKind, SmoothValue>,
-    hw_val_smooth: HashMap<TaskbarModuleKind, SmoothValue>,
     today_smooth: SmoothValue,
     up_smooth: DampedValue,
     down_smooth: DampedValue,
-    up_bps_smooth: DampedValue,
-    down_bps_smooth: DampedValue,
-    net_num_col_hold: f32,
-    net_num_shrink_timer: f32,
     pixels: Vec<[f32; 4]>,
     bgra: Vec<u8>,
     scratch_dc: windows::Win32::Graphics::Gdi::HDC,
@@ -931,14 +928,9 @@ impl TaskbarPainter {
         let scratch_dc = unsafe { CreateCompatibleDC(None) };
         Self {
             hw_smooth: HashMap::new(),
-            hw_val_smooth: HashMap::new(),
             today_smooth: SmoothValue::new(0.0, 0.24),
             up_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
             down_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
-            up_bps_smooth: DampedValue::new(0.0, 0.12, 0.28, 0.5, 1.5),
-            down_bps_smooth: DampedValue::new(0.0, 0.12, 0.28, 0.5, 1.5),
-            net_num_col_hold: 0.0,
-            net_num_shrink_timer: 0.0,
             pixels: Vec::new(),
             bgra: Vec::new(),
             scratch_dc,
@@ -956,47 +948,29 @@ impl TaskbarPainter {
 
     pub fn step_animations(&mut self, plan: &TaskbarLayoutPlan, dt_secs: f32) -> bool {
         let mut animating = false;
-        self.net_num_shrink_timer = (self.net_num_shrink_timer - dt_secs).max(0.0);
         for slot in &plan.slots {
             match &slot.content {
-                TaskbarSlotContent::Hardware {
-                    ratio, raw_value, ..
-                } => {
+                TaskbarSlotContent::Hardware { ratio, .. } => {
                     let sv = self
                         .hw_smooth
                         .entry(slot.kind)
                         .or_insert_with(|| SmoothValue::new(*ratio, 0.22));
                     sv.set_target(*ratio);
                     animating |= sv.advance(dt_secs);
-
-                    if let Some(rv) = *raw_value {
-                        let vv = self
-                            .hw_val_smooth
-                            .entry(slot.kind)
-                            .or_insert_with(|| SmoothValue::new(rv, 0.20));
-                        vv.set_target(rv);
-                        animating |= vv.advance(dt_secs);
-                    }
                 }
                 TaskbarSlotContent::TodayTraffic { ratio, .. } => {
                     self.today_smooth.set_target(*ratio);
                     animating |= self.today_smooth.advance(dt_secs);
                 }
                 TaskbarSlotContent::Network {
-                    upload_bps,
-                    download_bps,
                     upload_ratio,
                     download_ratio,
                     ..
                 } => {
                     self.up_smooth.set_target(*upload_ratio as f64);
                     self.down_smooth.set_target(*download_ratio as f64);
-                    self.up_bps_smooth.set_target(*upload_bps as f64);
-                    self.down_bps_smooth.set_target(*download_bps as f64);
                     animating |= self.up_smooth.advance(dt_secs);
                     animating |= self.down_smooth.advance(dt_secs);
-                    animating |= self.up_bps_smooth.advance(dt_secs);
-                    animating |= self.down_bps_smooth.advance(dt_secs);
                 }
             }
         }
@@ -1178,11 +1152,16 @@ impl TaskbarPainter {
 
             match &slot.content {
                 // 1. Unified 3-Tier Network Speed Slot (方案 A · 双翼对称跟随 10 套主题):
-                //    Tier 1 (top): ↑ Upload  |  Tier 2 (mid): ↓ Download  |  Tier 3 (bot): 35px dual-wing theme graphic
+                //    - Rock-solid FIXED arrow / number / unit columns (0.0px horizontal jitter!)
+                //    - Calm real-sample numerals (no dizzying 120Hz slot-machine spinning!)
+                //    - Full-width 120Hz silky dual-wing bottom status graphic aligned flush with text!
                 TaskbarSlotContent::Network {
+                    upload_value,
+                    upload_unit,
                     upload_rgb,
+                    download_value,
+                    download_unit,
                     download_rgb,
-                    speed_unit,
                     compact_units,
                     up_history,
                     down_history,
@@ -1202,38 +1181,17 @@ impl TaskbarPainter {
                         ink
                     };
 
-                    // 120Hz smoothly damped speed formatting (eliminates abrupt 1Hz jumps)
-                    let smooth_up_bps = self.up_bps_smooth.value().max(0.0).round() as u64;
-                    let smooth_dn_bps = self.down_bps_smooth.value().max(0.0).round() as u64;
-                    let (up_val_s, mut up_u_s) = format_speed(smooth_up_bps, *speed_unit);
-                    let (dn_val_s, mut dn_u_s) = format_speed(smooth_dn_bps, *speed_unit);
-                    if *compact_units {
-                        up_u_s = compact_speed_unit(up_u_s);
-                        dn_u_s = compact_speed_unit(dn_u_s);
-                    }
-
-                    // Hysteresis-stabilized compact column layout:
-                    // Snug 2.5px arrow-to-number gap when idle (0 B/s), zero horizontal jitter while active!
+                    // 100% FIXED invariant columns: arrow, number right-edge, and unit left-edge NEVER shift!
                     let arrow_sz = 7.4 * scale;
-                    let arrow_gap = 2.2 * scale;
+                    let arrow_gap = 2.0 * scale;
                     let unit_gap = 1.6 * scale;
-                    let up_unit_w = self.measure_gdi_text(up_u_s, net_unit_px, unit_w_fw, false);
-                    let dn_unit_w = self.measure_gdi_text(dn_u_s, net_unit_px, unit_w_fw, false);
-                    let min_unit_w = self.measure_gdi_text("B/s", net_unit_px, unit_w_fw, false);
-                    let unit_col_w = up_unit_w.max(dn_unit_w).max(min_unit_w);
-
-                    let up_num_w = self.measure_gdi_text(&up_val_s, net_px, num_w, true);
-                    let dn_num_w = self.measure_gdi_text(&dn_val_s, net_px, num_w, true);
-                    let min_num_w = self.measure_gdi_text("0", net_px, num_w, true);
-                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w).max(14.0 * scale);
-                    let desired_num_w = up_num_w.max(dn_num_w).max(min_num_w).min(avail_num);
-                    if desired_num_w >= self.net_num_col_hold - 0.5 {
-                        self.net_num_col_hold = desired_num_w;
-                        self.net_num_shrink_timer = 2.8;
-                    } else if self.net_num_shrink_timer <= 0.0 {
-                        self.net_num_col_hold = desired_num_w;
-                    }
-                    let num_col_w = self.net_num_col_hold.clamp(min_num_w, avail_num);
+                    let unit_ref = if *compact_units { "M/s" } else { "KB/s" };
+                    let unit_col_w = self.measure_gdi_text(unit_ref, net_unit_px, unit_w_fw, false);
+                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w - 4.0 * scale)
+                        .max(18.0 * scale);
+                    let num_col_w = self
+                        .measure_gdi_text("99.9", net_px, num_w, true)
+                        .min(avail_num);
 
                     let content_w = arrow_sz + arrow_gap + num_col_w + unit_gap + unit_col_w;
                     let base_x = sx + ((sw - content_w) * 0.5).max(0.0);
@@ -1253,8 +1211,8 @@ impl TaskbarPainter {
                     let dn_arrow_cy = pair_top + net_ink_h + row_gap + net_ink_h * 0.5;
 
                     let rows = [
-                        (true, up_y, up_arrow_cy, up_val_s.as_str(), up_u_s, up_c, up_val_c),
-                        (false, dn_y, dn_arrow_cy, dn_val_s.as_str(), dn_u_s, dn_c, dn_val_c),
+                        (true, up_y, up_arrow_cy, upload_value.as_str(), *upload_unit, up_c, up_val_c),
+                        (false, dn_y, dn_arrow_cy, download_value.as_str(), *download_unit, dn_c, dn_val_c),
                     ];
 
                     for (is_up, row_y, arrow_cy, val_s, unit_s, ac, vc) in rows {
@@ -1302,8 +1260,8 @@ impl TaskbarPainter {
                         );
                     }
 
-                    // Bottom 35px dual-wing status graphic strictly aligned to graphic_top .. bot_ink_y
-                    let cur_gw = graphic_w_px.min(sw - 4.0 * scale).max(24.0 * scale);
+                    // Bottom dual-wing status graphic spans FLUSH with the text block above it (base_x .. base_x + content_w)
+                    let cur_gw = content_w.clamp(graphic_w_px, sw - 4.0 * scale);
                     let gx = sx + (sw - cur_gw) * 0.5;
                     draw_dual_network_status_graphic(
                         &mut self.pixels,
@@ -1418,8 +1376,11 @@ impl TaskbarPainter {
                         );
                     }
 
-                    // Bottom 35px theme-matched status graphic (aligned with CPU / RAM / GPU)
-                    let cur_gw = graphic_w_px.min(sw - 2.0 * scale).max(24.0 * scale);
+                    // Bottom theme-matched status graphic widened cleanly to match TodayTraffic's text width
+                    let cur_gw = pair_w
+                        .max(graphic_w_px)
+                        .min(sw - 6.0 * scale)
+                        .max(24.0 * scale);
                     let gx = sx + (sw - cur_gw) * 0.5;
                     draw_status_graphic(
                         &mut self.pixels,
@@ -1440,16 +1401,16 @@ impl TaskbarPainter {
                     );
                 }
 
-                // 3. Equal-width Hardware Slot: Title (top_ink_y) -> 120Hz Smooth Value (mid) -> 35px Graphic (bot_ink_y)
+                // 3. Equal-width Hardware Slot: Title (top_ink_y) -> Value (mid) -> 120Hz Smooth Graphic (bot_ink_y)
                 TaskbarSlotContent::Hardware {
                     title,
                     value,
                     unit,
-                    raw_value,
                     ratio,
                     accent_rgb,
                     alert,
                     history,
+                    ..
                 } => {
                     let accent = hex_rgb(*accent_rgb);
                     let t_color = if plan.muted_titles && *alert == AlertLevel::Normal {
@@ -1466,15 +1427,6 @@ impl TaskbarPainter {
                         .hw_smooth
                         .get(&slot.kind)
                         .map_or(*ratio, SmoothValue::value);
-                    let display_val: String = if raw_value.is_some() {
-                        let sv = self
-                            .hw_val_smooth
-                            .get(&slot.kind)
-                            .map_or_else(|| raw_value.unwrap_or(0.0), SmoothValue::value);
-                        format!("{:.0}", sv.round())
-                    } else {
-                        value.clone()
-                    };
 
                     // Top-aligned title centered on module axis (CJK/Latin optically matched!)
                     let is_cjk = has_non_ascii(title);
@@ -1500,8 +1452,8 @@ impl TaskbarPainter {
                         height,
                     );
 
-                    // Middle value + unit centered on exact same axis
-                    let val_w = self.measure_gdi_text(&display_val, value_px, num_w, true);
+                    // Middle value + unit centered on exact same axis (real un-clamped value!)
+                    let val_w = self.measure_gdi_text(value, value_px, num_w, true);
                     let u_w = if unit.is_empty() {
                         0.0
                     } else {
@@ -1512,7 +1464,7 @@ impl TaskbarPainter {
                     let pair_x = sx + ((sw - pair_w) * 0.5).max(0.0);
 
                     self.draw_gdi_text(
-                        &display_val,
+                        value,
                         pair_x,
                         hw_val_y,
                         val_w + 2.0 * scale,
