@@ -759,7 +759,7 @@ pub fn open_traffic_flyout(
         ))),
         titlebar: None,
         focus: true,
-        show: true,
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,

@@ -523,7 +523,9 @@ unsafe extern "system" fn tray_wnd_proc(
             let ev = (lparam.0 & 0xFFFF) as u32;
             match ev {
                 WM_MOUSEMOVE => {
-                    if state.runtime.settings_snapshot().tray.show_hover_card {
+                    if state.runtime.settings_snapshot().tray.show_hover_card
+                        && !state.runtime.tray_panel_open.load(Ordering::Relaxed)
+                    {
                         let mut pt = POINT::default();
                         if GetCursorPos(&mut pt).is_ok() {
                             state.last_hover_move = Instant::now();
@@ -552,6 +554,12 @@ unsafe extern "system" fn tray_wnd_proc(
                         return LRESULT(0);
                     }
                     state.last_menu_trigger = Instant::now();
+                    // MSDN KB135788: claim foreground activation rights right inside the click
+                    // message so our GPUI popup thread can cleanly take foreground focus.
+                    let _ = AllowSetForegroundWindow(
+                        windows::Win32::System::Threading::GetCurrentProcessId(),
+                    );
+                    let _ = SetForegroundWindow(hwnd);
                     if state.hover_active {
                         state.hover_active = false;
                         let _ = state.tx.send(TrayCommand::HideTrayHover);

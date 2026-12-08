@@ -15,11 +15,15 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, CreateMutexW, GetCurrentProcessId, GetCurrentThreadId,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG,
-    ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SW_SHOW, SWP_NOOWNERZORDER,
-    SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WM_SETICON,
+    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowLongW,
+    GetWindowThreadProcessId, GWL_EXSTYLE, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    LR_DEFAULTCOLOR, LoadImageW, SW_SHOW, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
+    SendMessageW, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WM_SETICON,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{
@@ -178,17 +182,15 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
     }
 }
 
-/// Positions a topmost popup window (tray menu or traffic flyout) near an anchor
-/// point in physical screen pixels, clamping strictly within the monitor's work area
-/// with DPI-aware dimensions so it never clips off-screen or overlaps the taskbar.
-pub fn position_popup_window(
+/// Computes DPI-aware clamped popup bounds inside the monitor work area.
+unsafe fn compute_popup_rect(
     hwnd: HWND,
     anchor_x_px: i32,
     anchor_y_px: i32,
     width_dip: f32,
     height_dip: f32,
     center_horizontally: bool,
-) {
+) -> (i32, i32, i32, i32) {
     unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96) as f32;
         let scale = dpi / 96.0;
@@ -229,7 +231,66 @@ pub fn position_popup_window(
         let max_y = (work.bottom - h_px - margin).max(work.top + margin);
         let x = raw_x.clamp(work.left + margin, max_x);
         let y = raw_y.clamp(work.top + margin, max_y);
+        (x, y, w_px, h_px)
+    }
+}
 
+/// Positions and shows a non-activating topmost tooltip/hover popup without stealing focus
+/// or intercepting clicks (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT).
+pub fn position_popup_noactivate(
+    hwnd: HWND,
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    width_dip: f32,
+    height_dip: f32,
+    center_horizontally: bool,
+) {
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let want = ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0;
+        if want != ex {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, want as i32);
+        }
+        let (x, y, w_px, h_px) = compute_popup_rect(
+            hwnd,
+            anchor_x_px,
+            anchor_y_px,
+            width_dip,
+            height_dip,
+            center_horizontally,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w_px,
+            h_px,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+/// Positions a topmost interactive popup window (tray quick panel or traffic flyout) near an
+/// anchor point in physical screen pixels, clamping strictly within the monitor's work area.
+pub fn position_popup_window(
+    hwnd: HWND,
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    width_dip: f32,
+    height_dip: f32,
+    center_horizontally: bool,
+) {
+    unsafe {
+        let (x, y, w_px, h_px) = compute_popup_rect(
+            hwnd,
+            anchor_x_px,
+            anchor_y_px,
+            width_dip,
+            height_dip,
+            center_horizontally,
+        );
+        let _ = AllowSetForegroundWindow(GetCurrentProcessId());
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(
             hwnd,

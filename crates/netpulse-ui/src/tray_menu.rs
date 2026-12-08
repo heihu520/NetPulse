@@ -19,8 +19,9 @@ use netpulse_core::{
     format_speed,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, SW_HIDE, ShowWindow};
 
 use crate::design::{DesignTokens, anchor_label_zh, icon_badge, touch_guard_label_zh};
 use crate::runtime::{AppRuntime, LiveTelemetry};
@@ -41,6 +42,7 @@ pub struct TrayMenuView {
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
     visible: bool,
+    activated_once: bool,
     shown_at: Instant,
     top_mode: TopSortMode,
     focus_handle: FocusHandle,
@@ -98,25 +100,27 @@ impl TrayMenuView {
         }
 
         cx.observe_window_activation(window, |this, window, _cx| {
-            // Grace period (450ms) prevents transient Shell_TrayWnd focus handoff from
-            // immediately hiding the panel right after right-clicking the tray icon.
-            if !window.is_window_active()
-                && this.visible
-                && this.shown_at.elapsed() >= Duration::from_millis(450)
+            if window.is_window_active() {
+                this.activated_once = true;
+            } else if this.visible
+                && this.activated_once
+                && this.shown_at.elapsed() >= Duration::from_millis(350)
             {
                 this.hide();
             }
         })
         .detach();
 
-        // Live refresh while visible (0% CPU/GPU while hidden)
+        // Live refresh + fallback click-outside dismissal (0% CPU/GPU while hidden).
         cx.spawn(async move |this, cx| {
             let mut last_live = 0u64;
             let mut last_set = 0u64;
+            let mut ticks = 0u32;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(350))
+                    .timer(Duration::from_millis(80))
                     .await;
+                ticks = ticks.wrapping_add(1);
                 let alive = this.update(cx, |this, cx| {
                     if this.runtime.shutdown.load(Ordering::Relaxed) {
                         return false;
@@ -124,12 +128,40 @@ impl TrayMenuView {
                     if !this.visible {
                         return true;
                     }
-                    let lg = this.runtime.live_gen.load(Ordering::Acquire);
-                    let sg = this.runtime.settings_gen.load(Ordering::Acquire);
-                    if lg != last_live || sg != last_set {
-                        last_live = lg;
-                        last_set = sg;
-                        cx.notify();
+                    // Fallback click-outside check after 350ms so panel ALWAYS stays open on
+                    // right-click yet reliably dismisses when the user clicks anywhere outside.
+                    if this.shown_at.elapsed() >= Duration::from_millis(350)
+                        && let Some(raw) = this.hwnd
+                    {
+                        unsafe {
+                            let l_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                            let r_down = (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                            if l_down || r_down {
+                                let mut pt = POINT::default();
+                                let mut wr = RECT::default();
+                                if GetCursorPos(&mut pt).is_ok()
+                                    && GetWindowRect(HWND(raw as *mut _), &mut wr).is_ok()
+                                {
+                                    let inside = pt.x >= wr.left
+                                        && pt.x <= wr.right
+                                        && pt.y >= wr.top
+                                        && pt.y <= wr.bottom;
+                                    if !inside {
+                                        this.hide();
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if ticks % 4 == 0 {
+                        let lg = this.runtime.live_gen.load(Ordering::Acquire);
+                        let sg = this.runtime.settings_gen.load(Ordering::Acquire);
+                        if lg != last_live || sg != last_set {
+                            last_live = lg;
+                            last_set = sg;
+                            cx.notify();
+                        }
                     }
                     true
                 });
@@ -145,6 +177,7 @@ impl TrayMenuView {
             tray_tx,
             hwnd: raw_hwnd,
             visible: true,
+            activated_once: false,
             shown_at: Instant::now(),
             top_mode: TopSortMode::Cpu,
             focus_handle,
@@ -153,6 +186,7 @@ impl TrayMenuView {
 
     pub fn hide(&mut self) {
         self.visible = false;
+        self.activated_once = false;
         self.runtime.tray_panel_open.store(false, Ordering::Relaxed);
         if let Some(raw) = self.hwnd {
             unsafe {
@@ -171,6 +205,7 @@ impl TrayMenuView {
         let settings = self.runtime.settings_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
         self.visible = true;
+        self.activated_once = false;
         self.shown_at = Instant::now();
         self.runtime.tray_panel_open.store(true, Ordering::Relaxed);
         if let Some(raw) = self.hwnd {
@@ -873,7 +908,7 @@ pub fn open_tray_menu_popup(
         ))),
         titlebar: None,
         focus: true,
-        show: true,
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,

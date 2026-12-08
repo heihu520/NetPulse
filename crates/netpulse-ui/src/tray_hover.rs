@@ -11,13 +11,11 @@ use gpui_kit::*;
 use netpulse_core::{format_bytes, format_speed};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-};
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
 use crate::design::{DesignTokens, icon_badge, progress_bar};
 use crate::runtime::AppRuntime;
-use crate::system_integration::{apply_window_backdrop, position_popup_window};
+use crate::system_integration::{apply_window_backdrop, position_popup_noactivate};
 
 pub const HOVER_WIDTH_DIP: f32 = 248.0;
 pub const HOVER_HEIGHT_DIP: f32 = 196.0;
@@ -105,22 +103,7 @@ impl TrayHoverView {
 }
 
 fn position_hover_noactivate(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
-    // Reuse clamp math via position_popup_window, then enforce SWP_NOACTIVATE topmost
-    position_popup_window(hwnd, anchor_x, anchor_y, HOVER_WIDTH_DIP, HOVER_HEIGHT_DIP, true);
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOACTIVATE
-                | SWP_SHOWWINDOW
-                | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
-                | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE,
-        );
-    }
+    position_popup_noactivate(hwnd, anchor_x, anchor_y, HOVER_WIDTH_DIP, HOVER_HEIGHT_DIP, true);
 }
 
 impl Render for TrayHoverView {
@@ -257,7 +240,7 @@ pub fn open_tray_hover_popup(
         ))),
         titlebar: None,
         focus: false,
-        show: true,
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
