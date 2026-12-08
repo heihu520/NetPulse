@@ -131,6 +131,15 @@ impl NetPulseWindow {
             let s = runtime.settings_snapshot();
             resolve_dark_mode(s.display.theme, false)
         };
+        gpui_kit::component::Theme::change(
+            if initial_dark {
+                gpui_kit::component::ThemeMode::Dark
+            } else {
+                gpui_kit::component::ThemeMode::Light
+            },
+            Some(window),
+            cx,
+        );
         let mut raw_hwnd = None;
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(h) = handle.as_raw()
@@ -1730,16 +1739,25 @@ fn fmt_temp_parts(c: Option<f32>, unit: TemperatureUnit) -> (String, &'static st
 }
 
 impl Render for NetPulseWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.runtime.settings_snapshot();
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        // Only update DWM dark-mode backdrop when theme actually changes (zero per-frame Win32 calls)
-        if self.last_applied_dark != Some(tokens.dark)
-            && let Some(raw) = self.hwnd
-        {
-            apply_window_backdrop(HWND(raw as *mut _), tokens.dark, false);
+        // Only update DWM dark-mode backdrop & GPUI ThemeMode when theme actually changes
+        if self.last_applied_dark != Some(tokens.dark) {
+            if let Some(raw) = self.hwnd {
+                apply_window_backdrop(HWND(raw as *mut _), tokens.dark, false);
+            }
+            gpui_kit::component::Theme::change(
+                if tokens.dark {
+                    gpui_kit::component::ThemeMode::Dark
+                } else {
+                    gpui_kit::component::ThemeMode::Light
+                },
+                Some(window),
+                cx,
+            );
             self.last_applied_dark = Some(tokens.dark);
         }
 
@@ -1880,6 +1898,28 @@ impl Render for NetPulseWindow {
     }
 }
 
+/// Clears `gpui_kit::base::Root`'s default opaque white/solid background on Windows 11 22H2+
+/// so native DWM Dark/Light Mica (and Acrylic on popups) shines directly through — exact 1:1
+/// architecture used by Argus (`src-gpui/src/frontend/theme.rs:ProductSurface`).
+struct NetPulseSurface;
+
+impl Render for NetPulseSurface {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl gpui_kit::base::RootPlugin for NetPulseSurface {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        if crate::system_integration::supports_system_backdrop() {
+            use gpui_kit::gpui::Refineable;
+            surface
+                .style()
+                .refine(&StyleRefinement::default().bg(gpui_kit::gpui::transparent_black()));
+        }
+    }
+}
+
 /// Launches the GPUI main window application loop.
 pub fn run_gpui_app(
     runtime: Arc<AppRuntime>,
@@ -1891,6 +1931,7 @@ pub fn run_gpui_app(
         .with_assets(NetPulseAssets)
         .run(move |cx| {
         gpui_kit::init(cx);
+        gpui_kit::base::Root::register_plugin(cx, |_, _| NetPulseSurface);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
                 None,
