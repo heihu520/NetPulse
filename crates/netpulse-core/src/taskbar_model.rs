@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 
-use crate::network::format_speed;
 use crate::settings::{
     NetPulseSettings, SpeedUnit, TaskbarModuleKind, TaskbarStyle, TemperatureUnit,
 };
@@ -120,35 +119,123 @@ pub struct TaskbarLayoutPlan {
     pub slots: Vec<TaskbarSlot>,
 }
 
+/// Formats taskbar network speed with a stable `KB/s` (or `Kbps`) floor so tiny background
+/// traffic never flickers between `B/s` and `KB/s`, while guaranteeing the numeric part is
+/// ALWAYS <= 4 characters across 0 B/s .. 999 GB/s (zero truncation at any speed).
+pub fn format_taskbar_speed(bytes_per_sec: u64, unit: SpeedUnit, compact: bool) -> (String, &'static str) {
+    let (num, base_unit) = match unit {
+        SpeedUnit::BytesPerSec => {
+            let kb = bytes_per_sec as f64 / 1024.0;
+            if kb < 999.5 {
+                let s = if kb < 0.05 {
+                    "0.0".to_string()
+                } else if kb < 99.95 {
+                    format!("{kb:.1}")
+                } else {
+                    format!("{kb:.0}")
+                };
+                (s, "KB/s")
+            } else {
+                let mb = bytes_per_sec as f64 / (1024.0 * 1024.0);
+                if mb < 999.5 {
+                    let s = if mb < 9.995 {
+                        format!("{mb:.2}")
+                    } else if mb < 99.95 {
+                        format!("{mb:.1}")
+                    } else {
+                        format!("{mb:.0}")
+                    };
+                    (s, "MB/s")
+                } else {
+                    let gb = bytes_per_sec as f64 / (1024.0 * 1024.0 * 1024.0);
+                    let s = if gb < 9.995 {
+                        format!("{gb:.2}")
+                    } else if gb < 99.95 {
+                        format!("{gb:.1}")
+                    } else {
+                        format!("{gb:.0}")
+                    };
+                    (s, "GB/s")
+                }
+            }
+        }
+        SpeedUnit::BitsPerSec => {
+            let kbps = (bytes_per_sec as f64 * 8.0) / 1000.0;
+            if kbps < 999.5 {
+                let s = if kbps < 0.05 {
+                    "0.0".to_string()
+                } else if kbps < 99.95 {
+                    format!("{kbps:.1}")
+                } else {
+                    format!("{kbps:.0}")
+                };
+                (s, "Kbps")
+            } else {
+                let mbps = kbps / 1000.0;
+                if mbps < 999.5 {
+                    let s = if mbps < 9.995 {
+                        format!("{mbps:.2}")
+                    } else if mbps < 99.95 {
+                        format!("{mbps:.1}")
+                    } else {
+                        format!("{mbps:.0}")
+                    };
+                    (s, "Mbps")
+                } else {
+                    let gbps = mbps / 1000.0;
+                    let s = if gbps < 9.995 {
+                        format!("{gbps:.2}")
+                    } else if gbps < 99.95 {
+                        format!("{gbps:.1}")
+                    } else {
+                        format!("{gbps:.0}")
+                    };
+                    (s, "Gbps")
+                }
+            }
+        }
+    };
+    let final_unit = if compact {
+        compact_speed_unit(base_unit)
+    } else {
+        base_unit
+    };
+    (num, final_unit)
+}
+
 /// Formats byte totals cleanly into `(number, unit)` for the TodayTraffic taskbar slot
-/// (handles KB, MB, GB, and TB gracefully without overflowing fixed width).
+/// (strictly <= 4 numeric chars across KB, MB, GB, TB — zero truncation).
 pub fn format_bytes_parts(bytes: u64, compact: bool) -> (String, &'static str) {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
     const TB: f64 = GB * 1024.0;
     let v = bytes as f64;
-    if v < MB {
+    if v < 999.5 * KB {
         let kb = v / KB;
-        let num = if kb < 10.0 && bytes > 0 {
+        let num = if bytes == 0 {
+            "0.0".to_string()
+        } else if kb < 99.95 {
             format!("{kb:.1}")
         } else {
             format!("{kb:.0}")
         };
         (num, if compact { "K" } else { "KB" })
-    } else if v < GB {
+    } else if v < 999.5 * MB {
         let mb = v / MB;
-        let num = if mb < 10.0 {
+        let num = if mb < 9.995 {
+            format!("{mb:.2}")
+        } else if mb < 99.95 {
             format!("{mb:.1}")
         } else {
             format!("{mb:.0}")
         };
         (num, if compact { "M" } else { "MB" })
-    } else if v < TB {
+    } else if v < 999.5 * GB {
         let gb = v / GB;
-        let num = if gb < 10.0 {
+        let num = if gb < 9.995 {
             format!("{gb:.2}")
-        } else if gb < 100.0 {
+        } else if gb < 99.95 {
             format!("{gb:.1}")
         } else {
             format!("{gb:.0}")
@@ -156,9 +243,9 @@ pub fn format_bytes_parts(bytes: u64, compact: bool) -> (String, &'static str) {
         (num, if compact { "G" } else { "GB" })
     } else {
         let tb = v / TB;
-        let num = if tb < 10.0 {
+        let num = if tb < 9.995 {
             format!("{tb:.2}")
-        } else if tb < 100.0 {
+        } else if tb < 99.95 {
             format!("{tb:.1}")
         } else {
             format!("{tb:.0}")
@@ -200,8 +287,8 @@ pub fn build_taskbar_layout(
     let mono_accent: u32 = if is_dark { 0xCBD5E1 } else { 0x334155 };
 
     // Unified module widths based on real 11px title / 13.5px bold tabular value geometry.
-    // Compact network speed (62 DIP) & today traffic (54 DIP) keep the bar crisp and balanced:
-    // Default 6 modules: 62 + 54 + 44*4 + 5*7 + 12 = 339 DIP.
+    // Sized cleanly for worst-case 4-char numbers + widest unit ("99.9 MB/s", "9.99 TB", "100%"):
+    // Default 6 modules: 64 + 56 + 44*4 + 5*7 + 12 = 343 DIP (zero truncation at any magnitude).
     let hw_width = settings.display.module_width_dip.clamp(38.0, 60.0);
     let graphic_w = settings
         .display
@@ -209,8 +296,8 @@ pub fn build_taskbar_layout(
         .clamp(30.0, 42.0)
         .min(hw_width - 4.0)
         .max(28.0);
-    let today_width = if compact { 50.0 } else { 54.0 };
-    let net_width = if compact { 56.0 } else { 60.0 };
+    let today_width = if compact { 50.0 } else { 56.0 };
+    let net_width = if compact { 58.0 } else { 64.0 };
     let gap = settings.display.module_gap_dip.clamp(3.0, 14.0);
     let pad_x = 6.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
@@ -242,13 +329,10 @@ pub fn build_taskbar_layout(
 
         let built: Option<(f32, bool, TaskbarSlotContent)> = match item.kind {
             TaskbarModuleKind::Network => {
-                let (up_v, mut up_u) = format_speed(data.upload_bps, settings.monitoring.speed_unit);
-                let (dn_v, mut dn_u) =
-                    format_speed(data.download_bps, settings.monitoring.speed_unit);
-                if compact {
-                    up_u = compact_speed_unit(up_u);
-                    dn_u = compact_speed_unit(dn_u);
-                }
+                let (up_v, up_u) =
+                    format_taskbar_speed(data.upload_bps, settings.monitoring.speed_unit, compact);
+                let (dn_v, dn_u) =
+                    format_taskbar_speed(data.download_bps, settings.monitoring.speed_unit, compact);
                 Some((
                     net_width,
                     true,

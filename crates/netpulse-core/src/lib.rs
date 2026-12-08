@@ -25,7 +25,7 @@ pub use settings::{
 pub use smooth::SmoothValue;
 pub use taskbar_model::{
     TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout,
-    compact_speed_unit, format_bytes_parts, log_speed_ratio,
+    compact_speed_unit, format_bytes_parts, format_taskbar_speed, log_speed_ratio,
 };
 pub use thresholds::{AlertLevel, MetricThreshold, ThresholdSettings, ThresholdTracker};
 
@@ -171,6 +171,15 @@ mod tests {
         assert_eq!(format_speed(1536, SpeedUnit::BytesPerSec), ("1.5".into(), "KB/s"));
         assert_eq!(format_speed(2 * 1024 * 1024, SpeedUnit::BytesPerSec), ("2.00".into(), "MB/s"));
         assert_eq!(format_speed(2 * 1024 * 1024 * 1024, SpeedUnit::BytesPerSec), ("2.00".into(), "GB/s"));
+        // Taskbar speed uses stable KB/s floor & strictly <= 4 chars at all magnitudes
+        assert_eq!(format_taskbar_speed(0, SpeedUnit::BytesPerSec, false), ("0.0".into(), "KB/s"));
+        assert_eq!(format_taskbar_speed(512, SpeedUnit::BytesPerSec, false), ("0.5".into(), "KB/s"));
+        assert_eq!(format_taskbar_speed(12_800_000, SpeedUnit::BytesPerSec, false), ("12.2".into(), "MB/s"));
+        assert_eq!(format_taskbar_speed(150_000_000, SpeedUnit::BytesPerSec, false), ("143".into(), "MB/s"));
+        for bps in [0u64, 50, 999, 1024, 500_000, 1_024_000, 15_000_000, 250_000_000, 3_000_000_000] {
+            let (s, _) = format_taskbar_speed(bps, SpeedUnit::BytesPerSec, false);
+            assert!(s.len() <= 4, "too long for {bps}: {s}");
+        }
     }
 
     #[test]

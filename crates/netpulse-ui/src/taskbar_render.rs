@@ -1162,6 +1162,7 @@ impl TaskbarPainter {
                     download_value,
                     download_unit,
                     download_rgb,
+                    speed_unit,
                     compact_units,
                     up_history,
                     down_history,
@@ -1181,17 +1182,24 @@ impl TaskbarPainter {
                         ink
                     };
 
-                    // 100% FIXED invariant columns: arrow, number right-edge, and unit left-edge NEVER shift!
-                    let arrow_sz = 7.4 * scale;
-                    let arrow_gap = 2.0 * scale;
+                    // 100% FIXED invariant columns sized for the widest possible 4-char value + widest unit
+                    // ("99.9 MB/s" or "99.9 Mbps"): arrow NEVER shifts and long numbers NEVER clip!
+                    let arrow_sz = 7.2 * scale;
+                    let arrow_gap = 1.8 * scale;
                     let unit_gap = 1.6 * scale;
-                    let unit_ref = if *compact_units { "M/s" } else { "KB/s" };
-                    let unit_col_w = self.measure_gdi_text(unit_ref, net_unit_px, unit_w_fw, false);
-                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w - 4.0 * scale)
+                    let unit_ref = match (speed_unit, *compact_units) {
+                        (netpulse_core::SpeedUnit::BytesPerSec, true) => "M/s",
+                        (netpulse_core::SpeedUnit::BytesPerSec, false) => "MB/s",
+                        (netpulse_core::SpeedUnit::BitsPerSec, true) => "Mb",
+                        (netpulse_core::SpeedUnit::BitsPerSec, false) => "Mbps",
+                    };
+                    let unit_col_w =
+                        self.measure_gdi_text(unit_ref, net_unit_px, unit_w_fw, false) + 0.8 * scale;
+                    let max_num_w =
+                        self.measure_gdi_text("99.9", net_px, num_w, true) + 1.0 * scale;
+                    let avail_num = (sw - arrow_sz - arrow_gap - unit_gap - unit_col_w - 2.0 * scale)
                         .max(18.0 * scale);
-                    let num_col_w = self
-                        .measure_gdi_text("99.9", net_px, num_w, true)
-                        .min(avail_num);
+                    let num_col_w = max_num_w.min(avail_num);
 
                     let content_w = arrow_sz + arrow_gap + num_col_w + unit_gap + unit_col_w;
                     let base_x = sx + ((sw - content_w) * 0.5).max(0.0);
@@ -1199,16 +1207,14 @@ impl TaskbarPainter {
                     let num_left = base_x + arrow_sz + arrow_gap;
                     let unit_x = num_left + num_col_w + unit_gap;
 
-                    // Vertically nest both speed rows cleanly above graphic_top (zero hollow canyon!)
-                    let text_zone_h = (graphic_top - top_ink_y - 2.0 * scale).max(net_ink_h * 2.0);
-                    let row_gap = (text_zone_h - net_ink_h * 2.0).clamp(2.0 * scale, 4.0 * scale);
-                    let pair_h = net_ink_h * 2.0 + row_gap;
-                    let pair_top = top_ink_y + ((text_zone_h - pair_h) * 0.5).max(0.0);
-
-                    let up_y = pair_top - nv_lead;
-                    let dn_y = (pair_top + net_ink_h + row_gap) - nv_lead;
-                    let up_arrow_cy = pair_top + net_ink_h * 0.5;
-                    let dn_arrow_cy = pair_top + net_ink_h + row_gap + net_ink_h * 0.5;
+                    // Pixel-exact horizontal line lock with left/right modules:
+                    // - Upload top edge == TOP_LINE of CPU / RAM / GPU / 今日流量 (0.0px error)
+                    // - Download baseline == shared middle baseline of 21% / 55% / 39% / 4.38 GB (0.0px error)
+                    let hw_val_baseline = hw_val_y + v_asc;
+                    let up_y = top_ink_y - nv_lead;
+                    let dn_y = hw_val_baseline - nv_asc;
+                    let up_arrow_cy = top_ink_y + net_ink_h * 0.5;
+                    let dn_arrow_cy = hw_val_baseline - net_ink_h * 0.5;
 
                     let rows = [
                         (true, up_y, up_arrow_cy, upload_value.as_str(), *upload_unit, up_c, up_val_c),
@@ -1246,7 +1252,7 @@ impl TaskbarPainter {
                             unit_s,
                             unit_x,
                             row_y + (nv_asc - nu_asc),
-                            (sx + sw - unit_x + 2.0 * scale).max(10.0),
+                            (unit_col_w + 3.0 * scale).max(12.0),
                             net_unit_px * 1.35,
                             net_unit_px,
                             unit_w_fw,
