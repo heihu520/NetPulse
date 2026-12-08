@@ -3,6 +3,10 @@
 
 #![cfg(windows)]
 
+use std::borrow::Cow;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
@@ -12,6 +16,67 @@ use netpulse_core::{
 use netpulse_history::HistoryRange;
 
 use crate::system_integration::resolve_dark_mode;
+
+gpui_kit::assets::icon_assets!(
+    NetPulseIcons,
+    [
+        Activity,
+        AppWindow,
+        ArrowUpDown,
+        BatteryMedium,
+        Cpu,
+        Database,
+        Download,
+        Gauge,
+        Gpu,
+        HardDrive,
+        LayoutDashboard,
+        LogOut,
+        MemoryStick,
+        Network,
+        Pin,
+        PinOff,
+        RotateCcwClock,
+        Settings,
+        X,
+    ]
+);
+
+/// AssetSource serving bundled Lucide vector SVG icons to GPUI Kit.
+pub struct NetPulseAssets;
+
+impl AssetSource for NetPulseAssets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = NetPulseIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let mut paths = NetPulseIcons.list(path)?;
+        paths.extend(gpui_kit::assets::Assets.list(path)?);
+        Ok(paths)
+    }
+}
+
+/// Renders a crisp Lucide vector SVG icon at the given DIP size and RGB color.
+pub fn svg_icon(name: IconName, size_dip: f32, color: u32) -> Icon {
+    Icon::new(name).size(px(size_dip)).text_color(rgb(color))
+}
+
+/// Rounded icon badge using a crisp Lucide vector SVG icon.
+pub fn svg_icon_badge(name: IconName, accent: u32, tokens: &DesignTokens) -> Div {
+    div()
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(7.0))
+        .bg(rgb(tokens.surface_subtle))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(svg_icon(name, 15.0, accent))
+}
 
 // Spacing & geometry tokens (in logical DIPs)
 pub const PAGE_PAD: f32 = 24.0;

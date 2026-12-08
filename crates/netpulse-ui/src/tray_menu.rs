@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use netpulse_core::{
     AlertLevel, TaskbarAnchor, TaskbarModuleKind, TouchGuardMode, TrayMetricKind, format_bytes,
@@ -23,7 +24,9 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, SW_HIDE, ShowWindow};
 
-use crate::design::{DesignTokens, anchor_label_zh, icon_badge, touch_guard_label_zh};
+use crate::design::{
+    DesignTokens, anchor_label_zh, svg_icon, svg_icon_badge, touch_guard_label_zh,
+};
 use crate::runtime::{AppRuntime, LiveTelemetry};
 use crate::system_integration::{apply_window_backdrop, position_popup_window};
 use crate::tray::TrayCommand;
@@ -285,8 +288,8 @@ fn render_panel_card(
     let card_bg = if tokens.dark { 0x232B36 } else { 0xFFFFFF };
     let alert_of = |k: TaskbarModuleKind| live.alerts.get(&k).copied().unwrap_or(AlertLevel::Normal);
 
-    let (glyph, title, right_sub, main_val, accent, spark): (
-        &'static str,
+    let (icon_name, title, right_sub, main_val, accent, spark): (
+        IconName,
         &'static str,
         String,
         String,
@@ -294,7 +297,7 @@ fn render_panel_card(
         &[f32],
     ) = match kind {
         TrayMetricKind::Cpu => (
-            "▣",
+            IconName::Cpu,
             "CPU",
             live.cpu_temp_c
                 .map(|c| format!("{c:.0}°C"))
@@ -304,7 +307,7 @@ fn render_panel_card(
             &live.sparklines.cpu,
         ),
         TrayMetricKind::Memory => (
-            "▤",
+            IconName::MemoryStick,
             "内存",
             format!(
                 "{:.1} / {:.1} GB",
@@ -316,7 +319,7 @@ fn render_panel_card(
             &live.sparklines.mem,
         ),
         TrayMetricKind::Gpu => (
-            "◇",
+            IconName::Gpu,
             "GPU",
             live.active_gpu_temp_c
                 .map(|c| format!("{c:.0}°C"))
@@ -328,7 +331,7 @@ fn render_panel_card(
             &live.sparklines.gpu,
         ),
         TrayMetricKind::CpuTemp => (
-            "◎",
+            IconName::Gauge,
             "温度",
             "CPU 封装".into(),
             live.cpu_temp_c
@@ -340,7 +343,7 @@ fn render_panel_card(
         TrayMetricKind::TodayTraffic => {
             let tot = live.today_tx_bytes.saturating_add(live.today_rx_bytes);
             (
-                "∑",
+                IconName::Database,
                 "今日流量",
                 format!("↑{}", format_bytes(live.today_tx_bytes)),
                 format_bytes(tot),
@@ -353,7 +356,7 @@ fn render_panel_card(
             let (uv, uu) = format_speed(live.network.tx_bps, settings.monitoring.speed_unit);
             let (dv, du) = format_speed(live.network.rx_bps, settings.monitoring.speed_unit);
             (
-                "⇅",
+                IconName::Network,
                 "网络",
                 format!("↑ {uv} {uu}"),
                 format!("↓ {dv} {du}"),
@@ -385,14 +388,8 @@ fn render_panel_card(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(accent))
-                                .child(glyph),
-                        )
+                        .gap(px(6.0))
+                        .child(svg_icon(icon_name, 14.0, accent))
                         .child(
                             div()
                                 .text_size(px(12.0))
@@ -732,7 +729,7 @@ impl Render for TrayMenuView {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(icon_badge("∿", tokens.accent, &tokens))
+                                    .child(svg_icon_badge(IconName::Activity, tokens.accent, &tokens))
                                     .child(
                                         div()
                                             .flex()
@@ -789,7 +786,7 @@ impl Render for TrayMenuView {
             )
             // 3. Top 3 Processes
             .child(proc_section)
-            // 4. Footer: Primary Accent Button + Icon Actions
+            // 4. Footer: Argus-style Primary Button + Clean Transparent Ghost Lucide SVG Icon Buttons
             .child(
                 div()
                     .pt(px(8.0))
@@ -806,6 +803,9 @@ impl Render for TrayMenuView {
                             .py(px(7.0))
                             .rounded(px(8.0))
                             .bg(rgb(tokens.upload))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
                             .text_size(px(12.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0x0B1519))
@@ -814,17 +814,19 @@ impl Render for TrayMenuView {
                                 this.hide();
                                 let _ = this.tray_tx.send(TrayCommand::OpenOverview);
                             }))
-                            .child("□  打开 NetPulse"),
+                            .child(svg_icon(IconName::AppWindow, 15.0, 0x0B1519))
+                            .child("打开 NetPulse"),
                     )
-                    .child(
+                    .child({
+                        let hover_bg = if tokens.dark { 0x2B3442 } else { 0xE2EAF2 };
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
                             .child(footer_icon_btn(
                                 "tp-hist",
-                                "≡",
-                                chip_bg,
+                                IconName::RotateCcwClock,
+                                hover_bg,
                                 tokens.text_primary,
                                 cx.listener(|this, _, _window, _cx| {
                                     this.hide();
@@ -832,19 +834,9 @@ impl Render for TrayMenuView {
                                 }),
                             ))
                             .child(footer_icon_btn(
-                                "tp-set",
-                                "⋯",
-                                chip_bg,
-                                tokens.text_primary,
-                                cx.listener(|this, _, _window, _cx| {
-                                    this.hide();
-                                    let _ = this.tray_tx.send(TrayCommand::OpenSettings);
-                                }),
-                            ))
-                            .child(footer_icon_btn(
                                 "tp-save",
-                                "↓",
-                                chip_bg,
+                                IconName::Database,
+                                hover_bg,
                                 tokens.text_primary,
                                 cx.listener(|this, _, _window, _cx| {
                                     this.runtime.flush_history();
@@ -855,42 +847,49 @@ impl Render for TrayMenuView {
                                 }),
                             ))
                             .child(footer_icon_btn(
+                                "tp-set",
+                                IconName::Settings,
+                                hover_bg,
+                                tokens.text_primary,
+                                cx.listener(|this, _, _window, _cx| {
+                                    this.hide();
+                                    let _ = this.tray_tx.send(TrayCommand::OpenSettings);
+                                }),
+                            ))
+                            .child(footer_icon_btn(
                                 "tp-exit",
-                                "×",
-                                chip_bg,
-                                tokens.danger,
+                                IconName::LogOut,
+                                hover_bg,
+                                tokens.text_primary,
                                 cx.listener(|this, _, _window, _cx| {
                                     this.hide();
                                     let _ = this.tray_tx.send(TrayCommand::ExitApp);
                                 }),
-                            )),
-                    ),
+                            ))
+                    }),
             )
     }
 }
 
 fn footer_icon_btn(
     id: &'static str,
-    glyph: &'static str,
-    bg: u32,
+    icon: IconName,
+    hover_bg: u32,
     fg: u32,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(30.0))
-        .h(px(30.0))
+        .w(px(32.0))
+        .h(px(32.0))
         .rounded(px(7.0))
-        .bg(rgb(bg))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(fg))
         .cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover_bg)))
         .on_click(on_click)
-        .child(glyph)
+        .child(svg_icon(icon, 16.0, fg))
 }
 
 /// Opens the Argus-style Fluent Acrylic quick monitor panel above the tray icon.

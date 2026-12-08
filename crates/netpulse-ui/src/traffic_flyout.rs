@@ -13,6 +13,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Local};
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use netpulse_core::{format_bytes, format_speed};
 use netpulse_history::HistoryRange;
@@ -20,7 +21,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
-use crate::design::{DesignTokens, HeatmapMetric, progress_bar};
+use crate::design::{DesignTokens, HeatmapMetric, progress_bar, svg_icon};
 use crate::runtime::AppRuntime;
 use crate::system_integration::{apply_window_backdrop, position_popup_window};
 use crate::tray::TrayCommand;
@@ -436,20 +437,18 @@ impl Render for TrafficFlyoutView {
                             .child(
                                 div()
                                     .id("fo-close")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
+                                    .w(px(26.0))
+                                    .h(px(26.0))
                                     .rounded(px(6.0))
                                     .bg(rgb(sub_bg))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(tokens.text_secondary))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _window, _cx| {
                                         this.hide();
                                     }))
-                                    .child("✕"),
+                                    .child(svg_icon(IconName::X, 14.0, tokens.text_secondary)),
                             ),
                     ),
             )

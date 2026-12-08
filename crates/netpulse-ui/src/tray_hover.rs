@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use netpulse_core::{format_bytes, format_speed};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
-use crate::design::{DesignTokens, icon_badge, progress_bar};
+use crate::design::{DesignTokens, progress_bar, svg_icon_badge};
 use crate::runtime::AppRuntime;
 use crate::system_integration::{apply_window_backdrop, position_popup_noactivate};
 
@@ -139,7 +140,7 @@ impl Render for TrayHoverView {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(icon_badge("∿", tokens.accent, &tokens))
+                            .child(svg_icon_badge(IconName::Activity, tokens.accent, &tokens))
                             .child(
                                 div()
                                     .text_size(px(13.0))

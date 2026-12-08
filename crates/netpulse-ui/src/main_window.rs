@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use chrono::{Datelike, Local};
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use netpulse_core::{
     NetPulseSettings, NicSelectionMode, TemperatureUnit, format_bytes, format_speed,
@@ -23,8 +24,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::design::{
-    CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, PAGE_PAD, fluent_button, hardware_card,
-    icon_badge, metric_card, nic_mode_label_zh, progress_bar, section_card, touch_guard_label_zh,
+    CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, NetPulseAssets, PAGE_PAD, fluent_button,
+    hardware_card, icon_badge, metric_card, nic_mode_label_zh, progress_bar, section_card,
+    svg_icon, svg_icon_badge, touch_guard_label_zh,
 };
 use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry};
@@ -65,13 +67,13 @@ impl NavPage {
         }
     }
 
-    const fn icon_glyph(self) -> &'static str {
+    const fn icon_name(self) -> IconName {
         match self {
-            Self::Overview => "⊞",
-            Self::Hardware => "◈",
-            Self::Network => "⇅",
-            Self::History => "◫",
-            Self::Settings => "⚙",
+            Self::Overview => IconName::LayoutDashboard,
+            Self::Hardware => IconName::Cpu,
+            Self::Network => IconName::ArrowUpDown,
+            Self::History => IconName::RotateCcwClock,
+            Self::Settings => IconName::Settings,
         }
     }
 }
@@ -465,7 +467,7 @@ impl NetPulseWindow {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(icon_badge("∿", tokens.accent, tokens))
+                .child(svg_icon_badge(IconName::Activity, tokens.accent, tokens))
                 .child(
                     div()
                         .flex()
@@ -493,10 +495,10 @@ impl NetPulseWindow {
             } else {
                 rgba(0x00000000)
             };
-            let fg = if active {
-                rgb(tokens.accent)
+            let fg_rgb = if active {
+                tokens.accent
             } else {
-                rgb(tokens.text_secondary)
+                tokens.text_secondary
             };
             let text_fg = if active {
                 rgb(tokens.text_primary)
@@ -523,14 +525,7 @@ impl NetPulseWindow {
                         }
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .w(px(16.0))
-                            .text_center()
-                            .text_size(px(13.0))
-                            .text_color(fg)
-                            .child(page.icon_glyph()),
-                    )
+                    .child(svg_icon(page.icon_name(), 15.0, fg_rgb))
                     .child(
                         div()
                             .text_size(px(13.5))
@@ -1526,7 +1521,9 @@ pub fn run_gpui_app(
     tray_rx: Receiver<TrayCommand>,
     start_minimized: bool,
 ) {
-    gpui_kit::application().run(move |cx| {
+    gpui_kit::application()
+        .with_assets(NetPulseAssets)
+        .run(move |cx| {
         gpui_kit::init(cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
