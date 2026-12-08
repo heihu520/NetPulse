@@ -82,6 +82,9 @@ pub enum WebDavField {
     Username,
     Password,
     RemoteDir,
+    UpdateRepo,
+    UpdateMirror,
+    UpdateToken,
 }
 
 pub struct NetPulseWindow {
@@ -413,6 +416,34 @@ impl NetPulseWindow {
             .request_heatmap_query(self.heatmap_year, self.heatmap_quarter);
     }
 
+    pub fn apply_update_and_quit(
+        &mut self,
+        staged_exe: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.runtime.flush_history();
+        match crate::updater::spawn_apply_update_script(&staged_exe) {
+            Ok(()) => {
+                if let Some((h, _)) = self.tray_menu.take() {
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                if let Some((h, _)) = self.tray_hover.take() {
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                if let Some((h, _)) = self.traffic_flyout.take() {
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                self.runtime.shutdown.store(true, Ordering::SeqCst);
+                self.runtime.wake_sampler();
+                cx.quit();
+            }
+            Err(e) => {
+                self.status_toast = Some(format!("启动更新脚本失败：{e}"));
+                cx.notify();
+            }
+        }
+    }
+
     fn render_sidebar(&self, tokens: &DesignTokens, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div()
             .w(px(196.0))
@@ -514,11 +545,20 @@ impl NetPulseWindow {
             );
         }
 
-        // Compact lock, touch-guard & staleness indicator pills at bottom-left
+        // Compact lock, touch-guard, version/update badge & staleness indicator at bottom-left
         let settings = self.runtime.settings_snapshot();
         let guard_mode = settings.taskbar.touch_guard;
         let locked = settings.taskbar.lock_position;
         let stale = self.runtime.is_data_stale();
+        let upd_badge = match self.runtime.update_state_snapshot() {
+            crate::updater::UpdateState::Available(info) => {
+                Some((format!("新版本 v{}", info.version), true))
+            }
+            crate::updater::UpdateState::ReadyToInstall { info, .. } => {
+                Some((format!("重启更新 v{}", info.version), true))
+            }
+            _ => Some((format!("v{}", crate::updater::CURRENT_VERSION), false)),
+        };
 
         let mut footer = div()
             .mt_auto()
@@ -544,6 +584,51 @@ impl NetPulseWindow {
                     ),
             )
             .child(status_indicator("锁定", locked, tokens));
+
+        if let Some((ver_label, has_new)) = upd_badge {
+            footer = footer.child(
+                div()
+                    .id("sidebar-ver-badge")
+                    .mt_1()
+                    .px_2()
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(if has_new {
+                        tokens.nav_active_bg
+                    } else {
+                        tokens.surface_subtle
+                    }))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .text_size(px(11.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = NavPage::Settings;
+                        this.settings_tab = SettingsTab::System;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_color(rgb(if has_new {
+                                tokens.upload
+                            } else {
+                                tokens.text_muted
+                            }))
+                            .font_weight(if has_new {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .child(ver_label),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(tokens.accent))
+                            .child(if has_new { "更新 →" } else { "检查" }),
+                    ),
+            );
+        }
 
         if stale {
             footer = footer.child(
@@ -1346,13 +1431,18 @@ impl Render for NetPulseWindow {
                     return;
                 };
                 let key = ev.keystroke.key.as_str();
+                let is_secret = matches!(field, WebDavField::Password | WebDavField::UpdateToken);
                 if key == "escape" || key == "enter" {
-                    if field == WebDavField::Password && !this.webdav_pwd_draft.is_empty() {
+                    if is_secret && !this.webdav_pwd_draft.is_empty() {
                         if let Ok(enc) = crate::webdav::protect_password(&this.webdav_pwd_draft) {
                             this.runtime.update_settings(|s| {
-                                s.webdav.encrypted_password_b64 = enc;
+                                if field == WebDavField::Password {
+                                    s.webdav.encrypted_password_b64 = enc;
+                                } else {
+                                    s.system.update_token_b64 = enc;
+                                }
                             });
-                            this.status_toast = Some("WebDAV 密码已通过 Windows DPAPI 加密保存".into());
+                            this.status_toast = Some("凭据已通过 Windows DPAPI 加密保存".into());
                         }
                         this.webdav_pwd_draft.clear();
                     }
@@ -1378,7 +1468,7 @@ impl Render for NetPulseWindow {
                     None
                 };
 
-                if field == WebDavField::Password {
+                if is_secret {
                     if is_backspace {
                         this.webdav_pwd_draft.pop();
                     } else if let Some(s) = typed {
@@ -1386,7 +1476,11 @@ impl Render for NetPulseWindow {
                     }
                     if let Ok(enc) = crate::webdav::protect_password(&this.webdav_pwd_draft) {
                         this.runtime.update_settings(|cfg| {
-                            cfg.webdav.encrypted_password_b64 = enc;
+                            if field == WebDavField::Password {
+                                cfg.webdav.encrypted_password_b64 = enc;
+                            } else {
+                                cfg.system.update_token_b64 = enc;
+                            }
                         });
                     }
                     cx.notify();
@@ -1399,7 +1493,9 @@ impl Render for NetPulseWindow {
                             WebDavField::ServerUrl => &mut cfg.webdav.server_url,
                             WebDavField::Username => &mut cfg.webdav.username,
                             WebDavField::RemoteDir => &mut cfg.webdav.remote_dir,
-                            WebDavField::Password => return,
+                            WebDavField::UpdateRepo => &mut cfg.system.update_repo,
+                            WebDavField::UpdateMirror => &mut cfg.system.update_mirror_prefix,
+                            WebDavField::Password | WebDavField::UpdateToken => return,
                         };
                         if is_backspace {
                             target.pop();

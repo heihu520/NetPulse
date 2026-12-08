@@ -2041,7 +2041,7 @@ fn webdav_input_row(
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.active_webdav_field = Some(field);
-                        if field == WebDavField::Password {
+                        if matches!(field, WebDavField::Password | WebDavField::UpdateToken) {
                             this.webdav_pwd_draft.clear();
                         }
                         this.focus_handle.focus(window, cx);
@@ -2062,20 +2062,26 @@ fn webdav_input_row(
                         .map(|t| t.trim().to_string())
                         .filter(|t| !t.is_empty())
                     {
-                        if field == WebDavField::Password {
+                        if matches!(field, WebDavField::Password | WebDavField::UpdateToken) {
                             if let Ok(enc) = crate::webdav::protect_password(&txt) {
                                 this.runtime.update_settings(|s| {
-                                    s.webdav.encrypted_password_b64 = enc;
+                                    if field == WebDavField::Password {
+                                        s.webdav.encrypted_password_b64 = enc;
+                                    } else {
+                                        s.system.update_token_b64 = enc;
+                                    }
                                 });
                                 this.status_toast =
-                                    Some("已粘贴并通过 DPAPI 加密保存密码".into());
+                                    Some("已粘贴并通过 Windows DPAPI 加密保存".into());
                             }
                         } else {
                             this.runtime.update_settings(|s| match field {
                                 WebDavField::ServerUrl => s.webdav.server_url = txt,
                                 WebDavField::Username => s.webdav.username = txt,
                                 WebDavField::RemoteDir => s.webdav.remote_dir = txt,
-                                WebDavField::Password => {}
+                                WebDavField::UpdateRepo => s.system.update_repo = txt,
+                                WebDavField::UpdateMirror => s.system.update_mirror_prefix = txt,
+                                WebDavField::Password | WebDavField::UpdateToken => {}
                             });
                         }
                         cx.notify();
@@ -2136,58 +2142,284 @@ fn render_tab_system(
         ))
     };
 
-    section_card(tokens)
+    let upd_state = this.runtime.update_state_snapshot();
+    let (upd_desc, upd_action): (String, AnyElement) = match upd_state.clone() {
+        crate::updater::UpdateState::Idle => (
+            format!(
+                "当前版本 v{} · 支持从 GitHub Releases 自动下载、校验并安全自替换",
+                crate::updater::CURRENT_VERSION
+            ),
+            fluent_button(
+                "sys-upd-check",
+                "检查更新",
+                true,
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.request_check_update(false);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        ),
+        crate::updater::UpdateState::Checking => (
+            "正在连接更新服务器检查最新版本...".into(),
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.accent))
+                .child("检查中...")
+                .into_any_element(),
+        ),
+        crate::updater::UpdateState::UpToDate { checked_at } => (
+            format!(
+                "当前 v{} 已是最新版本（检查时间 {checked_at}）",
+                crate::updater::CURRENT_VERSION
+            ),
+            fluent_button(
+                "sys-upd-recheck",
+                "重新检查",
+                false,
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.request_check_update(false);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        ),
+        crate::updater::UpdateState::Available(info) => {
+            let info_dl = info.clone();
+            (
+                format!(
+                    "发现新版本 v{}（{} · {}）",
+                    info.version,
+                    info.asset_name,
+                    format_bytes(info.asset_size)
+                ),
+                fluent_button(
+                    "sys-upd-dl",
+                    "立即下载更新",
+                    true,
+                    false,
+                    tokens,
+                    cx.listener(move |this, _, _, cx| {
+                        this.runtime.request_download_update(info_dl.clone());
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            )
+        }
+        crate::updater::UpdateState::Downloading {
+            info,
+            downloaded,
+            total,
+        } => {
+            let pct = if total > 0 {
+                ((downloaded as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            (
+                format!(
+                    "正在下载 v{}：{:.0}%（{} / {}）",
+                    info.version,
+                    pct,
+                    format_bytes(downloaded),
+                    format_bytes(total)
+                ),
+                div()
+                    .w(px(140.0))
+                    .child(crate::design::progress_bar(
+                        (pct / 100.0) as f32,
+                        tokens.upload,
+                        6.0,
+                        tokens,
+                    ))
+                    .into_any_element(),
+            )
+        }
+        crate::updater::UpdateState::ReadyToInstall { info, staged_exe } => (
+            format!("v{} 已下载并通过 PE 校验，点击后将自动替换程序并重启", info.version),
+            fluent_button(
+                "sys-upd-apply",
+                "立即重启并更新",
+                true,
+                false,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.apply_update_and_quit(staged_exe.clone(), cx);
+                }),
+            )
+            .into_any_element(),
+        ),
+        crate::updater::UpdateState::Failed(err) => (
+            format!("更新出错：{err}"),
+            fluent_button(
+                "sys-upd-retry",
+                "重试检查",
+                false,
+                false,
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.request_check_update(false);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        ),
+    };
+
+    let mut upd_card = section_card(tokens)
         .flex()
         .flex_col()
+        .child(
+            div()
+                .pb_2()
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(tokens.text_primary))
+                .child(format!(
+                    "软件内更新（当前 v{}）",
+                    crate::updater::CURRENT_VERSION
+                )),
+        )
+        .child(setting_row("版本状态", &upd_desc, upd_action, tokens));
+
+    if let crate::updater::UpdateState::Available(info)
+    | crate::updater::UpdateState::ReadyToInstall { info, .. } = &upd_state
+        && !info.notes.is_empty()
+    {
+        upd_card = upd_card.child(
+            div()
+                .my_2()
+                .p_3()
+                .rounded(px(8.0))
+                .bg(rgb(tokens.surface_subtle))
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_secondary))
+                .child(format!("{} 更新说明：\n{}", info.title, info.notes)),
+        );
+    }
+
+    upd_card = upd_card
         .child(setting_row(
-            "开机自启动",
-            "登录 Windows 时自动在后台启动 NetPulse（无需管理员权限）",
+            "启动时自动检查更新",
+            "启动 8 秒后在后台静默检查新版本，不拖慢开机启动",
             toggle_switch(
-                "sw-autostart",
-                settings.system.autostart,
+                "sw-auto-upd",
+                settings.system.auto_check_update,
                 tokens,
                 cx.listener(|this, _, _, cx| {
-                    let (next, min) = {
-                        let s = this.runtime.settings.read().unwrap();
-                        (!s.system.autostart, s.system.start_minimized)
-                    };
-                    if set_autostart(next, min).is_ok() {
-                        this.runtime.update_settings(|s| {
-                            s.system.autostart = next;
-                        });
-                    }
-                    cx.notify();
-                }),
-            ),
-            tokens,
-        ))
-        .child(setting_row(
-            "开机自启时静默最小化",
-            "自启动时仅驻留任务栏和系统托盘，不弹出主窗口",
-            toggle_switch(
-                "sw-startmin",
-                settings.system.start_minimized,
-                tokens,
-                cx.listener(|this, _, _, cx| {
-                    let (auto, next_min) = {
-                        let s = this.runtime.settings.read().unwrap();
-                        (s.system.autostart, !s.system.start_minimized)
-                    };
                     this.runtime.update_settings(|s| {
-                        s.system.start_minimized = next_min;
+                        s.system.auto_check_update = !s.system.auto_check_update;
                     });
-                    if auto {
-                        let _ = set_autostart(true, next_min);
-                    }
                     cx.notify();
                 }),
             ),
             tokens,
         ))
-        .child(setting_row(
-            "恢复默认设置",
-            "重置所有显示、任务栏与监控配置（不影响历史数据库）",
-            reset_ctrl,
+        .child(webdav_input_row(
+            this,
+            "更新源（仓库或 JSON 地址）",
+            "heihu520/NetPulse",
+            WebDavField::UpdateRepo,
+            &settings.system.update_repo,
+            false,
             tokens,
+            cx,
         ))
+        .child(webdav_input_row(
+            this,
+            "下载加速镜像前缀（可选）",
+            "留空直连 GitHub，或填 https://gh-proxy.com/",
+            WebDavField::UpdateMirror,
+            &settings.system.update_mirror_prefix,
+            false,
+            tokens,
+            cx,
+        ))
+        .child(webdav_input_row(
+            this,
+            "GitHub 访问令牌（私有仓库可选）",
+            if settings.system.update_token_b64.is_empty() {
+                "私有仓库需填入具有 Releases 只读权限的 PAT（DPAPI 加密）"
+            } else {
+                "已安全加密保存（点击可重新输入或粘贴）"
+            },
+            WebDavField::UpdateToken,
+            if this.active_webdav_field == Some(WebDavField::UpdateToken) {
+                &this.webdav_pwd_draft
+            } else if !settings.system.update_token_b64.is_empty() {
+                "••••••••••••"
+            } else {
+                ""
+            },
+            true,
+            tokens,
+            cx,
+        ));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(CARD_GAP))
+        .child(upd_card)
+        .child(
+            section_card(tokens)
+                .flex()
+                .flex_col()
+                .child(setting_row(
+                    "开机自启动",
+                    "登录 Windows 时自动在后台启动 NetPulse（无需管理员权限）",
+                    toggle_switch(
+                        "sw-autostart",
+                        settings.system.autostart,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            let (next, min) = {
+                                let s = this.runtime.settings.read().unwrap();
+                                (!s.system.autostart, s.system.start_minimized)
+                            };
+                            if set_autostart(next, min).is_ok() {
+                                this.runtime.update_settings(|s| {
+                                    s.system.autostart = next;
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                    tokens,
+                ))
+                .child(setting_row(
+                    "开机自启时静默最小化",
+                    "自启动时仅驻留任务栏和系统托盘，不弹出主窗口",
+                    toggle_switch(
+                        "sw-startmin",
+                        settings.system.start_minimized,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            let (auto, next_min) = {
+                                let s = this.runtime.settings.read().unwrap();
+                                (s.system.autostart, !s.system.start_minimized)
+                            };
+                            this.runtime.update_settings(|s| {
+                                s.system.start_minimized = next_min;
+                            });
+                            if auto {
+                                let _ = set_autostart(true, next_min);
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                    tokens,
+                ))
+                .child(setting_row(
+                    "恢复默认设置",
+                    "重置所有显示、任务栏与监控配置（不影响历史数据库）",
+                    reset_ctrl,
+                    tokens,
+                )),
+        )
 }

@@ -28,7 +28,7 @@ use crate::system_integration::{apply_window_backdrop, position_popup_window};
 use crate::tray::TrayCommand;
 
 pub const TRAY_PANEL_WIDTH_DIP: f32 = 352.0;
-pub const TRAY_PANEL_HEIGHT_DIP: f32 = 456.0;
+pub const TRAY_PANEL_HEIGHT_DIP: f32 = 496.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopSortMode {
@@ -475,10 +475,61 @@ impl Render for TrayMenuView {
             }
         }
 
-        // Quick toggle chips strip (TouchGuard / Lock / Taskbar / Dock)
+        // Quick toggle chips strip (TouchGuard / Lock / Dock / Taskbar / Tray Icon mode)
+        let tray_chip_label = match settings.tray.icon_style {
+            netpulse_core::TrayIconStyle::Brand => "托盘:图标",
+            netpulse_core::TrayIconStyle::DualNetSpeed => "托盘:网速",
+            netpulse_core::TrayIconStyle::MetricBar => match settings.tray.icon_metric {
+                TrayMetricKind::Cpu => "托盘:CPU",
+                TrayMetricKind::Memory => "托盘:内存",
+                TrayMetricKind::Gpu => "托盘:GPU",
+                TrayMetricKind::CpuTemp => "托盘:温度",
+                TrayMetricKind::Download | TrayMetricKind::Network => "托盘:下载",
+                TrayMetricKind::Upload => "托盘:上传",
+                TrayMetricKind::TodayTraffic => "托盘:流量",
+            },
+        };
         let quick_toggles = div()
             .flex()
+            .flex_wrap()
             .gap(px(5.0))
+            .child(
+                div()
+                    .id("tp-tray-mode")
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(tokens.nav_active_bg))
+                    .text_size(px(10.5))
+                    .text_color(rgb(tokens.accent))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            use netpulse_core::TrayIconStyle;
+                            match (s.tray.icon_style, s.tray.icon_metric) {
+                                (TrayIconStyle::MetricBar, TrayMetricKind::Cpu) => {
+                                    s.tray.icon_style = TrayIconStyle::DualNetSpeed;
+                                }
+                                (TrayIconStyle::DualNetSpeed, _) => {
+                                    s.tray.icon_style = TrayIconStyle::MetricBar;
+                                    s.tray.icon_metric = TrayMetricKind::Memory;
+                                }
+                                (TrayIconStyle::MetricBar, TrayMetricKind::Memory) => {
+                                    s.tray.icon_metric = TrayMetricKind::TodayTraffic;
+                                }
+                                (TrayIconStyle::MetricBar, TrayMetricKind::TodayTraffic) => {
+                                    s.tray.icon_style = TrayIconStyle::Brand;
+                                }
+                                _ => {
+                                    s.tray.icon_style = TrayIconStyle::MetricBar;
+                                    s.tray.icon_metric = TrayMetricKind::Cpu;
+                                }
+                            }
+                        });
+                        cx.notify();
+                    }))
+                    .child(tray_chip_label),
+            )
             .child(
                 div()
                     .id("tp-guard")
@@ -574,12 +625,12 @@ impl Render for TrayMenuView {
             .id("tray-quick-panel-root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .p(px(14.0))
+            .p(px(12.0))
             .bg(surface_bg)
             .flex()
             .flex_col()
             .justify_between()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, _cx| {
                 if ev.keystroke.key == "escape" {
                     this.hide();

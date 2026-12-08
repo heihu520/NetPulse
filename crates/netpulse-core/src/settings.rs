@@ -752,6 +752,14 @@ pub struct SystemSettings {
     pub start_minimized: bool,
     pub show_tray_icon: bool,
     pub single_instance: bool,
+    /// Automatically check GitHub Releases asynchronously after startup.
+    pub auto_check_update: bool,
+    /// GitHub repository in `owner/repo` format (default: `heihu520/NetPulse`).
+    pub update_repo: String,
+    /// Optional mirror prefix (e.g. `https://gh-proxy.com/`) for faster downloads.
+    pub update_mirror_prefix: String,
+    /// Optional DPAPI-encrypted GitHub PAT for private repositories.
+    pub update_token_b64: String,
 }
 
 impl Default for SystemSettings {
@@ -761,6 +769,10 @@ impl Default for SystemSettings {
             start_minimized: true,
             show_tray_icon: true,
             single_instance: true,
+            auto_check_update: true,
+            update_repo: "heihu520/NetPulse".into(),
+            update_mirror_prefix: String::new(),
+            update_token_b64: String::new(),
         }
     }
 }

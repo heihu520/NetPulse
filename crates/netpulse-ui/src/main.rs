@@ -30,6 +30,8 @@ mod tray_hover;
 #[cfg(windows)]
 mod tray_menu;
 #[cfg(windows)]
+mod updater;
+#[cfg(windows)]
 mod webdav;
 
 #[cfg(windows)]

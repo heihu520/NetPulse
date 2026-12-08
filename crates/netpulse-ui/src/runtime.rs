@@ -191,6 +191,7 @@ pub struct AppRuntime {
     pub flyout_summary_cache: RwLock<Option<Arc<HistorySummary>>>,
     pub flyout_28d_cache: RwLock<Arc<std::collections::BTreeMap<String, netpulse_history::HeatmapDayRecord>>>,
     pub db_size_bytes: AtomicU64,
+    pub update_state: RwLock<crate::updater::UpdateState>,
     pub last_db_toast: Mutex<Option<String>>,
     db_tx: SyncSender<DbCommand>,
     sampler_wake: (Mutex<u64>, Condvar),
@@ -251,6 +252,7 @@ impl AppRuntime {
             flyout_summary_cache: RwLock::new(None),
             flyout_28d_cache: RwLock::new(Arc::new(std::collections::BTreeMap::new())),
             db_size_bytes: AtomicU64::new(initial_db_size),
+            update_state: RwLock::new(crate::updater::UpdateState::Idle),
             last_db_toast: Mutex::new(None),
             db_tx,
             sampler_wake: (Mutex::new(0), Condvar::new()),
@@ -266,7 +268,128 @@ impl AppRuntime {
         Self::spawn_hw_sampler(Arc::clone(&runtime));
         Self::spawn_fast_sampler(Arc::clone(&runtime), initial_today);
         Self::spawn_latency_prober(Arc::clone(&runtime));
+        Self::spawn_startup_update_check(Arc::clone(&runtime));
         runtime
+    }
+
+    fn spawn_startup_update_check(rt: Arc<Self>) {
+        thread::Builder::new()
+            .name("netpulse-update-boot".into())
+            .spawn(move || {
+                for _ in 0..80 {
+                    if rt.shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+                if rt.settings_snapshot().system.auto_check_update {
+                    rt.request_check_update(true);
+                }
+            })
+            .ok();
+    }
+
+    pub fn update_state_snapshot(&self) -> crate::updater::UpdateState {
+        self.update_state.read().unwrap().clone()
+    }
+
+    pub fn request_check_update(self: &Arc<Self>, silent: bool) {
+        if matches!(
+            *self.update_state.read().unwrap(),
+            crate::updater::UpdateState::Checking | crate::updater::UpdateState::Downloading { .. }
+        ) {
+            return;
+        }
+        *self.update_state.write().unwrap() = crate::updater::UpdateState::Checking;
+        self.db_result_gen.fetch_add(1, Ordering::Release);
+
+        let rt = Arc::clone(self);
+        thread::spawn(move || {
+            let sys = rt.settings_snapshot().system.clone();
+            match crate::updater::check_latest_release(&sys) {
+                Ok(Some(info)) => {
+                    let v = info.version.clone();
+                    *rt.update_state.write().unwrap() =
+                        crate::updater::UpdateState::Available(info);
+                    if !silent {
+                        rt.set_db_toast(format!("发现新版本 v{v}，可直接在软件内下载更新"));
+                    } else {
+                        rt.db_result_gen.fetch_add(1, Ordering::Release);
+                    }
+                }
+                Ok(None) => {
+                    let checked_at = Local::now().format("%H:%M:%S").to_string();
+                    *rt.update_state.write().unwrap() =
+                        crate::updater::UpdateState::UpToDate { checked_at };
+                    if !silent {
+                        rt.set_db_toast(format!(
+                            "当前 v{} 已是最新版本",
+                            crate::updater::CURRENT_VERSION
+                        ));
+                    } else {
+                        rt.db_result_gen.fetch_add(1, Ordering::Release);
+                    }
+                }
+                Err(err) => {
+                    if silent {
+                        *rt.update_state.write().unwrap() = crate::updater::UpdateState::Idle;
+                        rt.db_result_gen.fetch_add(1, Ordering::Release);
+                    } else {
+                        *rt.update_state.write().unwrap() =
+                            crate::updater::UpdateState::Failed(err.clone());
+                        rt.set_db_toast(err);
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn request_download_update(self: &Arc<Self>, info: crate::updater::ReleaseInfo) {
+        let total = info.asset_size;
+        *self.update_state.write().unwrap() = crate::updater::UpdateState::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total,
+        };
+        self.db_result_gen.fetch_add(1, Ordering::Release);
+
+        let rt = Arc::clone(self);
+        thread::spawn(move || {
+            let sys = rt.settings_snapshot().system.clone();
+            let mut last_notify = Instant::now();
+            let res = crate::updater::download_and_stage_update(
+                &sys,
+                &info,
+                &rt.data_dir,
+                |dl, tot| {
+                    if last_notify.elapsed() >= Duration::from_millis(120) || dl >= tot {
+                        last_notify = Instant::now();
+                        *rt.update_state.write().unwrap() =
+                            crate::updater::UpdateState::Downloading {
+                                info: info.clone(),
+                                downloaded: dl,
+                                total: tot,
+                            };
+                        rt.db_result_gen.fetch_add(1, Ordering::Release);
+                    }
+                },
+            );
+            match res {
+                Ok(staged_exe) => {
+                    let v = info.version.clone();
+                    *rt.update_state.write().unwrap() =
+                        crate::updater::UpdateState::ReadyToInstall { info, staged_exe };
+                    rt.set_db_toast(format!(
+                        "v{v} 下载并校验完成，点击「立即重启并更新」即可生效"
+                    ));
+                }
+                Err(err) => {
+                    *rt.update_state.write().unwrap() =
+                        crate::updater::UpdateState::Failed(err.clone());
+                    rt.set_db_toast(format!("下载更新失败：{err}"));
+                }
+            }
+        });
     }
 
     /// Cheap lock-free-style snapshot getters (brief read lock only clones Arc pointer).
