@@ -35,7 +35,7 @@ pub struct TrafficFlyoutView {
     runtime: Arc<AppRuntime>,
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
-    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode, u8)>,
     visible: bool,
     shown_at: Instant,
     last_blur_hide: Option<Instant>,
@@ -65,7 +65,11 @@ impl TrafficFlyoutView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                resolve_popup_backdrop(
+                    settings.display.window_backdrop,
+                    tokens.dark,
+                    settings.display.window_glass_transparency,
+                ),
             );
             position_popup_window(
                 hwnd,
@@ -134,7 +138,11 @@ impl TrafficFlyoutView {
             runtime,
             tray_tx,
             hwnd: raw_hwnd,
-            last_applied_backdrop: Some((tokens.dark, settings.display.window_backdrop)),
+            last_applied_backdrop: Some((
+                tokens.dark,
+                settings.display.window_backdrop,
+                settings.display.window_glass_transparency,
+            )),
             visible: true,
             shown_at: Instant::now(),
             last_blur_hide: None,
@@ -183,7 +191,11 @@ impl TrafficFlyoutView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                resolve_popup_backdrop(
+                    settings.display.window_backdrop,
+                    tokens.dark,
+                    settings.display.window_glass_transparency,
+                ),
             );
             position_popup_window(
                 hwnd,
@@ -206,13 +218,21 @@ impl Render for TrafficFlyoutView {
         let tokens = DesignTokens::from_settings(&settings);
         let speed_unit = settings.monitoring.speed_unit;
 
-        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        let desired_backdrop = (
+            tokens.dark,
+            settings.display.window_backdrop,
+            settings.display.window_glass_transparency,
+        );
         if self.last_applied_backdrop != Some(desired_backdrop) {
             if let Some(raw) = self.hwnd {
                 apply_window_backdrop(
                     HWND(raw as *mut _),
                     tokens.dark,
-                    resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                    resolve_popup_backdrop(
+                        settings.display.window_backdrop,
+                        tokens.dark,
+                        settings.display.window_glass_transparency,
+                    ),
                 );
             }
             self.last_applied_backdrop = Some(desired_backdrop);

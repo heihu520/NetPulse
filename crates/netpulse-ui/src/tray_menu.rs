@@ -33,8 +33,8 @@ use crate::system_integration::{
 };
 use crate::tray::TrayCommand;
 
-pub const TRAY_PANEL_WIDTH_DIP: f32 = 352.0;
-pub const TRAY_PANEL_HEIGHT_DIP: f32 = 496.0;
+pub const TRAY_PANEL_WIDTH_DIP: f32 = 374.0;
+pub const TRAY_PANEL_HEIGHT_DIP: f32 = 514.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopSortMode {
@@ -46,7 +46,7 @@ pub struct TrayMenuView {
     runtime: Arc<AppRuntime>,
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
-    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode, u8)>,
     visible: bool,
     activated_once: bool,
     shown_at: Instant,
@@ -74,7 +74,11 @@ impl TrayMenuView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                resolve_popup_backdrop(
+                    settings.display.window_backdrop,
+                    tokens.dark,
+                    settings.display.window_glass_transparency,
+                ),
             );
             position_popup_window(
                 hwnd,
@@ -186,7 +190,11 @@ impl TrayMenuView {
             runtime,
             tray_tx,
             hwnd: raw_hwnd,
-            last_applied_backdrop: Some((tokens.dark, settings.display.window_backdrop)),
+            last_applied_backdrop: Some((
+                tokens.dark,
+                settings.display.window_backdrop,
+                settings.display.window_glass_transparency,
+            )),
             visible: true,
             activated_once: false,
             shown_at: Instant::now(),
@@ -224,7 +232,11 @@ impl TrayMenuView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                resolve_popup_backdrop(
+                    settings.display.window_backdrop,
+                    tokens.dark,
+                    settings.display.window_glass_transparency,
+                ),
             );
             position_popup_window(
                 hwnd,
@@ -436,13 +448,21 @@ impl Render for TrayMenuView {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        let desired_backdrop = (
+            tokens.dark,
+            settings.display.window_backdrop,
+            settings.display.window_glass_transparency,
+        );
         if self.last_applied_backdrop != Some(desired_backdrop) {
             if let Some(raw) = self.hwnd {
                 apply_window_backdrop(
                     HWND(raw as *mut _),
                     tokens.dark,
-                    resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                    resolve_popup_backdrop(
+                        settings.display.window_backdrop,
+                        tokens.dark,
+                        settings.display.window_glass_transparency,
+                    ),
                 );
             }
             self.last_applied_backdrop = Some(desired_backdrop);
@@ -589,16 +609,17 @@ impl Render for TrayMenuView {
         let quick_toggles = div()
             .flex()
             .flex_wrap()
-            .gap(px(5.0))
+            .gap(px(4.5))
             .child(
                 div()
                     .id("tp-tray-mode")
-                    .px(px(7.0))
+                    .px(px(6.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
                     .bg(rgba(chip_active_rgba))
                     .border_1()
                     .border_color(rgba(tokens.border_subtle_rgba))
+                    .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(rgb(tokens.accent))
                     .cursor_pointer()
@@ -632,12 +653,13 @@ impl Render for TrayMenuView {
             .child(
                 div()
                     .id("tp-guard")
-                    .px(px(7.0))
+                    .px(px(6.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
                     .bg(rgba(chip_rgba))
                     .border_1()
                     .border_color(rgba(tokens.border_subtle_rgba))
+                    .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(rgb(tokens.text_secondary))
                     .cursor_pointer()
@@ -658,12 +680,13 @@ impl Render for TrayMenuView {
             .child(
                 div()
                     .id("tp-lock")
-                    .px(px(7.0))
+                    .px(px(6.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
                     .bg(rgba(if locked { chip_active_rgba } else { chip_rgba }))
                     .border_1()
                     .border_color(rgba(tokens.border_subtle_rgba))
+                    .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(rgb(if locked {
                         tokens.accent
@@ -682,12 +705,13 @@ impl Render for TrayMenuView {
             .child(
                 div()
                     .id("tp-dock")
-                    .px(px(7.0))
+                    .px(px(6.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
                     .bg(rgba(chip_rgba))
                     .border_1()
                     .border_color(rgba(tokens.border_subtle_rgba))
+                    .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(rgb(tokens.text_secondary))
                     .cursor_pointer()
@@ -706,12 +730,13 @@ impl Render for TrayMenuView {
             .child(
                 div()
                     .id("tp-show")
-                    .px(px(7.0))
+                    .px(px(6.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
                     .bg(rgba(if enabled { chip_active_rgba } else { chip_rgba }))
                     .border_1()
                     .border_color(rgba(tokens.border_subtle_rgba))
+                    .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(rgb(if enabled {
                         tokens.upload
@@ -732,12 +757,13 @@ impl Render for TrayMenuView {
             .id("tray-quick-panel-root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .p(px(12.0))
+            .px(px(14.0))
+            .py(px(14.0))
             .bg(surface_bg)
             .flex()
             .flex_col()
             .justify_between()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, _cx| {
                 if ev.keystroke.key == "escape" {
                     this.hide();
@@ -875,6 +901,7 @@ impl Render for TrayMenuView {
                                         this.runtime.request_webdav_upload();
                                     }
                                     this.hide();
+                                    let _ = this.tray_tx.send(TrayCommand::OpenDataSettings);
                                 }),
                             ))
                             .child(footer_icon_btn(

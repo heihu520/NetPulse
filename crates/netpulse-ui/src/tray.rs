@@ -45,6 +45,7 @@ pub enum TrayCommand {
     OpenOverview,
     OpenHistory,
     OpenSettings,
+    OpenDataSettings,
     /// Right-click on system tray icon -> open Argus-style quick monitor panel.
     ShowTrayMenu {
         screen_x: i32,

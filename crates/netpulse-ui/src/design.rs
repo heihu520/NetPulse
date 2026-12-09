@@ -204,6 +204,11 @@ impl DesignTokens {
         let dark = resolve_dark_mode(s.display.theme, false);
         let backdrop_active = crate::system_integration::supports_system_backdrop()
             && s.display.window_backdrop != WindowBackdropMode::Solid;
+        let uses_custom_acrylic = backdrop_active
+            && matches!(
+                (s.display.window_backdrop, dark),
+                (WindowBackdropMode::Acrylic, _) | (WindowBackdropMode::Auto, true)
+            );
         let t = (s.display.window_glass_transparency.min(100) as f32) / 100.0;
         let p = if dark {
             &s.display.dark_palette
@@ -211,31 +216,39 @@ impl DesignTokens {
             &s.display.light_palette
         };
         if dark {
-            // Smooth full-range 0%..100% obsidian glass curve matching Light Mode's wide dynamic range:
-            // 0% = near-solid dark (#12151B 94% + #222834 92% cards),
-            // 60% = balanced Argus obsidian glass (25% page veil + 46% smoked-glass cards),
-            // 100% = maximum raw native Dark Acrylic / Mica (0% page veil + 14% crystal-dark cards).
+            // When CustomAcrylic is active, SetWindowCompositionAttribute's GradientColor directly
+            // supplies the smooth 0%..100% obsidian blur veil (down to alpha=1 crystal glass!), so
+            // page_bg_rgba stays 0x00000000 and cards gently fade from smoked slate to thin crystal.
             let page_bg_rgba = if !backdrop_active {
                 0x13161BFF
-            } else if t >= 0.99 {
+            } else if uses_custom_acrylic || t >= 0.99 {
                 0x00000000
             } else {
                 with_alpha(0x12151B, (1.0 - t).powf(1.45) * 0.94)
             };
             let bar_bg_rgba = if !backdrop_active {
                 0x0F1216FF
+            } else if uses_custom_acrylic {
+                with_alpha(0x000000, (1.0 - t) * 0.28 + 0.04)
             } else {
                 with_alpha(0x0C0F14, (1.0 - t).powf(1.30) * 0.86 + 0.06)
             };
-            let card_alpha = (0.92 - 0.78 * t).clamp(0.14, 0.92);
             let card_bg_rgba = if !backdrop_active {
                 0x1B1F26FF
+            } else if uses_custom_acrylic {
+                let a = (0.58 - 0.50 * t).clamp(0.06, 0.58);
+                with_alpha(0x1A202B, a)
             } else {
+                let card_alpha = (0.92 - 0.78 * t).clamp(0.14, 0.92);
                 with_alpha(0x222834, card_alpha)
             };
             let surface_subtle_rgba = if !backdrop_active {
                 0x222730FF
+            } else if uses_custom_acrylic {
+                let a = (0.64 - 0.50 * t).clamp(0.10, 0.64);
+                with_alpha(0x242C3B, a)
             } else {
+                let card_alpha = (0.92 - 0.78 * t).clamp(0.14, 0.92);
                 with_alpha(0x2B3342, (card_alpha + 0.08).clamp(0.18, 0.94))
             };
             // Popups match the main window's exact backdrop canvas so blur/Mica stays 1:1 consistent.
@@ -272,19 +285,25 @@ impl DesignTokens {
         } else {
             let page_bg_rgba = if !backdrop_active {
                 0xF3F5F8FF
-            } else if t >= 0.5 {
+            } else if uses_custom_acrylic || t >= 0.5 {
                 0x00000000
             } else {
                 with_alpha(0xF3F5F8, ((0.5 - t) / 0.5) * 0.90)
             };
             let bar_bg_rgba = if !backdrop_active {
                 0xECEFEFFF
+            } else if uses_custom_acrylic {
+                with_alpha(0xFFFFFF, (0.45 - 0.39 * t).clamp(0.05, 0.45))
             } else if t >= 0.5 {
                 with_alpha(0xFFFFFF, 0.18 - ((t - 0.5) / 0.5) * 0.13)
             } else {
                 with_alpha(0xFFFFFF, 0.18 + ((0.5 - t) / 0.5) * 0.72)
             };
-            let card_alpha = (0.96 - 0.80 * t).clamp(0.16, 0.96);
+            let card_alpha = if uses_custom_acrylic {
+                (0.84 - 0.72 * t).clamp(0.10, 0.84)
+            } else {
+                (0.96 - 0.80 * t).clamp(0.16, 0.96)
+            };
             let card_bg_rgba = if !backdrop_active {
                 0xFFFFFFFF
             } else {
@@ -1217,6 +1236,7 @@ pub fn argus_overview_strip_card(
 }
 
 /// Continuous slider with track, fill bar, and crisp - / + fine step controls.
+#[allow(dead_code)]
 pub fn fluent_slider(
     id_base: &'static str,
     ratio: f32,

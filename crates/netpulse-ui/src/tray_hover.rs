@@ -26,7 +26,7 @@ pub const HOVER_HEIGHT_DIP: f32 = 196.0;
 pub struct TrayHoverView {
     runtime: Arc<AppRuntime>,
     hwnd: Option<isize>,
-    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode, u8)>,
     visible: bool,
 }
 
@@ -49,7 +49,11 @@ impl TrayHoverView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                resolve_popup_backdrop(
+                    settings.display.window_backdrop,
+                    tokens.dark,
+                    settings.display.window_glass_transparency,
+                ),
             );
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
@@ -84,7 +88,11 @@ impl TrayHoverView {
         Self {
             runtime,
             hwnd: raw_hwnd,
-            last_applied_backdrop: Some((tokens.dark, settings.display.window_backdrop)),
+            last_applied_backdrop: Some((
+                tokens.dark,
+                settings.display.window_backdrop,
+                settings.display.window_glass_transparency,
+            )),
             visible: true,
         }
     }
@@ -107,7 +115,11 @@ impl TrayHoverView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                resolve_popup_backdrop(
+                    settings.display.window_backdrop,
+                    tokens.dark,
+                    settings.display.window_glass_transparency,
+                ),
             );
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
@@ -125,13 +137,21 @@ impl Render for TrayHoverView {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        let desired_backdrop = (
+            tokens.dark,
+            settings.display.window_backdrop,
+            settings.display.window_glass_transparency,
+        );
         if self.last_applied_backdrop != Some(desired_backdrop) {
             if let Some(raw) = self.hwnd {
                 apply_window_backdrop(
                     HWND(raw as *mut _),
                     tokens.dark,
-                    resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                    resolve_popup_backdrop(
+                        settings.display.window_backdrop,
+                        tokens.dark,
+                        settings.display.window_glass_transparency,
+                    ),
                 );
             }
             self.last_applied_backdrop = Some(desired_backdrop);

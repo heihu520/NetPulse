@@ -5,6 +5,8 @@
 
 #![cfg(windows)]
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,12 +19,12 @@ use netpulse_core::{
 
 use crate::design::{
     CTRL_RADIUS, DesignTokens, anchor_label_zh, argus_setting_block, argus_setting_card,
-    fluent_button, fluent_slider, flyout_trigger_label_zh, nic_mode_label_zh, retention_label_zh,
+    fluent_button, flyout_trigger_label_zh, nic_mode_label_zh, retention_label_zh,
     scale_mode_label_zh, section_card, seg_item, segmented_group, setting_row, speed_unit_label_zh,
     svg_icon, taskbar_style_label_zh, temp_unit_label_zh, theme_label_zh, toggle_switch,
     touch_guard_label_zh, tray_icon_style_label_zh,
 };
-use crate::main_window::{NetPulseWindow, WebDavField};
+use crate::main_window::{ActiveSliderDrag, NetPulseWindow, WebDavField};
 use crate::runtime::LiveTelemetry;
 use crate::system_integration::set_autostart;
 
@@ -204,12 +206,16 @@ pub fn render_settings_page(
     }
 
     let body: AnyElement = match this.settings_tab {
-        SettingsTab::Display => render_tab_display(settings, tokens, cx).into_any_element(),
+        SettingsTab::Display => render_tab_display(this, settings, tokens, cx).into_any_element(),
         SettingsTab::Appearance => {
             render_tab_appearance(this, settings, tokens, cx).into_any_element()
         }
-        SettingsTab::Taskbar => render_tab_taskbar(settings, live, tokens, cx).into_any_element(),
-        SettingsTab::Monitoring => render_tab_monitoring(settings, tokens, cx).into_any_element(),
+        SettingsTab::Taskbar => {
+            render_tab_taskbar(this, settings, live, tokens, cx).into_any_element()
+        }
+        SettingsTab::Monitoring => {
+            render_tab_monitoring(this, settings, tokens, cx).into_any_element()
+        }
         SettingsTab::Data => render_tab_data(this, settings, tokens, cx).into_any_element(),
         SettingsTab::System => render_tab_system(this, settings, tokens, cx).into_any_element(),
     };
@@ -855,7 +861,192 @@ fn preview_net_line(
         )
 }
 
+/// Interactive Fluent slider supporting direct track click, smooth continuous mouse drag,
+/// fine − / + stepping, and 120Hz silky thumb + fill easing animation.
+#[allow(clippy::too_many_arguments)]
+fn draggable_slider(
+    this: &NetPulseWindow,
+    id_base: &'static str,
+    target_ratio: f32,
+    value_text: String,
+    tokens: &DesignTokens,
+    on_dec: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_ratio: impl Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>) + 'static,
+    cx: &mut Context<NetPulseWindow>,
+) -> Div {
+    const TRACK_W: f32 = 152.0;
+    let clamped = target_ratio.clamp(0.0, 1.0);
+    this.slider_targets.borrow_mut().insert(id_base, clamped);
+    let visual = this
+        .slider_visual
+        .get(id_base)
+        .copied()
+        .unwrap_or(clamped)
+        .clamp(0.0, 1.0);
+    let is_dragging = this.slider_drag.as_ref().is_some_and(|d| d.id == id_base);
+
+    let track_bg = if tokens.dark { 0xFFFFFF1C } else { 0x00000018 };
+    let knob_sz = if is_dragging { 16.5 } else { 13.5 };
+    let fill_w = (visual * TRACK_W).clamp(0.0, TRACK_W);
+    let knob_left = (visual * (TRACK_W - knob_sz)).clamp(0.0, TRACK_W - knob_sz);
+    let knob_top = (24.0 - knob_sz) * 0.5;
+    let halo_rgba = ((tokens.accent & 0x00FF_FFFF) << 8) | 0x52;
+
+    let bounds_rc = Rc::clone(&this.slider_bounds);
+    let on_ratio_rc: Rc<dyn Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>)> =
+        Rc::new(on_ratio);
+
+    let thumb_shadows = if is_dragging {
+        vec![
+            BoxShadow {
+                color: rgba(halo_rgba).into(),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(8.0),
+                spread_radius: px(2.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.22),
+                offset: point(px(0.0), px(1.5)),
+                blur_radius: px(4.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    } else {
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if tokens.dark { 0.32 } else { 0.16 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(3.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id((id_base, 1usize))
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgba(tokens.surface_subtle_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(on_dec)
+                .child("−"),
+        )
+        .child(
+            div()
+                .id((id_base, 3usize))
+                .w(px(TRACK_W))
+                .h(px(24.0))
+                .relative()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                        let b = this.slider_bounds.borrow().get(id_base).copied();
+                        let (left, width) = match b {
+                            Some(bounds) if f32::from(bounds.size.width) > 1.0 => {
+                                (f32::from(bounds.origin.x), f32::from(bounds.size.width))
+                            }
+                            _ => return,
+                        };
+                        let ratio = ((f32::from(ev.position.x) - left) / width).clamp(0.0, 1.0);
+                        (on_ratio_rc)(ratio, this, cx);
+                        this.slider_drag = Some(ActiveSliderDrag {
+                            id: id_base,
+                            track_left: left,
+                            track_width: width,
+                            on_ratio: Rc::clone(&on_ratio_rc),
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(rgba(track_bg))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(fill_w))
+                                .rounded_full()
+                                .bg(rgb(tokens.accent)),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(knob_left))
+                        .top(px(knob_top))
+                        .w(px(knob_sz))
+                        .h(px(knob_sz))
+                        .rounded_full()
+                        .bg(rgb(0xFFFFFF))
+                        .border_2()
+                        .border_color(rgb(tokens.accent))
+                        .shadow(thumb_shadows),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _window, _cx| {
+                            bounds_rc.borrow_mut().insert(id_base, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+        )
+        .child(
+            div()
+                .id((id_base, 2usize))
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgba(tokens.surface_subtle_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(on_inc)
+                .child("+"),
+        )
+        .child(
+            div()
+                .min_w(px(86.0))
+                .whitespace_nowrap()
+                .text_right()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tokens.text_secondary))
+                .child(value_text),
+        )
+}
+
 fn render_tab_display(
+    this: &NetPulseWindow,
     settings: &NetPulseSettings,
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
@@ -1027,7 +1218,8 @@ fn render_tab_display(
             IconName::Gauge,
             "今日流量进度条预算上限",
             "左侧「今日流量」模块进度条对应的每日参考总量（2 ~ 100 GB）",
-            fluent_slider(
+            draggable_slider(
+                this,
                 "sl-daily-budget",
                 (settings.monitoring.daily_traffic_budget_gb - 2.0) / 98.0,
                 format!("{:.0} GB", settings.monitoring.daily_traffic_budget_gb),
@@ -1046,6 +1238,14 @@ fn render_tab_display(
                     });
                     cx.notify();
                 }),
+                |ratio, this, cx| {
+                    let val = (2.0 + (ratio * 49.0).round() * 2.0).clamp(2.0, 100.0);
+                    this.runtime.update_settings(|s| {
+                        s.monitoring.daily_traffic_budget_gb = val;
+                    });
+                    cx.notify();
+                },
+                cx,
             ),
             tokens,
         ))
@@ -1106,105 +1306,41 @@ fn render_tab_appearance(
     } else {
         "高通透"
     };
-    let track_empty = if tokens.dark { 0xFFFFFF18 } else { 0x00000014 };
-    let mut step_bars = div()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
-        .h(px(20.0));
-    for step_idx in 0u8..=10u8 {
-        let target_val = step_idx * 10;
-        let filled = cur_trans >= target_val && (target_val > 0 || cur_trans == 0);
-        step_bars = step_bars.child(
-            div()
-                .id(("app-glass-step", step_idx as usize))
-                .w(px(12.0))
-                .h(px(if target_val == cur_trans { 14.0 } else { 8.0 }))
-                .rounded(px(3.0))
-                .bg(if filled {
-                    rgb(tokens.accent)
-                } else {
-                    rgba(track_empty)
-                })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.window_glass_transparency = target_val;
-                        if s.display.window_backdrop == WindowBackdropMode::Solid && target_val > 0
-                        {
-                            s.display.window_backdrop = WindowBackdropMode::Auto;
-                        }
-                    });
-                    cx.notify();
-                })),
-        );
-    }
-    let glass_slider = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .id("app-glass-dec")
-                .w(px(24.0))
-                .h(px(24.0))
-                .rounded(px(6.0))
-                .bg(rgba(tokens.surface_subtle_rgba))
-                .border_1()
-                .border_color(rgba(tokens.border_subtle_rgba))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(rgb(tokens.text_primary))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.window_glass_transparency =
-                            s.display.window_glass_transparency.saturating_sub(5);
-                    });
-                    cx.notify();
-                }))
-                .child("−"),
-        )
-        .child(step_bars)
-        .child(
-            div()
-                .id("app-glass-inc")
-                .w(px(24.0))
-                .h(px(24.0))
-                .rounded(px(6.0))
-                .bg(rgba(tokens.surface_subtle_rgba))
-                .border_1()
-                .border_color(rgba(tokens.border_subtle_rgba))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(rgb(tokens.text_primary))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.window_glass_transparency =
-                            (s.display.window_glass_transparency.saturating_add(5)).min(100);
-                        if s.display.window_backdrop == WindowBackdropMode::Solid {
-                            s.display.window_backdrop = WindowBackdropMode::Auto;
-                        }
-                    });
-                    cx.notify();
-                }))
-                .child("+"),
-        )
-        .child(
-            div()
-                .min_w(px(86.0))
-                .whitespace_nowrap()
-                .text_right()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(tokens.text_secondary))
-                .child(format!("{cur_trans}% · {trans_hint}")),
-        );
+    let glass_slider = draggable_slider(
+        this,
+        "sl-window-glass",
+        cur_trans as f32 / 100.0,
+        format!("{cur_trans}% · {trans_hint}"),
+        tokens,
+        cx.listener(|this, _, _, cx| {
+            this.runtime.update_settings(|s| {
+                s.display.window_glass_transparency =
+                    s.display.window_glass_transparency.saturating_sub(5);
+            });
+            cx.notify();
+        }),
+        cx.listener(|this, _, _, cx| {
+            this.runtime.update_settings(|s| {
+                s.display.window_glass_transparency =
+                    (s.display.window_glass_transparency.saturating_add(5)).min(100);
+                if s.display.window_backdrop == WindowBackdropMode::Solid {
+                    s.display.window_backdrop = WindowBackdropMode::Auto;
+                }
+            });
+            cx.notify();
+        }),
+        |ratio, this, cx| {
+            let val = (ratio * 100.0).round().clamp(0.0, 100.0) as u8;
+            this.runtime.update_settings(|s| {
+                s.display.window_glass_transparency = val;
+                if s.display.window_backdrop == WindowBackdropMode::Solid && val > 0 {
+                    s.display.window_backdrop = WindowBackdropMode::Auto;
+                }
+            });
+            cx.notify();
+        },
+        cx,
+    );
 
     // 10 Visual Theme Preview Cards in 2 balanced equal-width rows of 5 (zero right-edge whitespace)
     let mut style_grid = div().w_full().flex().flex_col().gap(px(8.0));
@@ -1617,7 +1753,7 @@ fn render_tab_appearance(
         .child(argus_setting_card(
             IconName::Eye,
             "高斯模糊与玻璃通透度",
-            "点击刻度或 − / + 实时调节主窗口、卡片与浮窗的玻璃透明度（默认 60%）",
+            "支持鼠标直接拖动滑块、点击进度条或 − / + 实时调节主窗口、卡片与浮窗透明度（默认 60%）",
             glass_slider,
             tokens,
         ))
@@ -1795,7 +1931,8 @@ fn render_tab_appearance(
                 IconName::Type,
                 "数值基准字号",
                 "指标数值字号（推荐 13.0 ~ 14.0 DIP，清晰易读且不拥挤）",
-                fluent_slider(
+                draggable_slider(
+                    this,
                     "sl-fontsize",
                     (settings.display.font_size_dip - 12.5) / 2.0,
                     format!("{:.1} DIP", settings.display.font_size_dip),
@@ -1814,6 +1951,14 @@ fn render_tab_appearance(
                         });
                         cx.notify();
                     }),
+                    |ratio, this, cx| {
+                        let val = (12.5 + (ratio * 4.0).round() * 0.5).clamp(12.5, 14.5);
+                        this.runtime.update_settings(|s| {
+                            s.display.font_size_dip = val;
+                        });
+                        cx.notify();
+                    },
+                    cx,
                 ),
                 tokens,
             ))
@@ -1821,7 +1966,8 @@ fn render_tab_appearance(
                 IconName::PanelBottom,
                 "硬件模块等宽尺寸",
                 "CPU / 内存 / GPU / 温度等同类硬件模块的统一槽位宽度（默认 44 DIP）",
-                fluent_slider(
+                draggable_slider(
+                    this,
                     "sl-modw",
                     (settings.display.module_width_dip - 38.0) / 22.0,
                     format!("{:.0} DIP", settings.display.module_width_dip),
@@ -1840,6 +1986,14 @@ fn render_tab_appearance(
                         });
                         cx.notify();
                     }),
+                    |ratio, this, cx| {
+                        let val = (38.0 + (ratio * 22.0).round()).clamp(38.0, 60.0);
+                        this.runtime.update_settings(|s| {
+                            s.display.module_width_dip = val;
+                        });
+                        cx.notify();
+                    },
+                    cx,
                 ),
                 tokens,
             ))
@@ -1847,7 +2001,8 @@ fn render_tab_appearance(
                 IconName::PanelBottom,
                 "模块间距",
                 "相邻监控模块之间的视觉留白（默认 7 DIP）",
-                fluent_slider(
+                draggable_slider(
+                    this,
                     "sl-gap",
                     (settings.display.module_gap_dip - 3.0) / 11.0,
                     format!("{:.0} DIP", settings.display.module_gap_dip),
@@ -1866,6 +2021,14 @@ fn render_tab_appearance(
                         });
                         cx.notify();
                     }),
+                    |ratio, this, cx| {
+                        let val = (3.0 + (ratio * 11.0).round()).clamp(3.0, 14.0);
+                        this.runtime.update_settings(|s| {
+                            s.display.module_gap_dip = val;
+                        });
+                        cx.notify();
+                    },
+                    cx,
                 ),
                 tokens,
             ))
@@ -1873,7 +2036,8 @@ fn render_tab_appearance(
                 IconName::Gauge,
                 "状态图形宽度",
                 "底部弧形/刻度/进度条/趋势曲线统一横向宽度（默认 35 DIP）",
-                fluent_slider(
+                draggable_slider(
+                    this,
                     "sl-hwbar",
                     (settings.display.hw_bar_width_dip - 30.0) / 12.0,
                     format!("{:.0} DIP", settings.display.hw_bar_width_dip),
@@ -1892,6 +2056,14 @@ fn render_tab_appearance(
                         });
                         cx.notify();
                     }),
+                    |ratio, this, cx| {
+                        let val = (30.0 + (ratio * 12.0).round()).clamp(30.0, 42.0);
+                        this.runtime.update_settings(|s| {
+                            s.display.hw_bar_width_dip = val;
+                        });
+                        cx.notify();
+                    },
+                    cx,
                 ),
                 tokens,
             ))
@@ -1899,7 +2071,8 @@ fn render_tab_appearance(
                 IconName::Contrast,
                 "独立底板透明度",
                 "0% 为完全透明融入原生任务栏毛玻璃（推荐）",
-                fluent_slider(
+                draggable_slider(
+                    this,
                     "sl-opacity",
                     settings.display.acrylic_opacity / 0.6,
                     format!("{:.0}%", settings.display.acrylic_opacity * 100.0),
@@ -1918,6 +2091,14 @@ fn render_tab_appearance(
                         });
                         cx.notify();
                     }),
+                    |ratio, this, cx| {
+                        let val = ((ratio * 12.0).round() * 0.05).clamp(0.0, 0.6);
+                        this.runtime.update_settings(|s| {
+                            s.display.acrylic_opacity = val;
+                        });
+                        cx.notify();
+                    },
+                    cx,
                 ),
                 tokens,
             ));
@@ -1927,6 +2108,7 @@ fn render_tab_appearance(
 }
 
 fn render_tab_taskbar(
+    this: &NetPulseWindow,
     settings: &NetPulseSettings,
     live: &LiveTelemetry,
     tokens: &DesignTokens,
@@ -2282,7 +2464,8 @@ fn render_tab_taskbar(
             IconName::ArrowUpDown,
             "水平位置微调",
             "左右精细调整任务栏停靠偏移（-200 ~ +200 DIP）",
-            fluent_slider(
+            draggable_slider(
+                this,
                 "sl-offset",
                 ((settings.taskbar.offset_x_dip + 200) as f32) / 400.0,
                 format!("{} DIP", settings.taskbar.offset_x_dip),
@@ -2299,6 +2482,14 @@ fn render_tab_taskbar(
                     });
                     cx.notify();
                 }),
+                |ratio, this, cx| {
+                    let val = (-200.0 + (ratio * 100.0).round() * 4.0).clamp(-200.0, 200.0) as i32;
+                    this.runtime.update_settings(|s| {
+                        s.taskbar.offset_x_dip = val;
+                    });
+                    cx.notify();
+                },
+                cx,
             ),
             tokens,
         ))
@@ -2637,6 +2828,7 @@ fn render_tray_live_preview_card(
 }
 
 fn render_tab_monitoring(
+    this: &NetPulseWindow,
     settings: &NetPulseSettings,
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
@@ -2880,7 +3072,8 @@ fn render_tab_monitoring(
             IconName::Cpu,
             "CPU / 内存告警阈值（偏高 / 严重）",
             "严重告警阈值自动按偏高阈值 +15% 递进",
-            fluent_slider(
+            draggable_slider(
+                this,
                 "sl-th-cpu",
                 (settings.thresholds.cpu_pct.warn - 50.0) / 40.0,
                 format!(
@@ -2908,6 +3101,17 @@ fn render_tab_monitoring(
                     });
                     cx.notify();
                 }),
+                |ratio, this, cx| {
+                    let w = (50.0 + (ratio * 40.0).round()).clamp(50.0, 90.0);
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.cpu_pct.warn = w;
+                        s.thresholds.cpu_pct.critical = (w + 15.0).clamp(65.0, 99.0);
+                        s.thresholds.memory_pct.warn = w;
+                        s.thresholds.memory_pct.critical = (w + 12.0).clamp(65.0, 99.0);
+                    });
+                    cx.notify();
+                },
+                cx,
             ),
             tokens,
         ))
@@ -2915,7 +3119,8 @@ fn render_tab_monitoring(
             IconName::Zap,
             "CPU 温度告警阈值（偏高 / 严重）",
             "温度持续超标时任务栏温度模块同步亮起琥珀/红色",
-            fluent_slider(
+            draggable_slider(
+                this,
                 "sl-th-temp",
                 (settings.thresholds.cpu_temp_c.warn - 55.0) / 35.0,
                 format!(
@@ -2939,6 +3144,15 @@ fn render_tab_monitoring(
                     });
                     cx.notify();
                 }),
+                |ratio, this, cx| {
+                    let w = (55.0 + (ratio * 35.0).round()).clamp(55.0, 90.0);
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.cpu_temp_c.warn = w;
+                        s.thresholds.cpu_temp_c.critical = (w + 12.0).clamp(68.0, 100.0);
+                    });
+                    cx.notify();
+                },
+                cx,
             ),
             tokens,
         ))

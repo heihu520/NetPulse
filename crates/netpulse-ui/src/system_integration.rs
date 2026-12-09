@@ -10,8 +10,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
-    DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE,
+    DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow, WM_SETICON,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
     PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
@@ -38,7 +38,7 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCSTR, PCWSTR, w};
 
 use netpulse_core::{ThemeMode, WindowBackdropMode};
 
@@ -177,36 +177,113 @@ pub fn supports_system_backdrop() -> bool {
 /// Native Windows 11 22H2+ DWM system backdrop material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropKind {
-    /// Disable DWM system backdrop (`DWMSBT_NONE`) for pure solid surface.
+    /// Disable all blur (`DWMSBT_NONE` + `ACCENT_DISABLED`) for pure solid surface.
     None,
-    /// Standard Mica (`DWMSBT_MAINWINDOW`): refined wallpaper-tinted obsidian/frost.
-    MicaBase,
-    /// Mica Alt (`DWMSBT_TABBEDWINDOW`): richer luminous desktop-wallpaper tinting
+    /// Mica Alt (`DWMSBT_TABBEDWINDOW`): luminous desktop-wallpaper tinting
     /// that stays airy and colorful even when placed over pure white windows.
     MicaAlt,
-    /// Transient Acrylic (`DWMSBT_TRANSIENTWINDOW`): real-time Gaussian blur of live windows behind.
-    Acrylic,
+    /// True variable-alpha real-time Gaussian Acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`),
+    /// allowing smooth 0%..100% transparency all the way down to crystal-clear glass (`alpha=1`).
+    CustomAcrylic { r: u8, g: u8, b: u8, alpha: u8 },
 }
 
-pub const fn resolve_main_backdrop(mode: WindowBackdropMode, dark: bool) -> BackdropKind {
+pub fn resolve_main_backdrop(
+    mode: WindowBackdropMode,
+    dark: bool,
+    transparency: u8,
+) -> BackdropKind {
+    let t = (transparency.min(100) as f32) / 100.0;
+    let acrylic_alpha = ((1.0 - t).powf(1.30) * 228.0).round().clamp(1.0, 230.0) as u8;
     match mode {
         WindowBackdropMode::Auto => {
             if dark {
-                BackdropKind::MicaBase
+                BackdropKind::CustomAcrylic {
+                    r: 0x0E,
+                    g: 0x12,
+                    b: 0x19,
+                    alpha: acrylic_alpha,
+                }
             } else {
                 BackdropKind::MicaAlt
             }
         }
         WindowBackdropMode::MicaAlt => BackdropKind::MicaAlt,
-        WindowBackdropMode::Acrylic => BackdropKind::Acrylic,
+        WindowBackdropMode::Acrylic => {
+            if dark {
+                BackdropKind::CustomAcrylic {
+                    r: 0x0E,
+                    g: 0x12,
+                    b: 0x19,
+                    alpha: acrylic_alpha,
+                }
+            } else {
+                BackdropKind::CustomAcrylic {
+                    r: 0xF4,
+                    g: 0xF7,
+                    b: 0xFC,
+                    alpha: acrylic_alpha,
+                }
+            }
+        }
         WindowBackdropMode::Solid => BackdropKind::None,
     }
 }
 
 /// Popup windows (traffic flyout, tray quick panel, tray hover card) follow the exact same
 /// backdrop material as the main window so their blur/Mica look is 100% consistent.
-pub const fn resolve_popup_backdrop(mode: WindowBackdropMode, dark: bool) -> BackdropKind {
-    resolve_main_backdrop(mode, dark)
+pub fn resolve_popup_backdrop(
+    mode: WindowBackdropMode,
+    dark: bool,
+    transparency: u8,
+) -> BackdropKind {
+    resolve_main_backdrop(mode, dark, transparency)
+}
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut core::ffi::c_void,
+    cb_data: usize,
+}
+
+unsafe fn set_window_composition_accent(hwnd: HWND, state: u32, r: u8, g: u8, b: u8, alpha: u8) {
+    unsafe {
+        type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+        let Ok(user32) = GetModuleHandleA(PCSTR::from_raw(c"user32.dll".as_ptr().cast())) else {
+            return;
+        };
+        let Some(raw_fn) = GetProcAddress(
+            user32,
+            PCSTR::from_raw(c"SetWindowCompositionAttribute".as_ptr().cast()),
+        ) else {
+            return;
+        };
+        let set_wca: SetWcaFn = std::mem::transmute(raw_fn);
+        let a = if state == 4 { alpha.max(1) } else { alpha };
+        let mut policy = AccentPolicy {
+            accent_state: state,
+            accent_flags: if state == 4 { 0 } else { 2 },
+            gradient_color: (r as u32)
+                | ((g as u32) << 8)
+                | ((b as u32) << 16)
+                | ((a as u32) << 24),
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: 0x13,
+            pv_data: (&mut policy as *mut AccentPolicy).cast(),
+            cb_data: std::mem::size_of::<AccentPolicy>(),
+        };
+        let _ = set_wca(hwnd, &mut data);
+    }
 }
 
 /// Applies Windows 11 rounded corners, immersive dark mode titlebar, and native
@@ -232,18 +309,32 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, kind: BackdropKind) {
         // DWMWA_SYSTEMBACKDROP_TYPE paints full-window Mica/Acrylic natively, and extending the
         // non-client frame causes Windows DWM to double-draw its own ─ □ × caption glyphs on top
         // of our custom WindowControlArea icons.
-        let backdrop: DWM_SYSTEMBACKDROP_TYPE = match kind {
-            BackdropKind::None => DWMSBT_NONE,
-            BackdropKind::MicaBase => DWMSBT_MAINWINDOW,
-            BackdropKind::MicaAlt => DWMSBT_TABBEDWINDOW,
-            BackdropKind::Acrylic => DWMSBT_TRANSIENTWINDOW,
-        };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
-        );
+        match kind {
+            BackdropKind::CustomAcrylic { r, g, b, alpha } => {
+                let none: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                );
+                set_window_composition_accent(hwnd, 4, r, g, b, alpha);
+            }
+            BackdropKind::None | BackdropKind::MicaAlt => {
+                set_window_composition_accent(hwnd, 0, 0, 0, 0, 0);
+                let backdrop: DWM_SYSTEMBACKDROP_TYPE = match kind {
+                    BackdropKind::None => DWMSBT_NONE,
+                    BackdropKind::MicaAlt => DWMSBT_TABBEDWINDOW,
+                    BackdropKind::CustomAcrylic { .. } => DWMSBT_TRANSIENTWINDOW,
+                };
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                );
+            }
+        }
     }
 }
 

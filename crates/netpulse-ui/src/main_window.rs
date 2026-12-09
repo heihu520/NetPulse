@@ -5,6 +5,9 @@
 
 #![cfg(windows)]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
@@ -225,11 +228,23 @@ impl UiAnimState {
     }
 }
 
+/// Active mouse drag state for any interactive draggable slider in Settings.
+pub struct ActiveSliderDrag {
+    pub id: &'static str,
+    pub track_left: f32,
+    pub track_width: f32,
+    pub on_ratio: Rc<dyn Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>)>,
+}
+
 pub struct NetPulseWindow {
     pub runtime: Arc<AppRuntime>,
     pub ui_anim: UiAnimState,
+    pub slider_drag: Option<ActiveSliderDrag>,
+    pub slider_visual: HashMap<&'static str, f32>,
+    pub slider_targets: Rc<RefCell<HashMap<&'static str, f32>>>,
+    pub slider_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     hwnd: Option<isize>,
-    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode, u8)>,
     pub page: NavPage,
     pub settings_tab: SettingsTab,
     pub history_range: HistoryRange,
@@ -262,11 +277,12 @@ impl NetPulseWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (initial_dark, initial_backdrop) = {
+        let (initial_dark, initial_backdrop, initial_trans) = {
             let s = runtime.settings_snapshot();
             (
                 resolve_dark_mode(s.display.theme, false),
                 s.display.window_backdrop,
+                s.display.window_glass_transparency,
             )
         };
         gpui_kit::component::Theme::change(
@@ -288,7 +304,7 @@ impl NetPulseWindow {
             apply_window_backdrop(
                 hwnd,
                 initial_dark,
-                resolve_main_backdrop(initial_backdrop, initial_dark),
+                resolve_main_backdrop(initial_backdrop, initial_dark, initial_trans),
             );
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
@@ -316,8 +332,12 @@ impl NetPulseWindow {
         let view = Self {
             runtime,
             ui_anim: UiAnimState::default(),
+            slider_drag: None,
+            slider_visual: HashMap::new(),
+            slider_targets: Rc::new(RefCell::new(HashMap::new())),
+            slider_bounds: Rc::new(RefCell::new(HashMap::new())),
             hwnd: raw_hwnd,
-            last_applied_backdrop: Some((initial_dark, initial_backdrop)),
+            last_applied_backdrop: Some((initial_dark, initial_backdrop, initial_trans)),
             page: NavPage::Overview,
             settings_tab: SettingsTab::Display,
             history_range: HistoryRange::Today,
@@ -373,6 +393,13 @@ impl NetPulseWindow {
                             }
                             TrayCommand::OpenSettings => {
                                 this.page = NavPage::Settings;
+                                this.reveal_window(cx);
+                            }
+                            TrayCommand::OpenDataSettings => {
+                                this.page = NavPage::Settings;
+                                this.settings_tab = SettingsTab::Data;
+                                this.status_toast =
+                                    Some("已立即保存历史数据，进入数据与云同步管理".into());
                                 this.reveal_window(cx);
                             }
                             TrayCommand::ShowTrayMenu { screen_x, screen_y } => {
@@ -540,9 +567,27 @@ impl NetPulseWindow {
                         need_notify = true;
                     }
 
-                    // Advance 120Hz smooth easing on Overview/Hardware/Network pages
+                    // Advance 120Hz smooth easing on Overview/Hardware/Network pages & Settings sliders
                     let live_snap = this.runtime.live_snapshot();
-                    let still_moving = this.ui_anim.step(&live_snap, dt);
+                    let mut still_moving = this.ui_anim.step(&live_snap, dt);
+                    {
+                        let targets = this.slider_targets.borrow();
+                        let alpha = 1.0 - (-dt * 24.0).exp();
+                        for (&id, &target) in targets.iter() {
+                            let cur = this.slider_visual.entry(id).or_insert(target);
+                            let diff = target - *cur;
+                            if diff.abs() > 0.0008 {
+                                *cur += diff * alpha;
+                                still_moving = true;
+                            } else if *cur != target {
+                                *cur = target;
+                                still_moving = true;
+                            }
+                        }
+                    }
+                    if this.slider_drag.is_some() {
+                        still_moving = true;
+                    }
                     if still_moving {
                         need_notify = true;
                     }
@@ -2031,17 +2076,25 @@ impl Render for NetPulseWindow {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        // Update DWM backdrop & GPUI ThemeMode immediately when theme or backdrop material changes
-        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        // Update DWM / AccentPolicy backdrop immediately when theme, material, or transparency changes
+        let desired_backdrop = (
+            tokens.dark,
+            settings.display.window_backdrop,
+            settings.display.window_glass_transparency,
+        );
         if self.last_applied_backdrop != Some(desired_backdrop) {
             if let Some(raw) = self.hwnd {
                 apply_window_backdrop(
                     HWND(raw as *mut _),
                     tokens.dark,
-                    resolve_main_backdrop(settings.display.window_backdrop, tokens.dark),
+                    resolve_main_backdrop(
+                        settings.display.window_backdrop,
+                        tokens.dark,
+                        settings.display.window_glass_transparency,
+                    ),
                 );
             }
-            if self.last_applied_backdrop.map(|(d, _)| d) != Some(tokens.dark) {
+            if self.last_applied_backdrop.map(|(d, _, _)| d) != Some(tokens.dark) {
                 gpui_kit::component::Theme::change(
                     if tokens.dark {
                         gpui_kit::component::ThemeMode::Dark
@@ -2106,6 +2159,29 @@ impl Render for NetPulseWindow {
             .flex_col()
             .bg(rgba(tokens.page_bg_rgba))
             .text_color(rgb(tokens.text_primary))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                let drag_info = this
+                    .slider_drag
+                    .as_ref()
+                    .map(|d| (d.track_left, d.track_width, Rc::clone(&d.on_ratio)));
+                if let Some((left, width, on_ratio)) = drag_info {
+                    if ev.pressed_button == Some(MouseButton::Left) && width > 1.0 {
+                        let ratio = ((f32::from(ev.position.x) - left) / width).clamp(0.0, 1.0);
+                        on_ratio(ratio, this, cx);
+                    } else {
+                        this.slider_drag = None;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _window, cx| {
+                    if this.slider_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
                 let Some(field) = this.active_webdav_field else {
                     return;
