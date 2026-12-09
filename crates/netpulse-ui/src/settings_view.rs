@@ -24,7 +24,7 @@ use crate::design::{
     svg_icon, taskbar_style_label_zh, temp_unit_label_zh, theme_label_zh, toggle_switch,
     touch_guard_label_zh, tray_icon_style_label_zh,
 };
-use crate::main_window::{ActiveSliderDrag, NetPulseWindow, WebDavField};
+use crate::main_window::{ActiveSliderDrag, ModuleDragState, NetPulseWindow, WebDavField};
 use crate::runtime::LiveTelemetry;
 use crate::system_integration::set_autostart;
 
@@ -1418,7 +1418,12 @@ fn render_tab_display(
     for (idx, item) in settings.display.modules.iter().enumerate() {
         let kind = item.kind;
         let enabled = item.enabled;
-        let is_dragged = this.module_drag_index == Some(idx);
+        let is_dragged = this.module_drag.as_ref().is_some_and(|d| d.index == idx);
+        let slide_y = if is_dragged {
+            0.0
+        } else {
+            this.module_row_anim_y.get(&kind).copied().unwrap_or(0.0)
+        };
         let dot_color = match kind {
             TaskbarModuleKind::TodayTraffic => tokens.upload,
             TaskbarModuleKind::Cpu => tokens.cpu,
@@ -1433,20 +1438,23 @@ fn render_tab_display(
 
         let hover_bg = tokens.hover_bg_rgba;
         let row_bounds_rc = Rc::clone(&this.module_row_bounds);
+        let placeholder_bg = if tokens.dark { 0x10E88A14 } else { 0x05966912 };
+        let placeholder_border = if tokens.dark { 0x10E88A55 } else { 0x05966948 };
         list_card = list_card.child(
             div()
                 .id(("disp-mod-row", idx))
                 .relative()
+                .top(px(slide_y))
                 .px(px(6.0))
                 .py(px(7.5))
                 .rounded(px(6.0))
                 .bg(if is_dragged {
-                    rgba(tokens.nav_active_bg_rgba)
+                    rgba(placeholder_bg)
                 } else {
                     rgba(0x00000000)
                 })
                 .when(is_dragged, |d| {
-                    d.border_1().border_color(rgb(tokens.accent))
+                    d.border_1().border_color(rgba(placeholder_border))
                 })
                 .when(!is_dragged && idx + 1 < count, |d| {
                     d.border_b_1().border_color(rgba(tokens.border_subtle_rgba))
@@ -1456,7 +1464,8 @@ fn render_tab_display(
                 .items_center()
                 .child(
                     canvas(
-                        move |bounds, _window, _cx| {
+                        move |mut bounds, _window, _cx| {
+                            bounds.origin.y -= px(slide_y);
                             row_bounds_rc.borrow_mut().insert(idx, bounds);
                         },
                         |_, _, _, _| {},
@@ -1473,11 +1482,37 @@ fn render_tab_display(
                         .flex()
                         .items_center()
                         .gap_3()
+                        .when(is_dragged, |d| d.opacity(0.28))
                         .cursor_grab()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _window, cx| {
-                                this.module_drag_index = Some(idx);
+                            cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                                let cx_pos = f32::from(ev.position.x);
+                                let cy_pos = f32::from(ev.position.y);
+                                let b = this.module_row_bounds.borrow().get(&idx).copied();
+                                let (ox, oy, rw, rh) = match b {
+                                    Some(bounds) if f32::from(bounds.size.width) > 10.0 => (
+                                        f32::from(bounds.origin.x),
+                                        f32::from(bounds.origin.y),
+                                        f32::from(bounds.size.width),
+                                        f32::from(bounds.size.height),
+                                    ),
+                                    _ => (cx_pos - 40.0, cy_pos - 20.0, 480.0, 40.0),
+                                };
+                                this.module_drag = Some(ModuleDragState {
+                                    index: idx,
+                                    kind,
+                                    dot_color,
+                                    cursor_x: cx_pos,
+                                    cursor_y: cy_pos,
+                                    grab_offset_x: (cx_pos - ox).clamp(12.0, rw - 12.0),
+                                    grab_offset_y: (cy_pos - oy).clamp(6.0, rh - 6.0),
+                                    row_width: rw,
+                                    row_height: rh,
+                                    visual_x: ox,
+                                    visual_y: oy,
+                                    dropping: false,
+                                });
                                 cx.stop_propagation();
                                 cx.notify();
                             }),
@@ -1515,6 +1550,7 @@ fn render_tab_display(
                         .flex()
                         .items_center()
                         .gap_2()
+                        .when(is_dragged, |d| d.opacity(0.22))
                         .child(
                             div()
                                 .id(("disp-up", idx))

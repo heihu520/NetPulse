@@ -19,8 +19,8 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
-    NetPulseSettings, NicSelectionMode, TemperatureUnit, TouchGuardMode, WindowBackdropMode,
-    format_bytes, format_speed,
+    NetPulseSettings, NicSelectionMode, TaskbarModuleKind, TemperatureUnit, TouchGuardMode,
+    WindowBackdropMode, format_bytes, format_speed,
 };
 use netpulse_history::{HistoryRange, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -236,6 +236,22 @@ pub struct ActiveSliderDrag {
     pub on_ratio: Rc<dyn Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>)>,
 }
 
+/// Live floating drag state for reordering taskbar modules in Settings -> Display.
+pub struct ModuleDragState {
+    pub index: usize,
+    pub kind: TaskbarModuleKind,
+    pub dot_color: u32,
+    pub cursor_x: f32,
+    pub cursor_y: f32,
+    pub grab_offset_x: f32,
+    pub grab_offset_y: f32,
+    pub row_width: f32,
+    pub row_height: f32,
+    pub visual_x: f32,
+    pub visual_y: f32,
+    pub dropping: bool,
+}
+
 pub struct NetPulseWindow {
     pub runtime: Arc<AppRuntime>,
     pub ui_anim: UiAnimState,
@@ -243,8 +259,9 @@ pub struct NetPulseWindow {
     pub slider_visual: HashMap<&'static str, f32>,
     pub slider_targets: Rc<RefCell<HashMap<&'static str, f32>>>,
     pub slider_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
-    pub module_drag_index: Option<usize>,
+    pub module_drag: Option<ModuleDragState>,
     pub module_row_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    pub module_row_anim_y: HashMap<TaskbarModuleKind, f32>,
     hwnd: Option<isize>,
     last_applied_backdrop: Option<(bool, WindowBackdropMode, u8)>,
     pub page: NavPage,
@@ -339,8 +356,9 @@ impl NetPulseWindow {
             slider_visual: HashMap::new(),
             slider_targets: Rc::new(RefCell::new(HashMap::new())),
             slider_bounds: Rc::new(RefCell::new(HashMap::new())),
-            module_drag_index: None,
+            module_drag: None,
             module_row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            module_row_anim_y: HashMap::new(),
             hwnd: raw_hwnd,
             last_applied_backdrop: Some((initial_dark, initial_backdrop, initial_trans)),
             page: NavPage::Overview,
@@ -593,6 +611,67 @@ impl NetPulseWindow {
                     }
                     if this.slider_drag.is_some() {
                         still_moving = true;
+                    }
+                    // Smooth 120Hz floating drag-card follow, drop-settle glide & FLIP row slide animation
+                    let mut finish_drop = false;
+                    if let Some(drag) = this.module_drag.as_mut() {
+                        if drag.dropping {
+                            let slot_target = this
+                                .module_row_bounds
+                                .borrow()
+                                .get(&drag.index)
+                                .copied()
+                                .map(|b| (f32::from(b.origin.x), f32::from(b.origin.y)));
+                            if let Some((tx, ty)) = slot_target {
+                                let settle = 1.0 - (-dt * 32.0).exp();
+                                let dx = tx - drag.visual_x;
+                                let dy = ty - drag.visual_y;
+                                if dx.abs() <= 0.75 && dy.abs() <= 0.75 {
+                                    finish_drop = true;
+                                } else {
+                                    drag.visual_x += dx * settle;
+                                    drag.visual_y += dy * settle;
+                                }
+                            } else {
+                                finish_drop = true;
+                            }
+                            still_moving = true;
+                        } else {
+                            let tx = drag.cursor_x - drag.grab_offset_x;
+                            let ty = drag.cursor_y - drag.grab_offset_y;
+                            let follow = 1.0 - (-dt * 42.0).exp();
+                            let dx = tx - drag.visual_x;
+                            let dy = ty - drag.visual_y;
+                            if dx.abs() > 0.15 || dy.abs() > 0.15 {
+                                drag.visual_x += dx * follow;
+                                drag.visual_y += dy * follow;
+                            } else {
+                                drag.visual_x = tx;
+                                drag.visual_y = ty;
+                            }
+                            still_moving = true;
+                        }
+                    }
+                    if finish_drop {
+                        this.module_drag = None;
+                    }
+                    if !this.module_row_anim_y.is_empty() {
+                        let decay = (-dt * 20.0).exp();
+                        let mut any_left = false;
+                        for offset in this.module_row_anim_y.values_mut() {
+                            *offset *= decay;
+                            if offset.abs() < 0.25 {
+                                *offset = 0.0;
+                            } else {
+                                any_left = true;
+                            }
+                        }
+                        if any_left {
+                            still_moving = true;
+                        } else {
+                            this.module_row_anim_y.clear();
+                            still_moving = true;
+                        }
                     }
                     if still_moving {
                         need_notify = true;
@@ -2157,10 +2236,89 @@ impl Render for NetPulseWindow {
                 .into_any_element()
         };
 
+        let floating_drag_card = self.module_drag.as_ref().map(|drag| {
+            let card_bg = if tokens.dark { 0x1E2636EE } else { 0xFFFFFFEE };
+            let halo = ((tokens.accent & 0x00FF_FFFF) << 8) | 0x42;
+            deferred(
+                div()
+                    .absolute()
+                    .left(px(drag.visual_x))
+                    .top(px(drag.visual_y))
+                    .w(px(drag.row_width.max(240.0)))
+                    .h(px(drag.row_height.max(38.0)))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(card_bg))
+                    .border_1()
+                    .border_color(rgb(tokens.accent))
+                    .shadow(vec![
+                        BoxShadow {
+                            color: hsla(0.0, 0.0, 0.0, if tokens.dark { 0.48 } else { 0.18 }),
+                            offset: point(px(0.0), px(8.0)),
+                            blur_radius: px(22.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: rgba(halo).into(),
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(10.0),
+                            spread_radius: px(1.0),
+                            inset: false,
+                        },
+                    ])
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(tokens.accent))
+                                    .child("⋮⋮"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(8.0))
+                                    .h(px(8.0))
+                                    .rounded_full()
+                                    .bg(rgb(drag.dot_color)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(tokens.text_primary))
+                                    .child(drag.kind.label_zh()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(rgba(tokens.nav_active_bg_rgba))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(tokens.accent))
+                            .child(format!("位置 #{}", drag.index + 1)),
+                    ),
+            )
+        });
+
+        let is_actively_dragging_module = self.module_drag.as_ref().is_some_and(|d| !d.dropping);
+
         div()
             .id("netpulse-main-root")
+            .relative()
             .track_focus(&self.focus_handle)
             .size_full()
+            .when(is_actively_dragging_module, |d| d.cursor_grabbing())
             .flex()
             .flex_col()
             .bg(rgba(tokens.page_bg_rgba))
@@ -2179,9 +2337,16 @@ impl Render for NetPulseWindow {
                         cx.notify();
                     }
                 }
-                if let Some(from_idx) = this.module_drag_index {
+                if this.module_drag.as_ref().is_some_and(|d| !d.dropping) {
                     if ev.pressed_button == Some(MouseButton::Left) {
+                        let cur_x = f32::from(ev.position.x);
                         let cur_y = f32::from(ev.position.y);
+                        let (from_idx, row_h) = {
+                            let d = this.module_drag.as_mut().unwrap();
+                            d.cursor_x = cur_x;
+                            d.cursor_y = cur_y;
+                            (d.index, d.row_height.max(36.0))
+                        };
                         let target_idx = {
                             let bounds = this.module_row_bounds.borrow();
                             let mut rows: Vec<(usize, f32)> = bounds
@@ -2208,19 +2373,38 @@ impl Render for NetPulseWindow {
                             }
                         };
                         if target_idx != from_idx {
+                            let mut shifted: Vec<(TaskbarModuleKind, f32)> = Vec::new();
                             this.runtime.update_settings(|s| {
                                 if from_idx < s.display.modules.len()
                                     && target_idx < s.display.modules.len()
                                 {
                                     let item = s.display.modules.remove(from_idx);
                                     s.display.modules.insert(target_idx, item);
+                                    if from_idx < target_idx {
+                                        // Rows in [from_idx..target_idx) moved UP by 1 slot;
+                                        // give them +row_h initial offset so they glide smoothly up!
+                                        for i in from_idx..target_idx {
+                                            shifted.push((s.display.modules[i].kind, row_h));
+                                        }
+                                    } else {
+                                        // Rows in (target_idx..=from_idx] moved DOWN by 1 slot;
+                                        // give them -row_h initial offset so they glide smoothly down!
+                                        for i in (target_idx + 1)..=from_idx {
+                                            shifted.push((s.display.modules[i].kind, -row_h));
+                                        }
+                                    }
                                 }
                             });
-                            this.module_drag_index = Some(target_idx);
-                            cx.notify();
+                            for (k, delta) in shifted {
+                                *this.module_row_anim_y.entry(k).or_insert(0.0) += delta;
+                            }
+                            if let Some(d) = this.module_drag.as_mut() {
+                                d.index = target_idx;
+                            }
                         }
-                    } else {
-                        this.module_drag_index = None;
+                        cx.notify();
+                    } else if let Some(d) = this.module_drag.as_mut() {
+                        d.dropping = true;
                         cx.notify();
                     }
                 }
@@ -2229,7 +2413,25 @@ impl Render for NetPulseWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, _window, cx| {
                     let mut changed = this.slider_drag.take().is_some();
-                    if this.module_drag_index.take().is_some() {
+                    if let Some(d) = this.module_drag.as_mut()
+                        && !d.dropping
+                    {
+                        d.dropping = true;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _window, cx| {
+                    let mut changed = this.slider_drag.take().is_some();
+                    if let Some(d) = this.module_drag.as_mut()
+                        && !d.dropping
+                    {
+                        d.dropping = true;
                         changed = true;
                     }
                     if changed {
@@ -2320,6 +2522,7 @@ impl Render for NetPulseWindow {
             .child(self.render_top_nav(&settings, &tokens, window, cx))
             .child(main_body)
             .child(self.render_status_bar(&live, &settings, &tokens, cx))
+            .children(floating_drag_card)
     }
 }
 
