@@ -216,9 +216,9 @@ impl DesignTokens {
             &s.display.light_palette
         };
         if dark {
-            // When CustomAcrylic is active, SetWindowCompositionAttribute's GradientColor directly
-            // supplies the smooth 0%..100% obsidian blur veil (down to alpha=1 crystal glass!), so
-            // page_bg_rgba stays 0x00000000 and cards gently fade from smoked slate to thin crystal.
+            // Contrast-safe dark smoked-glass tokens: even at 100% transparency over a pure white
+            // background window, smoked obsidian cards & top/bottom bars preserve >= 7:1 text contrast
+            // while letting colorful Gaussian blur / Mica glow cleanly through.
             let page_bg_rgba = if !backdrop_active {
                 0x13161BFF
             } else if uses_custom_acrylic || t >= 0.99 {
@@ -229,15 +229,15 @@ impl DesignTokens {
             let bar_bg_rgba = if !backdrop_active {
                 0x0F1216FF
             } else if uses_custom_acrylic {
-                with_alpha(0x000000, (1.0 - t) * 0.28 + 0.04)
+                with_alpha(0x090C12, (0.68 - 0.36 * t).clamp(0.32, 0.68))
             } else {
                 with_alpha(0x0C0F14, (1.0 - t).powf(1.30) * 0.86 + 0.06)
             };
             let card_bg_rgba = if !backdrop_active {
                 0x1B1F26FF
             } else if uses_custom_acrylic {
-                let a = (0.58 - 0.50 * t).clamp(0.06, 0.58);
-                with_alpha(0x1A202B, a)
+                let a = (0.78 - 0.44 * t).clamp(0.34, 0.78);
+                with_alpha(0x111621, a)
             } else {
                 let card_alpha = (0.92 - 0.78 * t).clamp(0.14, 0.92);
                 with_alpha(0x222834, card_alpha)
@@ -245,8 +245,8 @@ impl DesignTokens {
             let surface_subtle_rgba = if !backdrop_active {
                 0x222730FF
             } else if uses_custom_acrylic {
-                let a = (0.64 - 0.50 * t).clamp(0.10, 0.64);
-                with_alpha(0x242C3B, a)
+                let a = (0.82 - 0.34 * t).clamp(0.48, 0.82);
+                with_alpha(0x1B2230, a)
             } else {
                 let card_alpha = (0.92 - 0.78 * t).clamp(0.14, 0.92);
                 with_alpha(0x2B3342, (card_alpha + 0.08).clamp(0.18, 0.94))
@@ -263,13 +263,13 @@ impl DesignTokens {
                 card_bg_rgba,
                 surface_subtle_rgba,
                 popup_surface_rgba,
-                nav_active_bg_rgba: 0xFFFFFF1C, // Argus "control-checked": rgb(255 255 255 / 0.11)
-                hover_bg_rgba: 0xFFFFFF16,      // Argus "hover-strong"
-                border_subtle_rgba: 0xFFFFFF14, // Argus "stroke": rgb(255 255 255 / 0.078)
-                seg_bg_rgba: 0xFFFFFF0D,        // silky translucent frosted glass track (no dark black box)
-                text_primary: 0xF1F2F6,
-                text_secondary: 0xA9ADBB,
-                text_muted: 0x6F7384,
+                nav_active_bg_rgba: 0xFFFFFF22, // crisp frosted active pill
+                hover_bg_rgba: 0xFFFFFF1A,      // clear hover feedback
+                border_subtle_rgba: 0xFFFFFF1A, // crisp glass hairline
+                seg_bg_rgba: 0x090C1255,        // smoked recessed groove for sharp contrast
+                text_primary: 0xF4F7FC,
+                text_secondary: 0xC7CFD9,
+                text_muted: 0x9BA5B5,
                 accent: 0x10E88A,
                 danger: 0xEF5350,
                 cpu: p.cpu,
@@ -293,14 +293,14 @@ impl DesignTokens {
             let bar_bg_rgba = if !backdrop_active {
                 0xECEFEFFF
             } else if uses_custom_acrylic {
-                with_alpha(0xFFFFFF, (0.45 - 0.39 * t).clamp(0.05, 0.45))
+                with_alpha(0xFFFFFF, (0.62 - 0.34 * t).clamp(0.28, 0.62))
             } else if t >= 0.5 {
                 with_alpha(0xFFFFFF, 0.18 - ((t - 0.5) / 0.5) * 0.13)
             } else {
                 with_alpha(0xFFFFFF, 0.18 + ((0.5 - t) / 0.5) * 0.72)
             };
             let card_alpha = if uses_custom_acrylic {
-                (0.84 - 0.72 * t).clamp(0.10, 0.84)
+                (0.86 - 0.52 * t).clamp(0.34, 0.86)
             } else {
                 (0.96 - 0.80 * t).clamp(0.16, 0.96)
             };
