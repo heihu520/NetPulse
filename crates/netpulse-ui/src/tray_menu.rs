@@ -424,12 +424,20 @@ impl Render for TrayMenuView {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        let surface_bg = if tokens.dark {
-            rgba(0x141820E2)
+        let has_backdrop = crate::system_integration::supports_system_backdrop();
+        let surface_bg = if has_backdrop {
+            if tokens.dark {
+                rgba(0x1418204C)
+            } else {
+                rgba(0xFFFFFF54)
+            }
+        } else if tokens.dark {
+            rgba(0x141820FF)
         } else {
-            rgba(0xF6F8FBE8)
+            rgba(0xF6F8FBFF)
         };
-        let chip_bg = if tokens.dark { 0x262F3C } else { 0xE7EEF6 };
+        let chip_rgba = tokens.surface_subtle_rgba;
+        let chip_active_rgba = if tokens.dark { 0x10E88A22 } else { 0x0596691A };
         let cards = settings.tray.panel_cards;
         let locked = settings.taskbar.lock_position;
         let enabled = settings.taskbar.enabled;
@@ -575,7 +583,9 @@ impl Render for TrayMenuView {
                     .px(px(7.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
-                    .bg(rgb(tokens.nav_active_bg))
+                    .bg(rgba(chip_active_rgba))
+                    .border_1()
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .text_size(px(10.5))
                     .text_color(rgb(tokens.accent))
                     .cursor_pointer()
@@ -612,7 +622,9 @@ impl Render for TrayMenuView {
                     .px(px(7.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
-                    .bg(rgb(chip_bg))
+                    .bg(rgba(chip_rgba))
+                    .border_1()
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .text_size(px(10.5))
                     .text_color(rgb(tokens.text_secondary))
                     .cursor_pointer()
@@ -636,7 +648,9 @@ impl Render for TrayMenuView {
                     .px(px(7.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
-                    .bg(rgb(if locked { tokens.nav_active_bg } else { chip_bg }))
+                    .bg(rgba(if locked { chip_active_rgba } else { chip_rgba }))
+                    .border_1()
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .text_size(px(10.5))
                     .text_color(rgb(if locked {
                         tokens.accent
@@ -658,7 +672,9 @@ impl Render for TrayMenuView {
                     .px(px(7.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
-                    .bg(rgb(chip_bg))
+                    .bg(rgba(chip_rgba))
+                    .border_1()
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .text_size(px(10.5))
                     .text_color(rgb(tokens.text_secondary))
                     .cursor_pointer()
@@ -680,7 +696,9 @@ impl Render for TrayMenuView {
                     .px(px(7.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
-                    .bg(rgb(if enabled { tokens.nav_active_bg } else { chip_bg }))
+                    .bg(rgba(if enabled { chip_active_rgba } else { chip_rgba }))
+                    .border_1()
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .text_size(px(10.5))
                     .text_color(rgb(if enabled {
                         tokens.upload
@@ -790,34 +808,35 @@ impl Render for TrayMenuView {
                 div()
                     .pt(px(8.0))
                     .border_t_1()
-                    .border_color(rgb(tokens.border_subtle))
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .flex()
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(
+                    .child({
+                        let btn_fg = if tokens.dark { 0x0B1519 } else { 0xFFFFFF };
                         div()
                             .id("tp-open-main")
                             .px(px(14.0))
                             .py(px(7.0))
                             .rounded(px(8.0))
-                            .bg(rgb(tokens.upload))
+                            .bg(rgb(tokens.accent))
                             .flex()
                             .items_center()
                             .gap(px(7.0))
                             .text_size(px(12.5))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0B1519))
+                            .text_color(rgb(btn_fg))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _window, _cx| {
                                 this.hide();
                                 let _ = this.tray_tx.send(TrayCommand::OpenOverview);
                             }))
-                            .child(svg_icon(IconName::AppWindow, 15.0, 0x0B1519))
-                            .child("打开 NetPulse"),
-                    )
+                            .child(svg_icon(IconName::AppWindow, 15.0, btn_fg))
+                            .child("打开 NetPulse")
+                    })
                     .child({
-                        let hover_bg = if tokens.dark { 0x2B3442 } else { 0xE2EAF2 };
+                        let hover_bg = tokens.hover_bg_rgba;
                         div()
                             .flex()
                             .items_center()
@@ -873,7 +892,7 @@ impl Render for TrayMenuView {
 fn footer_icon_btn(
     id: &'static str,
     icon: IconName,
-    hover_bg: u32,
+    hover_bg_rgba: u32,
     fg: u32,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -886,7 +905,7 @@ fn footer_icon_btn(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(rgb(hover_bg)))
+        .hover(move |s| s.bg(rgba(hover_bg_rgba)))
         .on_click(on_click)
         .child(svg_icon(icon, 16.0, fg))
 }
@@ -911,7 +930,11 @@ pub fn open_tray_menu_popup(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Blurred,
+        window_background: if crate::system_integration::supports_system_backdrop() {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
         ..Default::default()
     };
     gpui_kit::open_window(opts, cx, move |window, cx| {

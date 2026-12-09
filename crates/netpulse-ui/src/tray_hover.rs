@@ -113,10 +113,17 @@ impl Render for TrayHoverView {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        let surface_bg = if tokens.dark {
-            rgba(0x1C222CF4)
+        let has_backdrop = crate::system_integration::supports_system_backdrop();
+        let surface_bg = if has_backdrop {
+            if tokens.dark {
+                rgba(0x14182052)
+            } else {
+                rgba(0xFFFFFF58)
+            }
+        } else if tokens.dark {
+            rgba(0x1C222CFF)
         } else {
-            rgba(0xF6F9FCF6)
+            rgba(0xF6F9FCFF)
         };
         let (uv, uu) = format_speed(live.network.tx_bps, settings.monitoring.speed_unit);
         let (dv, du) = format_speed(live.network.rx_bps, settings.monitoring.speed_unit);
@@ -185,7 +192,7 @@ impl Render for TrayHoverView {
                 div()
                     .pt(px(5.0))
                     .border_t_1()
-                    .border_color(rgb(tokens.border_subtle))
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
@@ -246,7 +253,11 @@ pub fn open_tray_hover_popup(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Blurred,
+        window_background: if crate::system_integration::supports_system_backdrop() {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
         ..Default::default()
     };
     gpui_kit::open_window(opts, cx, move |window, cx| {

@@ -187,9 +187,9 @@ pub fn render_settings_page(
                 .px_3()
                 .py_2()
                 .rounded(px(CTRL_RADIUS))
-                .bg(rgb(tokens.nav_active_bg))
+                .bg(rgba(tokens.nav_active_bg_rgba))
                 .border_1()
-                .border_color(rgb(tokens.accent))
+                .border_color(rgba(if tokens.dark { 0x10E88A55 } else { 0x05966948 }))
                 .text_size(px(12.0))
                 .text_color(rgb(tokens.text_primary))
                 .child(msg.clone()),
@@ -904,11 +904,12 @@ fn render_tab_display(
             TaskbarModuleKind::Battery => tokens.battery,
         };
 
+        let hover_bg = tokens.hover_bg_rgba;
         list_card = list_card.child(
             div()
                 .py(px(7.5))
                 .when(idx + 1 < count, |d| {
-                    d.border_b_1().border_color(rgb(tokens.border_subtle))
+                    d.border_b_1().border_color(rgba(tokens.border_subtle_rgba))
                 })
                 .flex()
                 .justify_between()
@@ -944,9 +945,9 @@ fn render_tab_display(
                                 .w(px(24.0))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
-                                .bg(rgb(tokens.surface_subtle))
+                                .bg(rgba(tokens.surface_subtle_rgba))
                                 .border_1()
-                                .border_color(rgb(tokens.border_subtle))
+                                .border_color(rgba(tokens.border_subtle_rgba))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -957,6 +958,7 @@ fn render_tab_display(
                                     tokens.text_muted
                                 }))
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(rgba(hover_bg)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if idx > 0 {
                                         this.runtime.update_settings(|s| {
@@ -973,9 +975,9 @@ fn render_tab_display(
                                 .w(px(24.0))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
-                                .bg(rgb(tokens.surface_subtle))
+                                .bg(rgba(tokens.surface_subtle_rgba))
                                 .border_1()
-                                .border_color(rgb(tokens.border_subtle))
+                                .border_color(rgba(tokens.border_subtle_rgba))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -986,6 +988,7 @@ fn render_tab_display(
                                     tokens.text_muted
                                 }))
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(rgba(hover_bg)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if idx + 1 < count {
                                         this.runtime.update_settings(|s| {

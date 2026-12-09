@@ -962,7 +962,7 @@ impl NetPulseWindow {
                     .py(px(1.5))
                     .rounded(px(4.0))
                     .bg(if has_new {
-                        rgb(tokens.nav_active_bg)
+                        rgba(tokens.nav_active_bg_rgba)
                     } else {
                         rgba(0x00000000)
                     })
@@ -1011,8 +1011,10 @@ impl NetPulseWindow {
                     .id("status-refresh-btn")
                     .px(px(7.0))
                     .py(px(1.5))
-                    .rounded(px(4.0))
-                    .bg(rgb(tokens.surface_subtle))
+                    .rounded(px(5.0))
+                    .bg(rgba(tokens.surface_subtle_rgba))
+                    .border_1()
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .flex()
                     .items_center()
                     .gap(px(5.0))
@@ -1040,17 +1042,17 @@ impl NetPulseWindow {
                     .id("status-taskbar-toggle")
                     .px(px(8.0))
                     .py(px(1.5))
-                    .rounded(px(4.0))
-                    .bg(rgb(if tb_on {
-                        tokens.nav_active_bg
+                    .rounded(px(5.0))
+                    .bg(rgba(if tb_on {
+                        if tokens.dark { 0x10E88A20 } else { 0x05966918 }
                     } else {
-                        tokens.surface_subtle
+                        tokens.surface_subtle_rgba
                     }))
                     .border_1()
-                    .border_color(rgb(if tb_on {
-                        tokens.border_subtle
+                    .border_color(rgba(if tb_on {
+                        if tokens.dark { 0x10E88A40 } else { 0x05966936 }
                     } else {
-                        tokens.text_muted
+                        tokens.border_subtle_rgba
                     }))
                     .flex()
                     .items_center()
@@ -1839,26 +1841,29 @@ impl NetPulseWindow {
                 let nic_id = nic.id.clone();
                 let selected = settings.monitoring.selected_nics.contains(&nic_id);
                 let is_active_monitored = included_ids.contains(&nic.id.as_str());
+                let card_fill = if selected || is_active_monitored {
+                    if tokens.dark { 0xFFFFFF10 } else { 0xFFFFFFB8 }
+                } else {
+                    tokens.card_bg_rgba
+                };
+                let card_border = if selected {
+                    if tokens.dark { 0x10E88A55 } else { 0x05966955 }
+                } else {
+                    tokens.border_subtle_rgba
+                };
+                let active_badge_bg = if tokens.dark { 0x10E88A22 } else { 0x0596691A };
 
                 list_card = list_card.child(
                     div()
                         .id(("nic-row", idx))
                         .p_3()
                         .rounded(px(CTRL_RADIUS))
-                        .bg(rgb(if selected || is_active_monitored {
-                            tokens.nav_active_bg
-                        } else {
-                            tokens.surface_subtle
-                        }))
+                        .bg(rgba(card_fill))
                         .border_1()
-                        .border_color(rgb(if selected || is_active_monitored {
-                            tokens.accent
-                        } else {
-                            tokens.border_subtle
-                        }))
+                        .border_color(rgba(card_border))
                         .flex()
-                        .flex_col()
-                        .gap_2()
+                        .items_stretch()
+                        .gap(px(10.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let id = nic_id.clone();
@@ -1877,78 +1882,94 @@ impl NetPulseWindow {
                         }))
                         .child(
                             div()
-                                .flex()
-                                .justify_between()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(tokens.text_primary))
-                                                .child(nic.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .px_2()
-                                                .py(px(1.5))
-                                                .rounded(px(4.0))
-                                                .bg(rgb(tokens.card_bg))
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(tokens.text_secondary))
-                                                .child(if nic.is_virtual {
-                                                    "虚拟网卡"
-                                                } else {
-                                                    "物理网卡"
-                                                }),
-                                        )
-                                        .when(is_active_monitored, |d| {
-                                            d.child(
-                                                div()
-                                                    .px_2()
-                                                    .py(px(1.5))
-                                                    .rounded(px(4.0))
-                                                    .bg(rgb(tokens.card_bg))
-                                                    .border_1()
-                                                    .border_color(rgb(tokens.accent))
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(tokens.accent))
-                                                    .child("监控中"),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_4()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(
-                                            div()
-                                                .text_color(rgb(tokens.upload))
-                                                .child(format!("↑ {up_v} {up_u}")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(rgb(tokens.download))
-                                                .child(format!("↓ {dn_v} {dn_u}")),
-                                        ),
-                                ),
+                                .w(px(3.0))
+                                .rounded_full()
+                                .bg(if is_active_monitored || selected {
+                                    rgb(tokens.accent)
+                                } else {
+                                    rgba(0x00000000)
+                                }),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(rgb(tokens.text_secondary))
-                                .child(nic.description.clone()),
-                        )
-                        .child(progress_bar(share, tokens.download, 2.5, tokens)),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(tokens.text_primary))
+                                                        .child(nic.name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px_2()
+                                                        .py(px(1.5))
+                                                        .rounded(px(4.0))
+                                                        .bg(rgba(tokens.seg_bg_rgba))
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(tokens.text_secondary))
+                                                        .child(if nic.is_virtual {
+                                                            "虚拟网卡"
+                                                        } else {
+                                                            "物理网卡"
+                                                        }),
+                                                )
+                                                .when(is_active_monitored, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px_2()
+                                                            .py(px(1.5))
+                                                            .rounded(px(4.0))
+                                                            .bg(rgba(active_badge_bg))
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(tokens.accent))
+                                                            .child("监控中"),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_4()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(
+                                                    div()
+                                                        .text_color(rgb(tokens.upload))
+                                                        .child(format!("↑ {up_v} {up_u}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_color(rgb(tokens.download))
+                                                        .child(format!("↓ {dn_v} {dn_u}")),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(tokens.text_secondary))
+                                        .child(nic.description.clone()),
+                                )
+                                .child(progress_bar(share, tokens.download, 2.5, tokens)),
+                        ),
                 );
             }
         }

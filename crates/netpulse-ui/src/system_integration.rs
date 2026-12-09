@@ -9,9 +9,8 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
-    DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
@@ -190,13 +189,11 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
             (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
             std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        // NOTE: Do NOT call DwmExtendFrameIntoClientArea(-1) on DirectComposition GPUI windows;
+        // gpui-pre-windows already creates a WS_EX_NOREDIRECTIONBITMAP surface where
+        // DWMWA_SYSTEMBACKDROP_TYPE paints full-window Mica/Acrylic natively, and extending the
+        // non-client frame causes Windows DWM to double-draw its own ─ □ × caption glyphs on top
+        // of our custom WindowControlArea icons.
         let backdrop: DWM_SYSTEMBACKDROP_TYPE = if prefer_acrylic {
             DWMSBT_TRANSIENTWINDOW
         } else {

@@ -194,13 +194,21 @@ impl Render for TrafficFlyoutView {
         let tokens = DesignTokens::from_settings(&settings);
         let speed_unit = settings.monitoring.speed_unit;
 
-        let surface_bg = if tokens.dark {
-            rgba(0x1B222CEC)
+        let has_backdrop = crate::system_integration::supports_system_backdrop();
+        let surface_bg = if has_backdrop {
+            if tokens.dark {
+                rgba(0x14182048)
+            } else {
+                rgba(0xFFFFFF54)
+            }
+        } else if tokens.dark {
+            rgba(0x1B222CFF)
         } else {
-            rgba(0xF6F9FCF2)
+            rgba(0xF6F9FCFF)
         };
-        let card_bg = if tokens.dark { 0x242D39 } else { 0xFFFFFF };
-        let sub_bg = if tokens.dark { 0x1E2631 } else { 0xEDF3F8 };
+        let active_pill_rgba = if tokens.dark { 0xFFFFFF20 } else { 0xFFFFFFE6 };
+        let cta_bg_rgba = if tokens.dark { 0x10E88A20 } else { 0x05966918 };
+        let cta_border_rgba = if tokens.dark { 0x10E88A55 } else { 0x05966948 };
 
         let (up_v, up_u) = format_speed(live.network.tx_bps, speed_unit);
         let (dn_v, dn_u) = format_speed(live.network.rx_bps, speed_unit);
@@ -244,7 +252,9 @@ impl Render for TrafficFlyoutView {
             .w_full()
             .p(px(3.0))
             .rounded(px(8.0))
-            .bg(rgb(sub_bg))
+            .bg(rgba(tokens.seg_bg_rgba))
+            .border_1()
+            .border_color(rgba(tokens.border_subtle_rgba))
             .flex()
             .gap(px(2.0));
         for (idx, (r, label)) in ranges.into_iter().enumerate() {
@@ -256,7 +266,13 @@ impl Render for TrafficFlyoutView {
                     .py(px(4.5))
                     .rounded(px(6.0))
                     .bg(if active {
-                        rgb(card_bg)
+                        rgba(active_pill_rgba)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        rgba(tokens.border_subtle_rgba)
                     } else {
                         rgba(0x00000000)
                     })
@@ -330,11 +346,11 @@ impl Render for TrafficFlyoutView {
                         .rounded(px(4.0))
                         .bg(rgb(cell_color))
                         .border_1()
-                        .border_color(rgb(if is_selected {
-                            tokens.accent
+                        .border_color(if is_selected {
+                            rgb(tokens.accent)
                         } else {
-                            tokens.border_subtle
-                        }))
+                            rgba(tokens.border_subtle_rgba)
+                        })
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected_date = Some(key_click.clone());
@@ -415,11 +431,13 @@ impl Render for TrafficFlyoutView {
                                     .px(px(8.0))
                                     .py(px(3.5))
                                     .rounded(px(6.0))
-                                    .bg(rgb(if self.pinned {
-                                        tokens.nav_active_bg
+                                    .bg(rgba(if self.pinned {
+                                        tokens.nav_active_bg_rgba
                                     } else {
-                                        sub_bg
+                                        tokens.surface_subtle_rgba
                                     }))
+                                    .border_1()
+                                    .border_color(rgba(tokens.border_subtle_rgba))
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(if self.pinned {
@@ -440,7 +458,9 @@ impl Render for TrafficFlyoutView {
                                     .w(px(26.0))
                                     .h(px(26.0))
                                     .rounded(px(6.0))
-                                    .bg(rgb(sub_bg))
+                                    .bg(rgba(tokens.surface_subtle_rgba))
+                                    .border_1()
+                                    .border_color(rgba(tokens.border_subtle_rgba))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -457,9 +477,9 @@ impl Render for TrafficFlyoutView {
                 div()
                     .p(px(10.0))
                     .rounded(px(10.0))
-                    .bg(rgb(card_bg))
+                    .bg(rgba(tokens.card_bg_rgba))
                     .border_1()
-                    .border_color(rgb(tokens.border_subtle))
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .flex()
                     .gap(px(12.0))
                     .child(
@@ -562,9 +582,9 @@ impl Render for TrafficFlyoutView {
                 div()
                     .p(px(10.0))
                     .rounded(px(10.0))
-                    .bg(rgb(card_bg))
+                    .bg(rgba(tokens.card_bg_rgba))
                     .border_1()
-                    .border_color(rgb(tokens.border_subtle))
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
@@ -595,7 +615,7 @@ impl Render for TrafficFlyoutView {
                         div()
                             .pt(px(6.0))
                             .border_t_1()
-                            .border_color(rgb(tokens.border_subtle))
+                            .border_color(rgba(tokens.border_subtle_rgba))
                             .flex()
                             .justify_between()
                             .text_size(px(11.0))
@@ -609,9 +629,9 @@ impl Render for TrafficFlyoutView {
                 div()
                     .p(px(10.0))
                     .rounded(px(10.0))
-                    .bg(rgb(card_bg))
+                    .bg(rgba(tokens.card_bg_rgba))
                     .border_1()
-                    .border_color(rgb(tokens.border_subtle))
+                    .border_color(rgba(tokens.border_subtle_rgba))
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
@@ -696,9 +716,9 @@ impl Render for TrafficFlyoutView {
                     .w_full()
                     .py(px(7.0))
                     .rounded(px(8.0))
-                    .bg(rgb(tokens.nav_active_bg))
+                    .bg(rgba(cta_bg_rgba))
                     .border_1()
-                    .border_color(rgb(tokens.accent))
+                    .border_color(rgba(cta_border_rgba))
                     .text_center()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -763,7 +783,11 @@ pub fn open_traffic_flyout(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Blurred,
+        window_background: if crate::system_integration::supports_system_backdrop() {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
         ..Default::default()
     };
     gpui_kit::open_window(opts, cx, move |window, cx| {

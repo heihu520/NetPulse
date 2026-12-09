@@ -94,7 +94,7 @@ pub fn svg_icon_badge(name: IconName, accent: u32, tokens: &DesignTokens) -> Div
         .w(px(26.0))
         .h(px(26.0))
         .rounded(px(7.0))
-        .bg(rgb(tokens.surface_subtle))
+        .bg(rgba(tokens.surface_subtle_rgba))
         .flex()
         .items_center()
         .justify_center()
@@ -164,7 +164,6 @@ impl HeatmapMetric {
 #[derive(Debug, Clone, Copy)]
 pub struct DesignTokens {
     pub dark: bool,
-    pub card_bg: u32,
     pub surface_subtle: u32,
     pub nav_active_bg: u32,
     pub border_subtle: u32,
@@ -208,7 +207,6 @@ impl DesignTokens {
                 dark: true,
                 // 1:1 Argus Win11 Dark Mica (transparent root lets DWM Dark Mica shine through
                 // cleanly without ever washing out over white background windows!)
-                card_bg: 0x1B1F26,
                 surface_subtle: 0x222730,
                 nav_active_bg: 0x262D38,
                 border_subtle: 0x272D37,
@@ -238,18 +236,17 @@ impl DesignTokens {
         } else {
             Self {
                 dark: false,
-                card_bg: 0xFFFFFF,
                 surface_subtle: 0xEDF2F7,
                 nav_active_bg: 0xE6F7F0,
                 border_subtle: 0xDCE3EC,
-                page_bg_rgba: if has_mica { 0x00000000 } else { 0xF3F5F8FF },
-                bar_bg_rgba: if has_mica { 0xFFFFFF2E } else { 0xE9EDF2FF },
-                card_bg_rgba: 0xFFFFFF54,       // crystalline 33% light frosted glass over Win11 Acrylic
-                surface_subtle_rgba: 0xFFFFFF74,// airy 45% frosted controls
-                nav_active_bg_rgba: 0x05966918, // fresh soft emerald-glass active highlight
-                hover_bg_rgba: 0x0F172A0E,      // crisp cool-slate hover
-                border_subtle_rgba: 0x0F172A1C, // clear glass edge definition over translucent blur
-                seg_bg_rgba: 0x0F172A10,        // soft frosted recessed groove
+                page_bg_rgba: if has_mica { 0xFFFFFF52 } else { 0xF5F7FAFF },
+                bar_bg_rgba: if has_mica { 0xFFFFFF6E } else { 0xEEF1F6FF },
+                card_bg_rgba: 0xFFFFFF9E,       // luminous 62% frosted white glass (clean over white windows & airy over wallpaper)
+                surface_subtle_rgba: 0xFFFFFFBA,// crisp 73% frosted controls
+                nav_active_bg_rgba: 0x0596691A, // fresh soft emerald-glass active highlight
+                hover_bg_rgba: 0x0F172A0D,      // subtle cool-slate hover
+                border_subtle_rgba: 0x0F172A16, // delicate 9% glass hairline
+                seg_bg_rgba: 0x0F172A0E,        // soft frosted recessed groove
                 text_primary: 0x111827,
                 text_secondary: 0x475569,
                 text_muted: 0x64748B,
@@ -759,20 +756,26 @@ pub fn toggle_switch(
     tokens: &DesignTokens,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let track_color = if checked {
-        tokens.accent
+    let track_rgba = if checked {
+        (tokens.accent << 8) | 0xFF
+    } else if tokens.dark {
+        0xFFFFFF12
     } else {
-        tokens.surface_subtle
+        0x0F172A12
     };
-    let border_color = if checked {
-        tokens.accent
+    let border_rgba = if checked {
+        (tokens.accent << 8) | 0xFF
+    } else if tokens.dark {
+        0xFFFFFF42
     } else {
-        tokens.text_muted
+        0x0F172A36
     };
     let knob_color = if checked {
         0xFFFFFF
+    } else if tokens.dark {
+        0xB8C0CC
     } else {
-        tokens.text_secondary
+        0x64748B
     };
 
     div()
@@ -780,9 +783,9 @@ pub fn toggle_switch(
         .w(px(40.0))
         .h(px(22.0))
         .rounded_full()
-        .bg(rgb(track_color))
+        .bg(rgba(track_rgba))
         .border_1()
-        .border_color(rgb(border_color))
+        .border_color(rgba(border_rgba))
         .px(px(3.0))
         .flex()
         .items_center()
@@ -871,13 +874,29 @@ pub fn seg_item(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_bg = tokens.hover_bg_rgba;
+    let active_bg = if tokens.dark {
+        tokens.nav_active_bg_rgba
+    } else {
+        0xFFFFFFE8
+    };
+    let active_border = if tokens.dark {
+        0xFFFFFF18
+    } else {
+        0x0F172A14
+    };
     div()
         .id(id)
         .px(px(10.0))
         .py(px(4.5))
         .rounded(px(5.0))
         .bg(if active {
-            rgba(tokens.nav_active_bg_rgba)
+            rgba(active_bg)
+        } else {
+            rgba(0x00000000)
+        })
+        .border_1()
+        .border_color(if active {
+            rgba(active_border)
         } else {
             rgba(0x00000000)
         })
@@ -893,7 +912,7 @@ pub fn seg_item(
             tokens.text_secondary
         }))
         .cursor_pointer()
-        .hover(move |s| s.bg(rgba(hover_bg)))
+        .when(!active, |d| d.hover(move |s| s.bg(rgba(hover_bg))))
         .on_click(on_click)
         .child(label.to_string())
 }
