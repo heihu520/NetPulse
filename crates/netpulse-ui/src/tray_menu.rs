@@ -28,7 +28,9 @@ use crate::design::{
     DesignTokens, anchor_label_zh, svg_icon, svg_icon_badge, touch_guard_label_zh,
 };
 use crate::runtime::{AppRuntime, LiveTelemetry};
-use crate::system_integration::{BackdropKind, apply_window_backdrop, position_popup_window};
+use crate::system_integration::{
+    apply_window_backdrop, position_popup_window, resolve_popup_backdrop,
+};
 use crate::tray::TrayCommand;
 
 pub const TRAY_PANEL_WIDTH_DIP: f32 = 352.0;
@@ -68,7 +70,11 @@ impl TrayMenuView {
         {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
-            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
+            apply_window_backdrop(
+                hwnd,
+                tokens.dark,
+                resolve_popup_backdrop(settings.display.window_backdrop),
+            );
             position_popup_window(
                 hwnd,
                 anchor_x,
@@ -213,7 +219,11 @@ impl TrayMenuView {
         self.runtime.tray_panel_open.store(true, Ordering::Relaxed);
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);
-            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
+            apply_window_backdrop(
+                hwnd,
+                tokens.dark,
+                resolve_popup_backdrop(settings.display.window_backdrop),
+            );
             position_popup_window(
                 hwnd,
                 anchor_x,
@@ -424,18 +434,7 @@ impl Render for TrayMenuView {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        let has_backdrop = crate::system_integration::supports_system_backdrop();
-        let surface_bg = if has_backdrop {
-            if tokens.dark {
-                rgba(0x1418204C)
-            } else {
-                rgba(0xFFFFFF54)
-            }
-        } else if tokens.dark {
-            rgba(0x141820FF)
-        } else {
-            rgba(0xF6F8FBFF)
-        };
+        let surface_bg = rgba(tokens.popup_surface_rgba);
         let chip_rgba = tokens.surface_subtle_rgba;
         let chip_active_rgba = if tokens.dark { 0x10E88A22 } else { 0x0596691A };
         let cards = settings.tray.panel_cards;

@@ -526,6 +526,38 @@ impl LayoutDensity {
     }
 }
 
+/// Native Windows 11 window backdrop / Gaussian blur material mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowBackdropMode {
+    /// Default smart mode: Dark uses Mica Base, Light uses Mica Alt.
+    #[default]
+    Auto,
+    /// Desktop-wallpaper Mica Alt tinting in both light & dark modes.
+    MicaAlt,
+    /// Real-time behind-window Gaussian blur (Win11 Acrylic).
+    Acrylic,
+    /// Solid opaque window surface without backdrop blur.
+    Solid,
+}
+
+impl WindowBackdropMode {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::MicaAlt, Self::Acrylic, Self::Solid];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Auto => "自动推荐",
+            Self::MicaAlt => "云母柔光",
+            Self::Acrylic => "亚克力模糊",
+            Self::Solid => "纯色",
+        }
+    }
+}
+
+fn default_window_glass_transparency() -> u8 {
+    60
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DisplaySettings {
@@ -551,6 +583,11 @@ pub struct DisplaySettings {
     pub progress_height_dip: f32,
     pub acrylic_opacity: f32,
     pub theme: ThemeMode,
+    /// Window glass / Gaussian blur backdrop material.
+    pub window_backdrop: WindowBackdropMode,
+    /// Window glass transparency level (0 = solid opaque, 60 = balanced frosted glass, 100 = ultra-clear).
+    #[serde(default = "default_window_glass_transparency")]
+    pub window_glass_transparency: u8,
     pub light_palette: ColorPalette,
     pub dark_palette: ColorPalette,
 }
@@ -583,6 +620,8 @@ impl Default for DisplaySettings {
             progress_height_dip: 2.5,
             acrylic_opacity: 0.0,
             theme: ThemeMode::System,
+            window_backdrop: WindowBackdropMode::Auto,
+            window_glass_transparency: default_window_glass_transparency(),
             light_palette: ColorPalette::light_default(),
             dark_palette: ColorPalette::dark_default(),
         }

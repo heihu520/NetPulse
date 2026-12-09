@@ -16,7 +16,9 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
 use crate::design::{DesignTokens, progress_bar, svg_icon_badge};
 use crate::runtime::AppRuntime;
-use crate::system_integration::{BackdropKind, apply_window_backdrop, position_popup_noactivate};
+use crate::system_integration::{
+    apply_window_backdrop, position_popup_noactivate, resolve_popup_backdrop,
+};
 
 pub const HOVER_WIDTH_DIP: f32 = 248.0;
 pub const HOVER_HEIGHT_DIP: f32 = 196.0;
@@ -43,7 +45,11 @@ impl TrayHoverView {
         {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
-            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
+            apply_window_backdrop(
+                hwnd,
+                tokens.dark,
+                resolve_popup_backdrop(settings.display.window_backdrop),
+            );
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
 
@@ -96,7 +102,11 @@ impl TrayHoverView {
         self.visible = true;
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);
-            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
+            apply_window_backdrop(
+                hwnd,
+                tokens.dark,
+                resolve_popup_backdrop(settings.display.window_backdrop),
+            );
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
         cx.notify();
@@ -113,18 +123,7 @@ impl Render for TrayHoverView {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        let has_backdrop = crate::system_integration::supports_system_backdrop();
-        let surface_bg = if has_backdrop {
-            if tokens.dark {
-                rgba(0x14182052)
-            } else {
-                rgba(0xFFFFFF58)
-            }
-        } else if tokens.dark {
-            rgba(0x1C222CFF)
-        } else {
-            rgba(0xF6F9FCFF)
-        };
+        let surface_bg = rgba(tokens.popup_surface_rgba);
         let (uv, uu) = format_speed(live.network.tx_bps, settings.monitoring.speed_unit);
         let (dv, du) = format_speed(live.network.rx_bps, settings.monitoring.speed_unit);
         let today_tot = format_bytes(live.today_tx_bytes.saturating_add(live.today_rx_bytes));

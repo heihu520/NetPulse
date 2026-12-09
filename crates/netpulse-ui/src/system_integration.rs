@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
-    DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -37,7 +37,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use netpulse_core::ThemeMode;
+use netpulse_core::{ThemeMode, WindowBackdropMode};
 
 const RUN_KEY_PATH: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("NetPulse");
@@ -174,17 +174,41 @@ pub fn supports_system_backdrop() -> bool {
 /// Native Windows 11 22H2+ DWM system backdrop material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropKind {
+    /// Disable DWM system backdrop (`DWMSBT_NONE`) for pure solid surface.
+    None,
     /// Standard Mica (`DWMSBT_MAINWINDOW`): refined wallpaper-tinted obsidian/frost.
     MicaBase,
     /// Mica Alt (`DWMSBT_TABBEDWINDOW`): richer luminous desktop-wallpaper tinting
     /// that stays airy and colorful even when placed over pure white windows.
     MicaAlt,
-    /// Transient Acrylic (`DWMSBT_TRANSIENTWINDOW`): real-time blurred backdrop for flyouts/popups.
+    /// Transient Acrylic (`DWMSBT_TRANSIENTWINDOW`): real-time Gaussian blur of live windows behind.
     Acrylic,
 }
 
+pub const fn resolve_main_backdrop(mode: WindowBackdropMode, dark: bool) -> BackdropKind {
+    match mode {
+        WindowBackdropMode::Auto => {
+            if dark {
+                BackdropKind::MicaBase
+            } else {
+                BackdropKind::MicaAlt
+            }
+        }
+        WindowBackdropMode::MicaAlt => BackdropKind::MicaAlt,
+        WindowBackdropMode::Acrylic => BackdropKind::Acrylic,
+        WindowBackdropMode::Solid => BackdropKind::None,
+    }
+}
+
+pub const fn resolve_popup_backdrop(mode: WindowBackdropMode) -> BackdropKind {
+    match mode {
+        WindowBackdropMode::Solid => BackdropKind::None,
+        _ => BackdropKind::Acrylic,
+    }
+}
+
 /// Applies Windows 11 rounded corners, immersive dark mode titlebar, and native
-/// Mica / Mica Alt / Acrylic system backdrop. Call ONLY when theme changes.
+/// Mica / Mica Alt / Acrylic system backdrop. Call ONLY when theme or material changes.
 pub fn apply_window_backdrop(hwnd: HWND, dark: bool, kind: BackdropKind) {
     unsafe {
         let dark_val: i32 = if dark { 1 } else { 0 };
@@ -207,6 +231,7 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, kind: BackdropKind) {
         // non-client frame causes Windows DWM to double-draw its own ─ □ × caption glyphs on top
         // of our custom WindowControlArea icons.
         let backdrop: DWM_SYSTEMBACKDROP_TYPE = match kind {
+            BackdropKind::None => DWMSBT_NONE,
             BackdropKind::MicaBase => DWMSBT_MAINWINDOW,
             BackdropKind::MicaAlt => DWMSBT_TABBEDWINDOW,
             BackdropKind::Acrylic => DWMSBT_TRANSIENTWINDOW,

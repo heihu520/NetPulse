@@ -11,7 +11,7 @@ use gpui_kit::*;
 use netpulse_core::{
     AlertLevel, ColorPalette, ColorPreset, FlyoutTrigger, LayoutDensity, NetPulseSettings,
     NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TaskbarModuleKind, TaskbarStyle,
-    TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind,
+    TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind, WindowBackdropMode,
     build_taskbar_layout, compact_speed_unit, format_bytes, format_bytes_parts, format_speed,
 };
 
@@ -1078,6 +1078,133 @@ fn render_tab_appearance(
         ));
     }
 
+    let mut backdrop_seg = segmented_group(tokens);
+    for mode in WindowBackdropMode::ALL {
+        backdrop_seg = backdrop_seg.child(seg_item(
+            ("app-backdrop", mode as usize),
+            mode.label_zh(),
+            settings.display.window_backdrop == mode,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.display.window_backdrop = mode;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let cur_trans = settings.display.window_glass_transparency.min(100);
+    let trans_hint = if settings.display.window_backdrop == WindowBackdropMode::Solid {
+        "纯色"
+    } else if cur_trans <= 10 {
+        "实底"
+    } else if cur_trans <= 35 {
+        "浓磨砂"
+    } else if cur_trans <= 70 {
+        "标准"
+    } else {
+        "高通透"
+    };
+    let track_empty = if tokens.dark { 0xFFFFFF18 } else { 0x00000014 };
+    let mut step_bars = div()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .h(px(20.0));
+    for step_idx in 0u8..=10u8 {
+        let target_val = step_idx * 10;
+        let filled = cur_trans >= target_val && (target_val > 0 || cur_trans == 0);
+        step_bars = step_bars.child(
+            div()
+                .id(("app-glass-step", step_idx as usize))
+                .w(px(12.0))
+                .h(px(if target_val == cur_trans { 14.0 } else { 8.0 }))
+                .rounded(px(3.0))
+                .bg(if filled {
+                    rgb(tokens.accent)
+                } else {
+                    rgba(track_empty)
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.window_glass_transparency = target_val;
+                        if s.display.window_backdrop == WindowBackdropMode::Solid && target_val > 0
+                        {
+                            s.display.window_backdrop = WindowBackdropMode::Auto;
+                        }
+                    });
+                    cx.notify();
+                })),
+        );
+    }
+    let glass_slider = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id("app-glass-dec")
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgba(tokens.surface_subtle_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.window_glass_transparency =
+                            s.display.window_glass_transparency.saturating_sub(5);
+                    });
+                    cx.notify();
+                }))
+                .child("−"),
+        )
+        .child(step_bars)
+        .child(
+            div()
+                .id("app-glass-inc")
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgba(tokens.surface_subtle_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.display.window_glass_transparency =
+                            (s.display.window_glass_transparency.saturating_add(5)).min(100);
+                        if s.display.window_backdrop == WindowBackdropMode::Solid {
+                            s.display.window_backdrop = WindowBackdropMode::Auto;
+                        }
+                    });
+                    cx.notify();
+                }))
+                .child("+"),
+        )
+        .child(
+            div()
+                .w(px(76.0))
+                .text_right()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tokens.text_secondary))
+                .child(format!("{cur_trans}% · {trans_hint}")),
+        );
+
     // 10 Visual Theme Preview Cards in 2 balanced equal-width rows of 5 (zero right-edge whitespace)
     let mut style_grid = div().w_full().flex().flex_col().gap(px(8.0));
     for row_styles in TaskbarStyle::ALL.chunks(5) {
@@ -1143,10 +1270,8 @@ fn render_tab_appearance(
 
             let card_bg = if active {
                 tokens.nav_active_bg_rgba
-            } else if tokens.dark {
-                tokens.surface_subtle_rgba
             } else {
-                0xFFFFFF88
+                tokens.surface_subtle_rgba
             };
 
             row = row.child(
@@ -1479,6 +1604,20 @@ fn render_tab_appearance(
             "主题模式（深色 / 浅色 / 跟随系统）",
             "自动适配主窗口原生云母玻璃与任务栏文字、分隔线及状态条对比度",
             theme_seg,
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::Sparkles,
+            "窗口模糊材质",
+            "云母柔光采样桌面壁纸（白底不发灰）；亚克力模糊实时高斯模糊背后窗口；支持纯色模式",
+            backdrop_seg,
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::Eye,
+            "高斯模糊与玻璃通透度",
+            "点击刻度或 − / + 实时调节主窗口、卡片与浮窗的玻璃透明度（默认 60%）",
+            glass_slider,
             tokens,
         ))
         .child(argus_setting_card(

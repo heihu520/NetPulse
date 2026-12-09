@@ -23,7 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
 use crate::design::{DesignTokens, HeatmapMetric, progress_bar, svg_icon};
 use crate::runtime::AppRuntime;
-use crate::system_integration::{BackdropKind, apply_window_backdrop, position_popup_window};
+use crate::system_integration::{
+    apply_window_backdrop, position_popup_window, resolve_popup_backdrop,
+};
 use crate::tray::TrayCommand;
 
 pub const FLYOUT_WIDTH_DIP: f32 = 368.0;
@@ -59,7 +61,11 @@ impl TrafficFlyoutView {
         {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
-            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
+            apply_window_backdrop(
+                hwnd,
+                tokens.dark,
+                resolve_popup_backdrop(settings.display.window_backdrop),
+            );
             position_popup_window(
                 hwnd,
                 anchor_x,
@@ -172,7 +178,11 @@ impl TrafficFlyoutView {
         self.runtime.request_flyout_query(self.range.clone());
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);
-            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
+            apply_window_backdrop(
+                hwnd,
+                tokens.dark,
+                resolve_popup_backdrop(settings.display.window_backdrop),
+            );
             position_popup_window(
                 hwnd,
                 anchor_x,
@@ -194,18 +204,7 @@ impl Render for TrafficFlyoutView {
         let tokens = DesignTokens::from_settings(&settings);
         let speed_unit = settings.monitoring.speed_unit;
 
-        let has_backdrop = crate::system_integration::supports_system_backdrop();
-        let surface_bg = if has_backdrop {
-            if tokens.dark {
-                rgba(0x14182048)
-            } else {
-                rgba(0xFFFFFF54)
-            }
-        } else if tokens.dark {
-            rgba(0x1B222CFF)
-        } else {
-            rgba(0xF6F9FCFF)
-        };
+        let surface_bg = rgba(tokens.popup_surface_rgba);
         let active_pill_rgba = if tokens.dark { 0xFFFFFF20 } else { 0xFFFFFFE6 };
         let cta_bg_rgba = if tokens.dark { 0x10E88A20 } else { 0x05966918 };
         let cta_border_rgba = if tokens.dark { 0x10E88A55 } else { 0x05966948 };

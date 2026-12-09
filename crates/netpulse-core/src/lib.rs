@@ -20,7 +20,7 @@ pub use settings::{
     LayoutDensity, ModuleItemConfig, MonitoringSettings, NetPulseSettings, NicSelectionMode,
     ScaleMode, SpeedUnit, SystemSettings, TaskbarAnchor, TaskbarModuleKind, TaskbarSettings,
     TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind,
-    TraySettings, WebDavSettings,
+    TraySettings, WebDavSettings, WindowBackdropMode,
 };
 pub use smooth::SmoothValue;
 pub use taskbar_model::{

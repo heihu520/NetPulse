@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
     FlyoutTrigger, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor,
-    TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle,
+    TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, WindowBackdropMode,
 };
 use netpulse_history::HistoryRange;
 
@@ -167,11 +167,12 @@ pub struct DesignTokens {
     pub surface_subtle: u32,
     pub nav_active_bg: u32,
     pub border_subtle: u32,
-    // Translucent Acrylic Glass RGBA tokens (RRGGBBAA) inspired by Argus resources/theme.json
+    // Translucent Acrylic/Mica Glass RGBA tokens (RRGGBBAA) scaled by window_glass_transparency
     pub page_bg_rgba: u32,
     pub bar_bg_rgba: u32,
     pub card_bg_rgba: u32,
     pub surface_subtle_rgba: u32,
+    pub popup_surface_rgba: u32,
     pub nav_active_bg_rgba: u32,
     pub hover_bg_rgba: u32,
     pub border_subtle_rgba: u32,
@@ -193,27 +194,62 @@ pub struct DesignTokens {
     pub battery: u32,
 }
 
+fn with_alpha(rgb_hex: u32, alpha: f32) -> u32 {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+    ((rgb_hex & 0x00FF_FFFF) << 8) | (a & 0xFF)
+}
+
 impl DesignTokens {
     pub fn from_settings(s: &NetPulseSettings) -> Self {
         let dark = resolve_dark_mode(s.display.theme, false);
-        let has_mica = crate::system_integration::supports_system_backdrop();
+        let backdrop_active = crate::system_integration::supports_system_backdrop()
+            && s.display.window_backdrop != WindowBackdropMode::Solid;
+        let t = (s.display.window_glass_transparency.min(100) as f32) / 100.0;
         let p = if dark {
             &s.display.dark_palette
         } else {
             &s.display.light_palette
         };
         if dark {
+            let page_bg_rgba = if !backdrop_active {
+                0x13161BFF
+            } else if t >= 0.5 {
+                0x00000000
+            } else {
+                with_alpha(0x13161B, ((0.5 - t) / 0.5) * 0.92)
+            };
+            let bar_bg_rgba = if !backdrop_active {
+                0x0F1216FF
+            } else if t >= 0.5 {
+                with_alpha(0x000000, 0.25 - ((t - 0.5) / 0.5) * 0.19)
+            } else {
+                with_alpha(0x0F1216, 0.25 + ((0.5 - t) / 0.5) * 0.65)
+            };
+            let card_bg_rgba = if !backdrop_active {
+                0x1B1F26FF
+            } else {
+                with_alpha(0xFFFFFF, 0.095 - 0.075 * t)
+            };
+            let surface_subtle_rgba = if !backdrop_active {
+                0x222730FF
+            } else {
+                with_alpha(0xFFFFFF, 0.12 - 0.08 * t)
+            };
+            let popup_surface_rgba = if !backdrop_active {
+                0x141820FF
+            } else {
+                with_alpha(0x141820, 0.92 - 0.78 * t)
+            };
             Self {
                 dark: true,
-                // 1:1 Argus Win11 Dark Mica (transparent root lets DWM Dark Mica shine through
-                // cleanly without ever washing out over white background windows!)
                 surface_subtle: 0x222730,
                 nav_active_bg: 0x262D38,
                 border_subtle: 0x272D37,
-                page_bg_rgba: if has_mica { 0x00000000 } else { 0x13161BFF },
-                bar_bg_rgba: if has_mica { 0x00000038 } else { 0x0F1216FF },
-                card_bg_rgba: 0xFFFFFF0A,       // Argus "layer": rgb(255 255 255 / 0.039)
-                surface_subtle_rgba: 0xFFFFFF10,// Argus "control": rgb(255 255 255 / 0.063)
+                page_bg_rgba,
+                bar_bg_rgba,
+                card_bg_rgba,
+                surface_subtle_rgba,
+                popup_surface_rgba,
                 nav_active_bg_rgba: 0xFFFFFF1C, // Argus "control-checked": rgb(255 255 255 / 0.11)
                 hover_bg_rgba: 0xFFFFFF16,      // Argus "hover-strong"
                 border_subtle_rgba: 0xFFFFFF14, // Argus "stroke": rgb(255 255 255 / 0.078)
@@ -234,19 +270,46 @@ impl DesignTokens {
                 battery: p.battery,
             }
         } else {
+            let page_bg_rgba = if !backdrop_active {
+                0xF3F5F8FF
+            } else if t >= 0.5 {
+                0x00000000
+            } else {
+                with_alpha(0xF3F5F8, ((0.5 - t) / 0.5) * 0.90)
+            };
+            let bar_bg_rgba = if !backdrop_active {
+                0xECEFEFFF
+            } else if t >= 0.5 {
+                with_alpha(0xFFFFFF, 0.18 - ((t - 0.5) / 0.5) * 0.13)
+            } else {
+                with_alpha(0xFFFFFF, 0.18 + ((0.5 - t) / 0.5) * 0.72)
+            };
+            let card_alpha = (0.96 - 0.80 * t).clamp(0.16, 0.96);
+            let card_bg_rgba = if !backdrop_active {
+                0xFFFFFFFF
+            } else {
+                with_alpha(0xFFFFFF, card_alpha)
+            };
+            let surface_subtle_rgba = if !backdrop_active {
+                0xEDF2F7FF
+            } else {
+                with_alpha(0xFFFFFF, (card_alpha + 0.10).clamp(0.24, 0.96))
+            };
+            let popup_surface_rgba = if !backdrop_active {
+                0xF6F9FCFF
+            } else {
+                with_alpha(0xFFFFFF, 0.90 - 0.76 * t)
+            };
             Self {
                 dark: false,
                 surface_subtle: 0xEDF2F7,
                 nav_active_bg: 0xE6F7F0,
                 border_subtle: 0xDCE3EC,
-                // Argus-grade Win11 Light Mica Alt: pure transparent root lets desktop-wallpaper
-                // Mica Alt glow warmly even over pure white windows, while 50% translucent frosted
-                // glass cards (Argus "layer": rgb(255 255 255 / 0.5)) let soft pastel tints shine
-                // through cleanly without looking stark white.
-                page_bg_rgba: if has_mica { 0x00000000 } else { 0xF3F3F3FF },
-                bar_bg_rgba: if has_mica { 0xFFFFFF22 } else { 0xECECEFFF },
-                card_bg_rgba: 0xFFFFFF7E,       // Argus "layer": ~49% crystalline frosted glass
-                surface_subtle_rgba: 0xFFFFFF96,// ~59% airy frosted controls
+                page_bg_rgba,
+                bar_bg_rgba,
+                card_bg_rgba,
+                surface_subtle_rgba,
+                popup_surface_rgba,
                 nav_active_bg_rgba: 0x05966916, // delicate emerald-glass active highlight
                 hover_bg_rgba: 0x0000000A,      // Argus "hover": rgb(0 0 0 / 0.04)
                 border_subtle_rgba: 0x00000011, // whisper-soft glass hairline

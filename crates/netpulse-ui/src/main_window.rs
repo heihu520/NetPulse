@@ -16,7 +16,8 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
-    NetPulseSettings, NicSelectionMode, TemperatureUnit, TouchGuardMode, format_bytes, format_speed,
+    NetPulseSettings, NicSelectionMode, TemperatureUnit, TouchGuardMode, WindowBackdropMode,
+    format_bytes, format_speed,
 };
 use netpulse_history::{HistoryRange, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -35,7 +36,7 @@ use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry};
 use crate::settings_view::{SettingsTab, render_settings_page};
 use crate::system_integration::{
-    BackdropKind, apply_window_backdrop, apply_window_icon_once, resolve_dark_mode,
+    apply_window_backdrop, apply_window_icon_once, resolve_dark_mode, resolve_main_backdrop,
 };
 use crate::traffic_flyout::{TrafficFlyoutView, open_traffic_flyout};
 use crate::tray::TrayCommand;
@@ -228,7 +229,7 @@ pub struct NetPulseWindow {
     pub runtime: Arc<AppRuntime>,
     pub ui_anim: UiAnimState,
     hwnd: Option<isize>,
-    last_applied_dark: Option<bool>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
     pub page: NavPage,
     pub settings_tab: SettingsTab,
     pub history_range: HistoryRange,
@@ -261,9 +262,12 @@ impl NetPulseWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_dark = {
+        let (initial_dark, initial_backdrop) = {
             let s = runtime.settings_snapshot();
-            resolve_dark_mode(s.display.theme, false)
+            (
+                resolve_dark_mode(s.display.theme, false),
+                s.display.window_backdrop,
+            )
         };
         gpui_kit::component::Theme::change(
             if initial_dark {
@@ -281,16 +285,10 @@ impl NetPulseWindow {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
             apply_window_icon_once(hwnd);
-            // Light mode uses true Win11 Acrylic (DWMSBT_TRANSIENTWINDOW) for crisp frosted blur;
-            // Dark mode uses Win11 Dark Mica (DWMSBT_MAINWINDOW) matching Argus Obsidian glass.
             apply_window_backdrop(
                 hwnd,
                 initial_dark,
-                if initial_dark {
-                    BackdropKind::MicaBase
-                } else {
-                    BackdropKind::MicaAlt
-                },
+                resolve_main_backdrop(initial_backdrop, initial_dark),
             );
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
@@ -319,7 +317,7 @@ impl NetPulseWindow {
             runtime,
             ui_anim: UiAnimState::default(),
             hwnd: raw_hwnd,
-            last_applied_dark: Some(initial_dark),
+            last_applied_backdrop: Some((initial_dark, initial_backdrop)),
             page: NavPage::Overview,
             settings_tab: SettingsTab::Display,
             history_range: HistoryRange::Today,
@@ -1850,7 +1848,7 @@ impl NetPulseWindow {
                 let selected = settings.monitoring.selected_nics.contains(&nic_id);
                 let is_active_monitored = included_ids.contains(&nic.id.as_str());
                 let card_fill = if selected || is_active_monitored {
-                    if tokens.dark { 0xFFFFFF10 } else { 0xFFFFFF94 }
+                    tokens.surface_subtle_rgba
                 } else {
                     tokens.card_bg_rgba
                 };
@@ -2033,29 +2031,28 @@ impl Render for NetPulseWindow {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
 
-        // Only update DWM dark-mode backdrop & GPUI ThemeMode when theme actually changes
-        if self.last_applied_dark != Some(tokens.dark) {
+        // Update DWM backdrop & GPUI ThemeMode immediately when theme or backdrop material changes
+        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        if self.last_applied_backdrop != Some(desired_backdrop) {
             if let Some(raw) = self.hwnd {
                 apply_window_backdrop(
                     HWND(raw as *mut _),
                     tokens.dark,
-                    if tokens.dark {
-                        BackdropKind::MicaBase
-                    } else {
-                        BackdropKind::MicaAlt
-                    },
+                    resolve_main_backdrop(settings.display.window_backdrop, tokens.dark),
                 );
             }
-            gpui_kit::component::Theme::change(
-                if tokens.dark {
-                    gpui_kit::component::ThemeMode::Dark
-                } else {
-                    gpui_kit::component::ThemeMode::Light
-                },
-                Some(window),
-                cx,
-            );
-            self.last_applied_dark = Some(tokens.dark);
+            if self.last_applied_backdrop.map(|(d, _)| d) != Some(tokens.dark) {
+                gpui_kit::component::Theme::change(
+                    if tokens.dark {
+                        gpui_kit::component::ThemeMode::Dark
+                    } else {
+                        gpui_kit::component::ThemeMode::Light
+                    },
+                    Some(window),
+                    cx,
+                );
+            }
+            self.last_applied_backdrop = Some(desired_backdrop);
         }
 
         let content: AnyElement = match self.page {
