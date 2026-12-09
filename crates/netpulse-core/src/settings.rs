@@ -870,12 +870,33 @@ impl Default for MonitoringSettings {
     }
 }
 
+fn default_heatmap_hue_deg() -> u16 {
+    152
+}
+fn default_heatmap_saturation() -> u8 {
+    68
+}
+fn default_heatmap_intensity() -> u8 {
+    65
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HistorySettings {
     pub minute_retention_days: u32,
     pub hour_retention_days: u32,
     pub database_path: String,
+    /// Enable custom heatmap gradient color (when false, each metric uses its semantic color).
+    pub heatmap_custom_color: bool,
+    /// Custom heatmap base hue in degrees (0..=360).
+    #[serde(default = "default_heatmap_hue_deg")]
+    pub heatmap_hue_deg: u16,
+    /// Custom heatmap color saturation percentage (15..=100).
+    #[serde(default = "default_heatmap_saturation")]
+    pub heatmap_saturation: u8,
+    /// Custom heatmap brightness/contrast intensity percentage (20..=100).
+    #[serde(default = "default_heatmap_intensity")]
+    pub heatmap_intensity: u8,
 }
 
 impl Default for HistorySettings {
@@ -884,6 +905,10 @@ impl Default for HistorySettings {
             minute_retention_days: 30,
             hour_retention_days: 365,
             database_path: String::new(),
+            heatmap_custom_color: false,
+            heatmap_hue_deg: default_heatmap_hue_deg(),
+            heatmap_saturation: default_heatmap_saturation(),
+            heatmap_intensity: default_heatmap_intensity(),
         }
     }
 }

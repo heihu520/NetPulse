@@ -864,7 +864,7 @@ fn preview_net_line(
 /// Interactive high-precision 100-tick Vernier scale slider supporting direct click,
 /// smooth continuous mouse drag, fine − / + stepping, and 120Hz Gaussian wave-ripple animation.
 #[allow(clippy::too_many_arguments)]
-fn draggable_slider(
+pub(crate) fn draggable_slider(
     this: &NetPulseWindow,
     id_base: &'static str,
     target_ratio: f32,
@@ -1038,6 +1038,176 @@ fn draggable_slider(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(tokens.text_secondary))
                 .child(value_text),
+        )
+}
+
+/// Interactive 100-tick equal-height rainbow hue spectrum slider (0° ~ 360°) with 120Hz smooth
+/// needle glide, direct click, continuous mouse drag, and − / + fine stepping.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draggable_hue_slider(
+    this: &NetPulseWindow,
+    id_base: &'static str,
+    hue_deg: u16,
+    sat_pct: u8,
+    tokens: &DesignTokens,
+    on_dec: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_ratio: impl Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>) + 'static,
+    cx: &mut Context<NetPulseWindow>,
+) -> Div {
+    const TICKS: usize = 100;
+    const TICK_W: f32 = 1.0;
+    const TICK_GAP: f32 = 1.0;
+    const TRACK_W: f32 = (TICKS as f32) * TICK_W + ((TICKS - 1) as f32) * TICK_GAP;
+
+    let clamped = (hue_deg.min(360) as f32 / 360.0).clamp(0.0, 1.0);
+    this.slider_targets.borrow_mut().insert(id_base, clamped);
+    let visual = this
+        .slider_visual
+        .get(id_base)
+        .copied()
+        .unwrap_or(clamped)
+        .clamp(0.0, 1.0);
+    let is_dragging = this.slider_drag.as_ref().is_some_and(|d| d.id == id_base);
+
+    let head = visual * ((TICKS - 1) as f32);
+    let tip_boost = if is_dragging { 8.5 } else { 6.5 };
+    let sat = (sat_pct as f32 / 100.0).clamp(0.35, 1.0);
+    let light = if tokens.dark { 0.56 } else { 0.48 };
+    let head_hex = crate::design::hsl_to_rgb_hex(visual * 360.0, sat, light);
+    let halo_rgba = ((head_hex & 0x00FF_FFFF) << 8) | if is_dragging { 0x88 } else { 0x50 };
+
+    let mut ticks_row = div()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap(px(TICK_GAP));
+
+    for i in 0..TICKS {
+        let fi = i as f32;
+        let dist = (fi - head).abs();
+        let tip_lift = (1.0 - (dist / 1.15).clamp(0.0, 1.0)).powf(2.0);
+        let h_px = 8.0 + tip_lift * tip_boost;
+        let is_head = dist <= 0.55;
+        let tick_hue = fi / ((TICKS - 1) as f32) * 360.0;
+        let color_hex = if is_head {
+            if tokens.dark { 0xFFFFFF } else { head_hex }
+        } else {
+            crate::design::hsl_to_rgb_hex(tick_hue, sat, light)
+        };
+        let mut tick = div()
+            .w(px(TICK_W))
+            .h(px(h_px))
+            .rounded_full()
+            .bg(rgb(color_hex));
+        if is_head {
+            tick = tick.shadow(vec![BoxShadow {
+                color: rgba(halo_rgba).into(),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(if is_dragging { 7.5 } else { 4.5 }),
+                spread_radius: px(if is_dragging { 1.0 } else { 0.5 }),
+                inset: false,
+            }]);
+        }
+        ticks_row = ticks_row.child(tick);
+    }
+
+    let bounds_rc = Rc::clone(&this.slider_bounds);
+    let on_ratio_rc: Rc<dyn Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>)> =
+        Rc::new(on_ratio);
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id((id_base, 1usize))
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgba(tokens.surface_subtle_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(on_dec)
+                .child("−"),
+        )
+        .child(
+            div()
+                .id((id_base, 3usize))
+                .w(px(TRACK_W))
+                .h(px(24.0))
+                .relative()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                        let b = this.slider_bounds.borrow().get(id_base).copied();
+                        let (left, width) = match b {
+                            Some(bounds) if f32::from(bounds.size.width) > 1.0 => {
+                                (f32::from(bounds.origin.x), f32::from(bounds.size.width))
+                            }
+                            _ => return,
+                        };
+                        let ratio = ((f32::from(ev.position.x) - left) / width).clamp(0.0, 1.0);
+                        (on_ratio_rc)(ratio, this, cx);
+                        this.slider_drag = Some(ActiveSliderDrag {
+                            id: id_base,
+                            track_left: left,
+                            track_width: width,
+                            on_ratio: Rc::clone(&on_ratio_rc),
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(ticks_row)
+                .child(
+                    canvas(
+                        move |bounds, _window, _cx| {
+                            bounds_rc.borrow_mut().insert(id_base, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+        )
+        .child(
+            div()
+                .id((id_base, 2usize))
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(rgba(tokens.surface_subtle_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(tokens.text_primary))
+                .cursor_pointer()
+                .on_click(on_inc)
+                .child("+"),
+        )
+        .child(
+            div()
+                .min_w(px(58.0))
+                .whitespace_nowrap()
+                .text_right()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tokens.text_secondary))
+                .child(format!("{hue_deg}°")),
         )
 }
 

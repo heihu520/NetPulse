@@ -192,6 +192,11 @@ pub struct DesignTokens {
     pub upload: u32,
     pub download: u32,
     pub battery: u32,
+    // Custom heatmap gradient color settings
+    pub heatmap_custom_color: bool,
+    pub heatmap_hue_deg: u16,
+    pub heatmap_saturation: u8,
+    pub heatmap_intensity: u8,
 }
 
 fn with_alpha(rgb_hex: u32, alpha: f32) -> u32 {
@@ -281,6 +286,10 @@ impl DesignTokens {
                 upload: p.upload,
                 download: p.download,
                 battery: p.battery,
+                heatmap_custom_color: s.history.heatmap_custom_color,
+                heatmap_hue_deg: s.history.heatmap_hue_deg.min(360),
+                heatmap_saturation: s.history.heatmap_saturation.clamp(15, 100),
+                heatmap_intensity: s.history.heatmap_intensity.clamp(20, 100),
             }
         } else {
             let page_bg_rgba = if !backdrop_active {
@@ -344,12 +353,24 @@ impl DesignTokens {
                 upload: p.upload,
                 download: p.download,
                 battery: p.battery,
+                heatmap_custom_color: s.history.heatmap_custom_color,
+                heatmap_hue_deg: s.history.heatmap_hue_deg.min(360),
+                heatmap_saturation: s.history.heatmap_saturation.clamp(15, 100),
+                heatmap_intensity: s.history.heatmap_intensity.clamp(20, 100),
             }
         }
     }
 
-    /// Returns 4-level gradient colors [L1, L2, L3, L4] for the quarterly heatmap.
-    pub const fn heatmap_levels(&self, metric: HeatmapMetric) -> [u32; 4] {
+    /// Returns 4-level gradient colors [L1, L2, L3, L4] for the quarterly & 28-day heatmaps.
+    pub fn heatmap_levels(&self, metric: HeatmapMetric) -> [u32; 4] {
+        if self.heatmap_custom_color {
+            return custom_heatmap_gradient(
+                self.heatmap_hue_deg as f32,
+                self.heatmap_saturation as f32 / 100.0,
+                self.heatmap_intensity as f32 / 100.0,
+                self.dark,
+            );
+        }
         match (self.dark, metric) {
             // Total traffic: fresh green gradient
             (true, HeatmapMetric::Total) => [0x1D4735, 0x246E4E, 0x2F9E6B, 0x4ED192],
@@ -388,6 +409,64 @@ impl DesignTokens {
     /// Cell color for future calendar dates.
     pub const fn heatmap_future(&self) -> u32 {
         if self.dark { 0x181E27 } else { 0xF5F8FB }
+    }
+}
+
+/// Converts HSL (`hue_deg` 0..360, `sat` 0..1, `light` 0..1) to packed 24-bit RGB hex.
+pub fn hsl_to_rgb_hex(hue_deg: f32, sat: f32, light: f32) -> u32 {
+    let h = ((hue_deg % 360.0) + 360.0) % 360.0;
+    let s = sat.clamp(0.0, 1.0);
+    let l = light.clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let r = ((r1 + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = ((g1 + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = ((b1 + m).clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+/// Generates 4 perceptually balanced heatmap levels from custom Hue, Saturation, and Intensity.
+pub fn custom_heatmap_gradient(hue_deg: f32, sat: f32, intensity: f32, dark: bool) -> [u32; 4] {
+    let s = sat.clamp(0.15, 1.0);
+    let k = intensity.clamp(0.20, 1.0);
+    if dark {
+        // Dark mode: deep muted base -> vivid glowing peak
+        let l1 = 0.16 + 0.07 * k;
+        let l2 = 0.25 + 0.11 * k;
+        let l3 = 0.35 + 0.15 * k;
+        let l4 = 0.45 + 0.22 * k;
+        [
+            hsl_to_rgb_hex(hue_deg, s * 0.65, l1),
+            hsl_to_rgb_hex(hue_deg, s * 0.80, l2),
+            hsl_to_rgb_hex(hue_deg, s * 0.92, l3),
+            hsl_to_rgb_hex(hue_deg, s, l4),
+        ]
+    } else {
+        // Light mode: crisp airy pastel -> deep rich saturated ink
+        let l1 = 0.90 - 0.06 * k;
+        let l2 = 0.78 - 0.09 * k;
+        let l3 = 0.62 - 0.12 * k;
+        let l4 = 0.48 - 0.16 * k;
+        [
+            hsl_to_rgb_hex(hue_deg, s * 0.65, l1),
+            hsl_to_rgb_hex(hue_deg, s * 0.80, l2),
+            hsl_to_rgb_hex(hue_deg, s * 0.92, l3),
+            hsl_to_rgb_hex(hue_deg, s, l4),
+        ]
     }
 }
 

@@ -18,9 +18,11 @@ use netpulse_history::{
 
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, fluent_button, format_duration_zh,
-    progress_bar, range_label_zh, section_card, seg_item, segmented_group, stat_card,
+    hsl_to_rgb_hex, progress_bar, range_label_zh, section_card, seg_item, segmented_group,
+    stat_card, toggle_switch,
 };
 use crate::main_window::NetPulseWindow;
+use crate::settings_view::{draggable_hue_slider, draggable_slider};
 
 const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -610,8 +612,310 @@ fn render_quarterly_heatmap(
                         .child(div().w(px(12.0)).h(px(12.0)).rounded(px(3.0)).bg(rgb(levels[2])))
                         .child(div().w(px(12.0)).h(px(12.0)).rounded(px(3.0)).bg(rgb(levels[3])))
                         .child(if metric.is_traffic() { "多" } else { "高" }),
-                ),
+                )
+                .child(fluent_button(
+                    "hm-toggle-custom-color",
+                    if this.heatmap_color_panel_open {
+                        "配色调节 ▴"
+                    } else if settings.history.heatmap_custom_color {
+                        "自定义配色 · 开"
+                    } else {
+                        "自定义配色"
+                    },
+                    this.heatmap_color_panel_open || settings.history.heatmap_custom_color,
+                    false,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.heatmap_color_panel_open = !this.heatmap_color_panel_open;
+                        cx.notify();
+                    }),
+                )),
         );
+
+    let custom_color_drawer = if this.heatmap_color_panel_open {
+        let custom_on = settings.history.heatmap_custom_color;
+        let cur_hue = settings.history.heatmap_hue_deg.min(360);
+        let cur_sat = settings.history.heatmap_saturation.clamp(15, 100);
+        let cur_int = settings.history.heatmap_intensity.clamp(20, 100);
+
+        let presets: [(&'static str, u16, u8, u8); 8] = [
+            ("翡翠绿", 152, 68, 65),
+            ("冰川青", 184, 72, 65),
+            ("海洋蓝", 206, 78, 66),
+            ("极光紫", 266, 74, 68),
+            ("樱花粉", 334, 78, 68),
+            ("绯红焰", 4, 78, 66),
+            ("琥珀橙", 32, 84, 66),
+            ("青柠绿", 96, 68, 64),
+        ];
+        let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+        for (idx, (label, h, s, k)) in presets.into_iter().enumerate() {
+            let active = custom_on && cur_hue.abs_diff(h) <= 4;
+            let dot_hex = hsl_to_rgb_hex(h as f32, s as f32 / 100.0, if tokens.dark { 0.56 } else { 0.46 });
+            swatch_row = swatch_row.child(
+                div()
+                    .id(("hm-preset-c", idx))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(if active {
+                        tokens.nav_active_bg_rgba
+                    } else {
+                        tokens.surface_subtle_rgba
+                    }))
+                    .border_1()
+                    .border_color(if active {
+                        rgb(dot_hex)
+                    } else {
+                        rgba(tokens.border_subtle_rgba)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.runtime.update_settings(|cfg| {
+                            cfg.history.heatmap_custom_color = true;
+                            cfg.history.heatmap_hue_deg = h;
+                            cfg.history.heatmap_saturation = s;
+                            cfg.history.heatmap_intensity = k;
+                        });
+                        cx.notify();
+                    }))
+                    .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb(dot_hex)))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(if active {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_secondary
+                            }))
+                            .child(label),
+                    ),
+            );
+        }
+
+        Some(
+            div()
+                .w_full()
+                .mt_1()
+                .p(px(12.0))
+                .rounded(px(CTRL_RADIUS))
+                .bg(rgba(tokens.surface_subtle_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(tokens.text_primary))
+                                        .child("启用自定义热力图色彩"),
+                                )
+                                .child(toggle_switch(
+                                    "hm-sw-custom-color",
+                                    custom_on,
+                                    tokens,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color =
+                                                !cfg.history.heatmap_custom_color;
+                                        });
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(tokens.text_muted))
+                                        .child(if custom_on {
+                                            "当前应用自定义色阶（同步作用于流量浮窗）"
+                                        } else {
+                                            "关闭时各指标自动使用语义色板"
+                                        }),
+                                ),
+                        )
+                        .child(fluent_button(
+                            "hm-reset-color",
+                            "恢复默认",
+                            false,
+                            false,
+                            tokens,
+                            cx.listener(|this, _, _, cx| {
+                                this.runtime.update_settings(|cfg| {
+                                    cfg.history.heatmap_custom_color = false;
+                                    cfg.history.heatmap_hue_deg = 152;
+                                    cfg.history.heatmap_saturation = 68;
+                                    cfg.history.heatmap_intensity = 65;
+                                });
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(swatch_row)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(16.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(px(44.0))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(tokens.text_secondary))
+                                        .child("色相"),
+                                )
+                                .child(draggable_hue_slider(
+                                    this,
+                                    "sl-hm-hue",
+                                    cur_hue,
+                                    cur_sat,
+                                    tokens,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_hue_deg =
+                                                (cfg.history.heatmap_hue_deg + 350) % 360;
+                                        });
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_hue_deg =
+                                                (cfg.history.heatmap_hue_deg + 10) % 360;
+                                        });
+                                        cx.notify();
+                                    }),
+                                    |ratio, this, cx| {
+                                        let h = (ratio * 360.0).round().clamp(0.0, 360.0) as u16;
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_hue_deg = h;
+                                        });
+                                        cx.notify();
+                                    },
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(px(44.0))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(tokens.text_secondary))
+                                        .child("饱和度"),
+                                )
+                                .child(draggable_slider(
+                                    this,
+                                    "sl-hm-sat",
+                                    (cur_sat as f32 - 15.0) / 85.0,
+                                    format!("{cur_sat}%"),
+                                    tokens,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_saturation =
+                                                cfg.history.heatmap_saturation.saturating_sub(5).max(15);
+                                        });
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_saturation =
+                                                (cfg.history.heatmap_saturation + 5).min(100);
+                                        });
+                                        cx.notify();
+                                    }),
+                                    |ratio, this, cx| {
+                                        let s = (15.0 + ratio * 85.0).round().clamp(15.0, 100.0) as u8;
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_saturation = s;
+                                        });
+                                        cx.notify();
+                                    },
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(px(44.0))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(tokens.text_secondary))
+                                        .child("亮度"),
+                                )
+                                .child(draggable_slider(
+                                    this,
+                                    "sl-hm-int",
+                                    (cur_int as f32 - 20.0) / 80.0,
+                                    format!("{cur_int}%"),
+                                    tokens,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_intensity =
+                                                cfg.history.heatmap_intensity.saturating_sub(5).max(20);
+                                        });
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_intensity =
+                                                (cfg.history.heatmap_intensity + 5).min(100);
+                                        });
+                                        cx.notify();
+                                    }),
+                                    |ratio, this, cx| {
+                                        let k = (20.0 + ratio * 80.0).round().clamp(20.0, 100.0) as u8;
+                                        this.runtime.update_settings(|cfg| {
+                                            cfg.history.heatmap_custom_color = true;
+                                            cfg.history.heatmap_intensity = k;
+                                        });
+                                        cx.notify();
+                                    },
+                                    cx,
+                                )),
+                        ),
+                ),
+        )
+    } else {
+        None
+    };
 
     section_card(tokens)
         .flex()
@@ -667,6 +971,7 @@ fn render_quarterly_heatmap(
                 .child(tooltip_text),
         )
         .child(quarter_stats_bar)
+        .children(custom_color_drawer)
 }
 
 fn inline_kpi(label: &'static str, value: String, tokens: &DesignTokens) -> Div {
