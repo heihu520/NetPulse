@@ -890,11 +890,10 @@ fn draggable_slider(
         .clamp(0.0, 1.0);
     let is_dragging = this.slider_drag.as_ref().is_some_and(|d| d.id == id_base);
 
-    let track_empty = if tokens.dark { 0xFFFFFF1C } else { 0x00000018 };
-    let track_major = if tokens.dark { 0xFFFFFF30 } else { 0x0000002B };
+    let track_empty = if tokens.dark { 0xFFFFFF1E } else { 0x00000018 };
     let head = visual * ((TICKS - 1) as f32);
-    let active_boost = if is_dragging { 12.0 } else { 9.0 };
-    let halo_rgba = ((tokens.accent & 0x00FF_FFFF) << 8) | if is_dragging { 0x80 } else { 0x48 };
+    let tip_boost = if is_dragging { 8.5 } else { 6.5 };
+    let halo_rgba = ((tokens.accent & 0x00FF_FFFF) << 8) | if is_dragging { 0x78 } else { 0x42 };
 
     let mut ticks_row = div()
         .w_full()
@@ -906,15 +905,9 @@ fn draggable_slider(
     for i in 0..TICKS {
         let fi = i as f32;
         let dist = (fi - head).abs();
-        let is_major = i % 10 == 0 || i == TICKS - 1;
-        let base_h = if is_major { 9.0 } else { 6.0 };
-        // True Gaussian bell wave around the active needle (120Hz silky glide)
-        let wave = if dist < 9.5 {
-            (-(dist * dist) / (2.0 * 2.8 * 2.8)).exp()
-        } else {
-            0.0
-        };
-        let h_px = (base_h + wave * active_boost).min(22.0);
+        // Uniform equal-height ticks (8px); only the very tip needle at the active end rises higher
+        let tip_lift = (1.0 - (dist / 1.15).clamp(0.0, 1.0)).powf(2.0);
+        let h_px = 8.0 + tip_lift * tip_boost;
         let is_head = dist <= 0.55;
 
         let lit_frac = if i == 0 && visual <= 0.001 {
@@ -927,7 +920,7 @@ fn draggable_slider(
         } else if lit_frac >= 0.98 {
             rgb(tokens.accent)
         } else if lit_frac <= 0.02 {
-            rgba(if is_major { track_major } else { track_empty })
+            rgba(track_empty)
         } else {
             let a = (lit_frac * 255.0).round().clamp(36.0, 255.0) as u32;
             rgba(((tokens.accent & 0x00FF_FFFF) << 8) | a)
@@ -942,8 +935,8 @@ fn draggable_slider(
             tick = tick.shadow(vec![BoxShadow {
                 color: rgba(halo_rgba).into(),
                 offset: point(px(0.0), px(0.0)),
-                blur_radius: px(if is_dragging { 8.0 } else { 5.0 }),
-                spread_radius: px(if is_dragging { 1.5 } else { 0.5 }),
+                blur_radius: px(if is_dragging { 7.0 } else { 4.5 }),
+                spread_radius: px(if is_dragging { 1.0 } else { 0.5 }),
                 inset: false,
             }]);
         }
