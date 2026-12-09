@@ -240,15 +240,16 @@ impl DesignTokens {
                 nav_active_bg: 0xE6F7F0,
                 border_subtle: 0xDCE3EC,
                 // Argus-grade Win11 Light Mica Alt: pure transparent root lets desktop-wallpaper
-                // Mica Alt glow warmly even over pure white windows, while 78% luminous white cards
-                // with soft drop shadows provide crisp, airy figure-ground elevation.
+                // Mica Alt glow warmly even over pure white windows, while 50% translucent frosted
+                // glass cards (Argus "layer": rgb(255 255 255 / 0.5)) let soft pastel tints shine
+                // through cleanly without looking stark white.
                 page_bg_rgba: if has_mica { 0x00000000 } else { 0xF3F3F3FF },
-                bar_bg_rgba: if has_mica { 0xFFFFFF2E } else { 0xECECEFFF },
-                card_bg_rgba: 0xFFFFFFC8,       // Argus "layer-strong": 78% luminous white glass
-                surface_subtle_rgba: 0xFFFFFFB8,// Argus "control": 72% crisp frosted control
+                bar_bg_rgba: if has_mica { 0xFFFFFF22 } else { 0xECECEFFF },
+                card_bg_rgba: 0xFFFFFF7E,       // Argus "layer": ~49% crystalline frosted glass
+                surface_subtle_rgba: 0xFFFFFF96,// ~59% airy frosted controls
                 nav_active_bg_rgba: 0x05966916, // delicate emerald-glass active highlight
                 hover_bg_rgba: 0x0000000A,      // Argus "hover": rgb(0 0 0 / 0.04)
-                border_subtle_rgba: 0x00000013, // Argus "stroke": rgb(0 0 0 / 0.075)
+                border_subtle_rgba: 0x00000011, // whisper-soft glass hairline
                 seg_bg_rgba: 0x0000000B,        // subtle recessed glass groove
                 text_primary: 0x1B1C22,         // Argus light ink
                 text_secondary: 0x5B5F6D,       // Argus light ink-2
@@ -440,7 +441,7 @@ pub fn section_card(tokens: &DesignTokens) -> Div {
         .border_color(rgba(tokens.border_subtle_rgba))
         .when(!tokens.dark, |d| {
             d.shadow(vec![BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.045),
+                color: hsla(0.0, 0.0, 0.0, 0.032),
                 offset: point(px(0.0), px(1.5)),
                 blur_radius: px(6.0),
                 spread_radius: px(0.0),

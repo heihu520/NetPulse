@@ -1850,7 +1850,7 @@ impl NetPulseWindow {
                 let selected = settings.monitoring.selected_nics.contains(&nic_id);
                 let is_active_monitored = included_ids.contains(&nic.id.as_str());
                 let card_fill = if selected || is_active_monitored {
-                    if tokens.dark { 0xFFFFFF10 } else { 0xFFFFFFB8 }
+                    if tokens.dark { 0xFFFFFF10 } else { 0xFFFFFF94 }
                 } else {
                     tokens.card_bg_rgba
                 };

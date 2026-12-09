@@ -1146,7 +1146,7 @@ fn render_tab_appearance(
             } else if tokens.dark {
                 tokens.surface_subtle_rgba
             } else {
-                0xFFFFFFCC
+                0xFFFFFF88
             };
 
             row = row.child(
