@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use netpulse_core::{
-    AlertLevel, TaskbarAnchor, TaskbarModuleKind, TouchGuardMode, TrayMetricKind, format_bytes,
-    format_speed,
+    AlertLevel, TaskbarAnchor, TaskbarModuleKind, TouchGuardMode, TrayMetricKind,
+    WindowBackdropMode, format_bytes, format_speed,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -46,6 +46,7 @@ pub struct TrayMenuView {
     runtime: Arc<AppRuntime>,
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
     visible: bool,
     activated_once: bool,
     shown_at: Instant,
@@ -73,7 +74,7 @@ impl TrayMenuView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop),
+                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
             );
             position_popup_window(
                 hwnd,
@@ -185,6 +186,7 @@ impl TrayMenuView {
             runtime,
             tray_tx,
             hwnd: raw_hwnd,
+            last_applied_backdrop: Some((tokens.dark, settings.display.window_backdrop)),
             visible: true,
             activated_once: false,
             shown_at: Instant::now(),
@@ -222,7 +224,7 @@ impl TrayMenuView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop),
+                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
             );
             position_popup_window(
                 hwnd,
@@ -433,6 +435,18 @@ impl Render for TrayMenuView {
         let settings = self.runtime.settings_snapshot();
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
+
+        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        if self.last_applied_backdrop != Some(desired_backdrop) {
+            if let Some(raw) = self.hwnd {
+                apply_window_backdrop(
+                    HWND(raw as *mut _),
+                    tokens.dark,
+                    resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                );
+            }
+            self.last_applied_backdrop = Some(desired_backdrop);
+        }
 
         let surface_bg = rgba(tokens.popup_surface_rgba);
         let chip_rgba = tokens.surface_subtle_rgba;

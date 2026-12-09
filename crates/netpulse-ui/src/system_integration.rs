@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT};
+use windows::Win32::Foundation::{
+    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT,
+};
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
@@ -20,11 +22,12 @@ use windows::Win32::System::Threading::{
     GetCurrentProcessId, GetCurrentThreadId, NORMAL_PRIORITY_CLASS, SetPriorityClass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowLongW,
-    GetWindowThreadProcessId, GWL_EXSTYLE, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-    LR_DEFAULTCOLOR, LoadImageW, SW_SHOW, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
-    SendMessageW, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WM_SETICON,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    AllowSetForegroundWindow, BringWindowToTop, FindWindowW, GetForegroundWindow, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, GWL_EXSTYLE, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
+    IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LWA_ALPHA, LoadImageW, SW_SHOW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, ShowWindow, WM_SETICON,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{
@@ -200,11 +203,10 @@ pub const fn resolve_main_backdrop(mode: WindowBackdropMode, dark: bool) -> Back
     }
 }
 
-pub const fn resolve_popup_backdrop(mode: WindowBackdropMode) -> BackdropKind {
-    match mode {
-        WindowBackdropMode::Solid => BackdropKind::None,
-        _ => BackdropKind::Acrylic,
-    }
+/// Popup windows (traffic flyout, tray quick panel, tray hover card) follow the exact same
+/// backdrop material as the main window so their blur/Mica look is 100% consistent.
+pub const fn resolve_popup_backdrop(mode: WindowBackdropMode, dark: bool) -> BackdropKind {
+    resolve_main_backdrop(mode, dark)
 }
 
 /// Applies Windows 11 rounded corners, immersive dark mode titlebar, and native
@@ -245,7 +247,38 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, kind: BackdropKind) {
     }
 }
 
+/// Returns the bounding rect of the Windows 10/11 system tray overflow popup if it is currently
+/// visible and contains (or is immediately adjacent to) the given physical screen point.
+unsafe fn visible_tray_overflow_rect_at(x: i32, y: i32) -> Option<RECT> {
+    unsafe {
+        for class in [
+            w!("TopLevelWindowForOverflowXamlIsland"),
+            w!("NotifyIconOverflowWindow"),
+        ] {
+            if let Ok(ov_hwnd) = FindWindowW(class, None)
+                && !ov_hwnd.0.is_null()
+                && IsWindowVisible(ov_hwnd).as_bool()
+            {
+                let mut rc = RECT::default();
+                if GetWindowRect(ov_hwnd, &mut rc).is_ok() {
+                    let pad = 16;
+                    if x >= rc.left - pad
+                        && x <= rc.right + pad
+                        && y >= rc.top - pad
+                        && y <= rc.bottom + pad
+                    {
+                        return Some(rc);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Computes DPI-aware clamped popup bounds inside the monitor work area.
+/// When `avoid_anchor_overlap` is true (used by hover preview cards), ensures the popup sits
+/// strictly ABOVE the tray overflow panel or taskbar so it never covers the tray icon.
 unsafe fn compute_popup_rect(
     hwnd: HWND,
     anchor_x_px: i32,
@@ -253,13 +286,14 @@ unsafe fn compute_popup_rect(
     width_dip: f32,
     height_dip: f32,
     center_horizontally: bool,
+    avoid_anchor_overlap: bool,
 ) -> (i32, i32, i32, i32) {
     unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96) as f32;
         let scale = dpi / 96.0;
         let w_px = (width_dip * scale).round() as i32;
         let h_px = (height_dip * scale).round() as i32;
-        let margin = (8.0 * scale).round() as i32;
+        let margin = (10.0 * scale).round() as i32;
 
         let hmon = MonitorFromPoint(
             POINT {
@@ -275,7 +309,7 @@ unsafe fn compute_popup_rect(
         let work = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
             mi.rcWork
         } else {
-            windows::Win32::Foundation::RECT {
+            RECT {
                 left: 0,
                 top: 0,
                 right: 1920,
@@ -283,12 +317,30 @@ unsafe fn compute_popup_rect(
             }
         };
 
-        let raw_x = if center_horizontally {
+        let overflow_rc = if avoid_anchor_overlap {
+            visible_tray_overflow_rect_at(anchor_x_px, anchor_y_px)
+        } else {
+            None
+        };
+
+        let raw_x = if let Some(ov) = overflow_rc {
+            (ov.left + ov.right) / 2 - w_px / 2
+        } else if center_horizontally {
             anchor_x_px - w_px / 2
         } else {
             anchor_x_px - w_px + (16.0 * scale).round() as i32
         };
-        let raw_y = anchor_y_px - h_px - margin;
+
+        let raw_y = if let Some(ov) = overflow_rc {
+            // Sit cleanly ABOVE the entire tray overflow popup so zero icons are obscured!
+            ov.top - h_px - margin
+        } else if avoid_anchor_overlap {
+            // Sit cleanly above both the cursor/icon (22 DIP clearance) and the taskbar work area
+            let safe_bottom = (anchor_y_px - (22.0 * scale).round() as i32).min(work.bottom);
+            safe_bottom - h_px - margin
+        } else {
+            anchor_y_px - h_px - margin
+        };
 
         let max_x = (work.right - w_px - margin).max(work.left + margin);
         let max_y = (work.bottom - h_px - margin).max(work.top + margin);
@@ -299,7 +351,7 @@ unsafe fn compute_popup_rect(
 }
 
 /// Positions and shows a non-activating topmost tooltip/hover popup without stealing focus
-/// or intercepting clicks (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT).
+/// or intercepting clicks (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`).
 pub fn position_popup_noactivate(
     hwnd: HWND,
     anchor_x_px: i32,
@@ -310,10 +362,18 @@ pub fn position_popup_noactivate(
 ) {
     unsafe {
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        let want = ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0;
-        if want != ex {
+        let want = ex
+            | WS_EX_LAYERED.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_TRANSPARENT.0;
+        let style_changed = want != ex;
+        if style_changed {
             SetWindowLongW(hwnd, GWL_EXSTYLE, want as i32);
         }
+        // Required whenever WS_EX_LAYERED is present on a DirectComposition window so the window
+        // stays 100% visible while WS_EX_TRANSPARENT enforces true OS-level click-through.
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
         let (x, y, w_px, h_px) = compute_popup_rect(
             hwnd,
             anchor_x_px,
@@ -321,16 +381,13 @@ pub fn position_popup_noactivate(
             width_dip,
             height_dip,
             center_horizontally,
+            true,
         );
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            x,
-            y,
-            w_px,
-            h_px,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
-        );
+        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER;
+        if style_changed {
+            flags |= SWP_FRAMECHANGED;
+        }
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w_px, h_px, flags);
     }
 }
 
@@ -352,6 +409,7 @@ pub fn position_popup_window(
             width_dip,
             height_dip,
             center_horizontally,
+            false,
         );
         let _ = AllowSetForegroundWindow(GetCurrentProcessId());
         let _ = ShowWindow(hwnd, SW_SHOW);

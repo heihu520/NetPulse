@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use netpulse_core::{format_bytes, format_speed};
+use netpulse_core::{WindowBackdropMode, format_bytes, format_speed};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
@@ -26,6 +26,7 @@ pub const HOVER_HEIGHT_DIP: f32 = 196.0;
 pub struct TrayHoverView {
     runtime: Arc<AppRuntime>,
     hwnd: Option<isize>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
     visible: bool,
 }
 
@@ -48,7 +49,7 @@ impl TrayHoverView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop),
+                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
             );
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
@@ -83,6 +84,7 @@ impl TrayHoverView {
         Self {
             runtime,
             hwnd: raw_hwnd,
+            last_applied_backdrop: Some((tokens.dark, settings.display.window_backdrop)),
             visible: true,
         }
     }
@@ -105,7 +107,7 @@ impl TrayHoverView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop),
+                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
             );
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
@@ -122,6 +124,18 @@ impl Render for TrayHoverView {
         let settings = self.runtime.settings_snapshot();
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
+
+        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        if self.last_applied_backdrop != Some(desired_backdrop) {
+            if let Some(raw) = self.hwnd {
+                apply_window_backdrop(
+                    HWND(raw as *mut _),
+                    tokens.dark,
+                    resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                );
+            }
+            self.last_applied_backdrop = Some(desired_backdrop);
+        }
 
         let surface_bg = rgba(tokens.popup_surface_rgba);
         let (uv, uu) = format_speed(live.network.tx_bps, settings.monitoring.speed_unit);

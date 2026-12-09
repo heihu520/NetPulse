@@ -211,35 +211,35 @@ impl DesignTokens {
             &s.display.light_palette
         };
         if dark {
+            // Smooth full-range 0%..100% obsidian glass curve matching Light Mode's wide dynamic range:
+            // 0% = near-solid dark (#12151B 94% + #222834 92% cards),
+            // 60% = balanced Argus obsidian glass (25% page veil + 46% smoked-glass cards),
+            // 100% = maximum raw native Dark Acrylic / Mica (0% page veil + 14% crystal-dark cards).
             let page_bg_rgba = if !backdrop_active {
                 0x13161BFF
-            } else if t >= 0.5 {
+            } else if t >= 0.99 {
                 0x00000000
             } else {
-                with_alpha(0x13161B, ((0.5 - t) / 0.5) * 0.92)
+                with_alpha(0x12151B, (1.0 - t).powf(1.45) * 0.94)
             };
             let bar_bg_rgba = if !backdrop_active {
                 0x0F1216FF
-            } else if t >= 0.5 {
-                with_alpha(0x000000, 0.25 - ((t - 0.5) / 0.5) * 0.19)
             } else {
-                with_alpha(0x0F1216, 0.25 + ((0.5 - t) / 0.5) * 0.65)
+                with_alpha(0x0C0F14, (1.0 - t).powf(1.30) * 0.86 + 0.06)
             };
+            let card_alpha = (0.92 - 0.78 * t).clamp(0.14, 0.92);
             let card_bg_rgba = if !backdrop_active {
                 0x1B1F26FF
             } else {
-                with_alpha(0xFFFFFF, 0.095 - 0.075 * t)
+                with_alpha(0x222834, card_alpha)
             };
             let surface_subtle_rgba = if !backdrop_active {
                 0x222730FF
             } else {
-                with_alpha(0xFFFFFF, 0.12 - 0.08 * t)
+                with_alpha(0x2B3342, (card_alpha + 0.08).clamp(0.18, 0.94))
             };
-            let popup_surface_rgba = if !backdrop_active {
-                0x141820FF
-            } else {
-                with_alpha(0x141820, 0.92 - 0.78 * t)
-            };
+            // Popups match the main window's exact backdrop canvas so blur/Mica stays 1:1 consistent.
+            let popup_surface_rgba = page_bg_rgba;
             Self {
                 dark: true,
                 surface_subtle: 0x222730,
@@ -295,11 +295,8 @@ impl DesignTokens {
             } else {
                 with_alpha(0xFFFFFF, (card_alpha + 0.10).clamp(0.24, 0.96))
             };
-            let popup_surface_rgba = if !backdrop_active {
-                0xF6F9FCFF
-            } else {
-                with_alpha(0xFFFFFF, 0.90 - 0.76 * t)
-            };
+            // Popups match the main window's exact backdrop canvas so blur/Mica stays 1:1 consistent.
+            let popup_surface_rgba = page_bg_rgba;
             Self {
                 dark: false,
                 surface_subtle: 0xEDF2F7,
@@ -1287,7 +1284,8 @@ pub fn fluent_slider(
         )
         .child(
             div()
-                .w(px(62.0))
+                .min_w(px(82.0))
+                .whitespace_nowrap()
                 .text_right()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)

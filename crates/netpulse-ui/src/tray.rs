@@ -73,6 +73,7 @@ struct TrayState {
     last_live_gen: u64,
     last_settings_gen: u64,
     hover_active: bool,
+    hover_entered_at: Option<Instant>,
     hover_anchor: POINT,
     last_hover_move: Instant,
     last_menu_trigger: Instant,
@@ -124,6 +125,7 @@ unsafe fn run_tray_loop(runtime: Arc<AppRuntime>, tx: Sender<TrayCommand>) {
         last_live_gen: 0,
         last_settings_gen: 0,
         hover_active: false,
+        hover_entered_at: None,
         hover_anchor: POINT::default(),
         last_hover_move: Instant::now() - Duration::from_secs(10),
         last_menu_trigger: Instant::now() - Duration::from_secs(10),
@@ -150,7 +152,7 @@ unsafe fn run_tray_loop(runtime: Arc<AppRuntime>, tx: Sender<TrayCommand>) {
 
     add_tray_icon(hwnd, (*state_ptr).brand_icon);
     let _ = SetTimer(Some(hwnd), TIMER_REFRESH_ICON, 200, None);
-    let _ = SetTimer(Some(hwnd), TIMER_HOVER_CHECK, 180, None);
+    let _ = SetTimer(Some(hwnd), TIMER_HOVER_CHECK, 80, None);
 
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -506,14 +508,34 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TIMER => {
             if wparam.0 == TIMER_REFRESH_ICON {
                 refresh_tray_icon(hwnd, state);
-            } else if wparam.0 == TIMER_HOVER_CHECK && state.hover_active {
+            } else if wparam.0 == TIMER_HOVER_CHECK {
                 let mut cur = POINT::default();
-                let moved_away = GetCursorPos(&mut cur).is_ok()
-                    && ((cur.x - state.hover_anchor.x).abs() > 36
-                        || (cur.y - state.hover_anchor.y).abs() > 36);
-                if moved_away || state.last_hover_move.elapsed() > Duration::from_secs(6) {
-                    state.hover_active = false;
-                    let _ = state.tx.send(TrayCommand::HideTrayHover);
+                let cursor_ok = GetCursorPos(&mut cur).is_ok();
+                let dist_exceeded = |limit: i32| {
+                    cursor_ok
+                        && ((cur.x - state.hover_anchor.x).abs() > limit
+                            || (cur.y - state.hover_anchor.y).abs() > limit)
+                };
+                if state.hover_active {
+                    if dist_exceeded(32) || state.last_hover_move.elapsed() > Duration::from_secs(6)
+                    {
+                        state.hover_active = false;
+                        state.hover_entered_at = None;
+                        let _ = state.tx.send(TrayCommand::HideTrayHover);
+                    }
+                } else if let Some(entered) = state.hover_entered_at {
+                    if dist_exceeded(28)
+                        || state.runtime.tray_panel_open.load(Ordering::Relaxed)
+                        || !state.runtime.settings_snapshot().tray.show_hover_card
+                    {
+                        state.hover_entered_at = None;
+                    } else if entered.elapsed() >= Duration::from_millis(340) {
+                        state.hover_active = true;
+                        let _ = state.tx.send(TrayCommand::ShowTrayHover {
+                            screen_x: state.hover_anchor.x,
+                            screen_y: state.hover_anchor.y,
+                        });
+                    }
                 }
             }
             LRESULT(0)
@@ -529,17 +551,24 @@ unsafe extern "system" fn tray_wnd_proc(
                         if GetCursorPos(&mut pt).is_ok() {
                             state.last_hover_move = Instant::now();
                             if !state.hover_active {
-                                state.hover_active = true;
+                                if state.hover_entered_at.is_none() {
+                                    state.hover_entered_at = Some(Instant::now());
+                                }
                                 state.hover_anchor = pt;
-                                let _ = state.tx.send(TrayCommand::ShowTrayHover {
-                                    screen_x: pt.x,
-                                    screen_y: pt.y,
-                                });
                             }
                         }
                     }
                 }
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                    // Cancel any pending or visible hover card the instant the user starts clicking
+                    state.hover_entered_at = None;
+                    if state.hover_active {
+                        state.hover_active = false;
+                        let _ = state.tx.send(TrayCommand::HideTrayHover);
+                    }
+                }
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                    state.hover_entered_at = None;
                     if state.hover_active {
                         state.hover_active = false;
                         let _ = state.tx.send(TrayCommand::HideTrayHover);
@@ -553,6 +582,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         return LRESULT(0);
                     }
                     state.last_menu_trigger = Instant::now();
+                    state.hover_entered_at = None;
                     // MSDN KB135788: claim foreground activation rights right inside the click
                     // message so our GPUI popup thread can cleanly take foreground focus.
                     let _ = AllowSetForegroundWindow(

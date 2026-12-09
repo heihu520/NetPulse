@@ -1197,7 +1197,8 @@ fn render_tab_appearance(
         )
         .child(
             div()
-                .w(px(76.0))
+                .min_w(px(86.0))
+                .whitespace_nowrap()
                 .text_right()
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)

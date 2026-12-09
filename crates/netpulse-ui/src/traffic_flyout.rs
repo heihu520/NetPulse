@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use chrono::{Duration as ChronoDuration, Local};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use netpulse_core::{format_bytes, format_speed};
+use netpulse_core::{WindowBackdropMode, format_bytes, format_speed};
 use netpulse_history::HistoryRange;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
@@ -35,6 +35,7 @@ pub struct TrafficFlyoutView {
     runtime: Arc<AppRuntime>,
     tray_tx: Sender<TrayCommand>,
     hwnd: Option<isize>,
+    last_applied_backdrop: Option<(bool, WindowBackdropMode)>,
     visible: bool,
     shown_at: Instant,
     last_blur_hide: Option<Instant>,
@@ -64,7 +65,7 @@ impl TrafficFlyoutView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop),
+                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
             );
             position_popup_window(
                 hwnd,
@@ -133,6 +134,7 @@ impl TrafficFlyoutView {
             runtime,
             tray_tx,
             hwnd: raw_hwnd,
+            last_applied_backdrop: Some((tokens.dark, settings.display.window_backdrop)),
             visible: true,
             shown_at: Instant::now(),
             last_blur_hide: None,
@@ -181,7 +183,7 @@ impl TrafficFlyoutView {
             apply_window_backdrop(
                 hwnd,
                 tokens.dark,
-                resolve_popup_backdrop(settings.display.window_backdrop),
+                resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
             );
             position_popup_window(
                 hwnd,
@@ -203,6 +205,18 @@ impl Render for TrafficFlyoutView {
         let live = self.runtime.live_snapshot();
         let tokens = DesignTokens::from_settings(&settings);
         let speed_unit = settings.monitoring.speed_unit;
+
+        let desired_backdrop = (tokens.dark, settings.display.window_backdrop);
+        if self.last_applied_backdrop != Some(desired_backdrop) {
+            if let Some(raw) = self.hwnd {
+                apply_window_backdrop(
+                    HWND(raw as *mut _),
+                    tokens.dark,
+                    resolve_popup_backdrop(settings.display.window_backdrop, tokens.dark),
+                );
+            }
+            self.last_applied_backdrop = Some(desired_backdrop);
+        }
 
         let surface_bg = rgba(tokens.popup_surface_rgba);
         let active_pill_rgba = if tokens.dark { 0xFFFFFF20 } else { 0xFFFFFFE6 };
