@@ -861,9 +861,8 @@ fn preview_net_line(
         )
 }
 
-/// Interactive precision-segmented tick slider (11 rounded micro-blocks) supporting direct
-/// track click, smooth continuous mouse drag, fine − / + stepping, and 120Hz wave-ripple
-/// height & glow easing animation across every tick block.
+/// Interactive high-precision 100-tick Vernier scale slider supporting direct click,
+/// smooth continuous mouse drag, fine − / + stepping, and 120Hz Gaussian wave-ripple animation.
 #[allow(clippy::too_many_arguments)]
 fn draggable_slider(
     this: &NetPulseWindow,
@@ -876,9 +875,9 @@ fn draggable_slider(
     on_ratio: impl Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>) + 'static,
     cx: &mut Context<NetPulseWindow>,
 ) -> Div {
-    const TICKS: usize = 11;
-    const TICK_W: f32 = 11.5;
-    const TICK_GAP: f32 = 3.0;
+    const TICKS: usize = 100;
+    const TICK_W: f32 = 1.0;
+    const TICK_GAP: f32 = 1.0;
     const TRACK_W: f32 = (TICKS as f32) * TICK_W + ((TICKS - 1) as f32) * TICK_GAP;
 
     let clamped = target_ratio.clamp(0.0, 1.0);
@@ -891,10 +890,11 @@ fn draggable_slider(
         .clamp(0.0, 1.0);
     let is_dragging = this.slider_drag.as_ref().is_some_and(|d| d.id == id_base);
 
-    let track_empty = if tokens.dark { 0xFFFFFF1E } else { 0x00000018 };
+    let track_empty = if tokens.dark { 0xFFFFFF1C } else { 0x00000018 };
+    let track_major = if tokens.dark { 0xFFFFFF30 } else { 0x0000002B };
     let head = visual * ((TICKS - 1) as f32);
-    let active_boost = if is_dragging { 9.0 } else { 6.5 };
-    let halo_rgba = ((tokens.accent & 0x00FF_FFFF) << 8) | if is_dragging { 0x66 } else { 0x38 };
+    let active_boost = if is_dragging { 12.0 } else { 9.0 };
+    let halo_rgba = ((tokens.accent & 0x00FF_FFFF) << 8) | if is_dragging { 0x80 } else { 0x48 };
 
     let mut ticks_row = div()
         .w_full()
@@ -906,37 +906,44 @@ fn draggable_slider(
     for i in 0..TICKS {
         let fi = i as f32;
         let dist = (fi - head).abs();
-        // Smooth wave swell around the current head tick (120Hz eased)
-        let wave = (1.0 - (dist / 1.45).clamp(0.0, 1.0)).powf(1.55);
-        let h_px = 8.0 + wave * active_boost;
-        let is_head = dist < 0.55;
+        let is_major = i % 10 == 0 || i == TICKS - 1;
+        let base_h = if is_major { 9.0 } else { 6.0 };
+        // True Gaussian bell wave around the active needle (120Hz silky glide)
+        let wave = if dist < 9.5 {
+            (-(dist * dist) / (2.0 * 2.8 * 2.8)).exp()
+        } else {
+            0.0
+        };
+        let h_px = (base_h + wave * active_boost).min(22.0);
+        let is_head = dist <= 0.55;
 
-        // Smooth fractional lit state on the boundary tick for zero harsh jumping
         let lit_frac = if i == 0 && visual <= 0.001 {
             1.0
         } else {
             (head - fi + 1.0).clamp(0.0, 1.0)
         };
-        let block_bg = if lit_frac >= 0.98 {
+        let block_bg = if is_head {
+            rgb(if tokens.dark { 0xFFFFFF } else { tokens.accent })
+        } else if lit_frac >= 0.98 {
             rgb(tokens.accent)
         } else if lit_frac <= 0.02 {
-            rgba(track_empty)
+            rgba(if is_major { track_major } else { track_empty })
         } else {
             let a = (lit_frac * 255.0).round().clamp(36.0, 255.0) as u32;
             rgba(((tokens.accent & 0x00FF_FFFF) << 8) | a)
         };
 
         let mut tick = div()
-            .flex_1()
+            .w(px(TICK_W))
             .h(px(h_px))
-            .rounded(px(3.0))
+            .rounded_full()
             .bg(block_bg);
         if is_head {
             tick = tick.shadow(vec![BoxShadow {
                 color: rgba(halo_rgba).into(),
                 offset: point(px(0.0), px(0.0)),
-                blur_radius: px(if is_dragging { 7.0 } else { 4.0 }),
-                spread_radius: px(if is_dragging { 1.0 } else { 0.0 }),
+                blur_radius: px(if is_dragging { 8.0 } else { 5.0 }),
+                spread_radius: px(if is_dragging { 1.5 } else { 0.5 }),
                 inset: false,
             }]);
         }
