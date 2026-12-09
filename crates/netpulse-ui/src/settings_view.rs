@@ -861,8 +861,9 @@ fn preview_net_line(
         )
 }
 
-/// Interactive Fluent slider supporting direct track click, smooth continuous mouse drag,
-/// fine − / + stepping, and 120Hz silky thumb + fill easing animation.
+/// Interactive precision-segmented tick slider (11 rounded micro-blocks) supporting direct
+/// track click, smooth continuous mouse drag, fine − / + stepping, and 120Hz wave-ripple
+/// height & glow easing animation across every tick block.
 #[allow(clippy::too_many_arguments)]
 fn draggable_slider(
     this: &NetPulseWindow,
@@ -875,7 +876,11 @@ fn draggable_slider(
     on_ratio: impl Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>) + 'static,
     cx: &mut Context<NetPulseWindow>,
 ) -> Div {
-    const TRACK_W: f32 = 152.0;
+    const TICKS: usize = 11;
+    const TICK_W: f32 = 11.5;
+    const TICK_GAP: f32 = 3.0;
+    const TRACK_W: f32 = (TICKS as f32) * TICK_W + ((TICKS - 1) as f32) * TICK_GAP;
+
     let clamped = target_ratio.clamp(0.0, 1.0);
     this.slider_targets.borrow_mut().insert(id_base, clamped);
     let visual = this
@@ -886,43 +891,61 @@ fn draggable_slider(
         .clamp(0.0, 1.0);
     let is_dragging = this.slider_drag.as_ref().is_some_and(|d| d.id == id_base);
 
-    let track_bg = if tokens.dark { 0xFFFFFF1C } else { 0x00000018 };
-    let knob_sz = if is_dragging { 16.5 } else { 13.5 };
-    let fill_w = (visual * TRACK_W).clamp(0.0, TRACK_W);
-    let knob_left = (visual * (TRACK_W - knob_sz)).clamp(0.0, TRACK_W - knob_sz);
-    let knob_top = (24.0 - knob_sz) * 0.5;
-    let halo_rgba = ((tokens.accent & 0x00FF_FFFF) << 8) | 0x52;
+    let track_empty = if tokens.dark { 0xFFFFFF1E } else { 0x00000018 };
+    let head = visual * ((TICKS - 1) as f32);
+    let active_boost = if is_dragging { 9.0 } else { 6.5 };
+    let halo_rgba = ((tokens.accent & 0x00FF_FFFF) << 8) | if is_dragging { 0x66 } else { 0x38 };
+
+    let mut ticks_row = div()
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap(px(TICK_GAP));
+
+    for i in 0..TICKS {
+        let fi = i as f32;
+        let dist = (fi - head).abs();
+        // Smooth wave swell around the current head tick (120Hz eased)
+        let wave = (1.0 - (dist / 1.45).clamp(0.0, 1.0)).powf(1.55);
+        let h_px = 8.0 + wave * active_boost;
+        let is_head = dist < 0.55;
+
+        // Smooth fractional lit state on the boundary tick for zero harsh jumping
+        let lit_frac = if i == 0 && visual <= 0.001 {
+            1.0
+        } else {
+            (head - fi + 1.0).clamp(0.0, 1.0)
+        };
+        let block_bg = if lit_frac >= 0.98 {
+            rgb(tokens.accent)
+        } else if lit_frac <= 0.02 {
+            rgba(track_empty)
+        } else {
+            let a = (lit_frac * 255.0).round().clamp(36.0, 255.0) as u32;
+            rgba(((tokens.accent & 0x00FF_FFFF) << 8) | a)
+        };
+
+        let mut tick = div()
+            .flex_1()
+            .h(px(h_px))
+            .rounded(px(3.0))
+            .bg(block_bg);
+        if is_head {
+            tick = tick.shadow(vec![BoxShadow {
+                color: rgba(halo_rgba).into(),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(if is_dragging { 7.0 } else { 4.0 }),
+                spread_radius: px(if is_dragging { 1.0 } else { 0.0 }),
+                inset: false,
+            }]);
+        }
+        ticks_row = ticks_row.child(tick);
+    }
 
     let bounds_rc = Rc::clone(&this.slider_bounds);
     let on_ratio_rc: Rc<dyn Fn(f32, &mut NetPulseWindow, &mut Context<NetPulseWindow>)> =
         Rc::new(on_ratio);
-
-    let thumb_shadows = if is_dragging {
-        vec![
-            BoxShadow {
-                color: rgba(halo_rgba).into(),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(8.0),
-                spread_radius: px(2.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.22),
-                offset: point(px(0.0), px(1.5)),
-                blur_radius: px(4.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
-    } else {
-        vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, if tokens.dark { 0.32 } else { 0.16 }),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(3.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
-    };
 
     div()
         .flex()
@@ -976,34 +999,7 @@ fn draggable_slider(
                         cx.stop_propagation();
                     }),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(rgba(track_bg))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(fill_w))
-                                .rounded_full()
-                                .bg(rgb(tokens.accent)),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(knob_left))
-                        .top(px(knob_top))
-                        .w(px(knob_sz))
-                        .h(px(knob_sz))
-                        .rounded_full()
-                        .bg(rgb(0xFFFFFF))
-                        .border_2()
-                        .border_color(rgb(tokens.accent))
-                        .shadow(thumb_shadows),
-                )
+                .child(ticks_row)
                 .child(
                     canvas(
                         move |bounds, _window, _cx| {
