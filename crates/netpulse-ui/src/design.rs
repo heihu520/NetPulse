@@ -158,6 +158,18 @@ impl HeatmapMetric {
     pub const fn is_traffic(self) -> bool {
         matches!(self, Self::Total | Self::Upload | Self::Download)
     }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Total => 0,
+            Self::Upload => 1,
+            Self::Download => 2,
+            Self::Cpu => 3,
+            Self::Memory => 4,
+            Self::Gpu => 5,
+            Self::CpuTemp => 6,
+        }
+    }
 }
 
 /// Centralized theme tokens for Light & Dark Fluent Design surfaces.
@@ -194,7 +206,9 @@ pub struct DesignTokens {
     pub battery: u32,
     // Custom heatmap gradient color settings
     pub heatmap_custom_color: bool,
+    pub heatmap_per_metric: bool,
     pub heatmap_hue_deg: u16,
+    pub heatmap_metric_hues: [u16; 7],
     pub heatmap_saturation: u8,
     pub heatmap_intensity: u8,
 }
@@ -287,7 +301,9 @@ impl DesignTokens {
                 download: p.download,
                 battery: p.battery,
                 heatmap_custom_color: s.history.heatmap_custom_color,
+                heatmap_per_metric: s.history.heatmap_per_metric,
                 heatmap_hue_deg: s.history.heatmap_hue_deg.min(360),
+                heatmap_metric_hues: s.history.heatmap_metric_hues,
                 heatmap_saturation: s.history.heatmap_saturation.clamp(15, 100),
                 heatmap_intensity: s.history.heatmap_intensity.clamp(20, 100),
             }
@@ -354,7 +370,9 @@ impl DesignTokens {
                 download: p.download,
                 battery: p.battery,
                 heatmap_custom_color: s.history.heatmap_custom_color,
+                heatmap_per_metric: s.history.heatmap_per_metric,
                 heatmap_hue_deg: s.history.heatmap_hue_deg.min(360),
+                heatmap_metric_hues: s.history.heatmap_metric_hues,
                 heatmap_saturation: s.history.heatmap_saturation.clamp(15, 100),
                 heatmap_intensity: s.history.heatmap_intensity.clamp(20, 100),
             }
@@ -364,8 +382,13 @@ impl DesignTokens {
     /// Returns 4-level gradient colors [L1, L2, L3, L4] for the quarterly & 28-day heatmaps.
     pub fn heatmap_levels(&self, metric: HeatmapMetric) -> [u32; 4] {
         if self.heatmap_custom_color {
+            let hue = if self.heatmap_per_metric {
+                self.heatmap_metric_hues[metric.index()].min(360)
+            } else {
+                self.heatmap_hue_deg.min(360)
+            };
             return custom_heatmap_gradient(
-                self.heatmap_hue_deg as f32,
+                hue as f32,
                 self.heatmap_saturation as f32 / 100.0,
                 self.heatmap_intensity as f32 / 100.0,
                 self.dark,

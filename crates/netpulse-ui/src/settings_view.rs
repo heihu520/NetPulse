@@ -755,6 +755,157 @@ fn render_taskbar_preview(
         }
     }
 
+    let now_local = chrono::Local::now();
+    let time_str = now_local.format("%H:%M").to_string();
+    let date_str = now_local.format("%Y/%-m/%-d").to_string();
+    let ghost_icon_bg = if tokens.dark { 0xFFFFFF12 } else { 0x0F172A0D };
+    let ghost_icon_fg = if tokens.dark { 0x94A3B8 } else { 0x64748B };
+    let win_blue = if tokens.dark { 0x38BDF8 } else { 0x0284C7 };
+    let is_left_anchor = settings.taskbar.anchor == TaskbarAnchor::StartLeft;
+
+    // Miniature authentic Windows 11 Start + pinned app dock icons
+    let win_start_icon = div()
+        .w(px(28.0))
+        .h(px(28.0))
+        .rounded(px(6.0))
+        .bg(rgba(ghost_icon_bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.5))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(1.5))
+                        .child(div().w(px(5.5)).h(px(5.5)).rounded(px(1.0)).bg(rgb(win_blue)))
+                        .child(div().w(px(5.5)).h(px(5.5)).rounded(px(1.0)).bg(rgb(win_blue))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(1.5))
+                        .child(div().w(px(5.5)).h(px(5.5)).rounded(px(1.0)).bg(rgb(win_blue)))
+                        .child(div().w(px(5.5)).h(px(5.5)).rounded(px(1.0)).bg(rgb(win_blue))),
+                ),
+        );
+
+    let dock_icon = |icon: IconName, active_app: bool| {
+        div()
+            .w(px(28.0))
+            .h(px(28.0))
+            .rounded(px(6.0))
+            .bg(rgba(if active_app {
+                tokens.nav_active_bg_rgba
+            } else {
+                ghost_icon_bg
+            }))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(2.0))
+            .child(svg_icon(
+                icon,
+                13.0,
+                if active_app { tokens.accent } else { ghost_icon_fg },
+            ))
+            .when(active_app, |d| {
+                d.child(
+                    div()
+                        .w(px(8.0))
+                        .h(px(2.0))
+                        .rounded_full()
+                        .bg(rgb(tokens.accent)),
+                )
+            })
+    };
+
+    let center_dock = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(win_start_icon)
+        .child(dock_icon(IconName::Globe, false))
+        .child(dock_icon(IconName::AppWindow, false))
+        .child(dock_icon(IconName::Activity, true));
+
+    let tray_clock = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(svg_icon(IconName::Network, 12.0, ghost_icon_fg))
+                .child(svg_icon(IconName::BatteryMedium, 13.0, ghost_icon_fg)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .line_height(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tokens.text_primary))
+                        .child(time_str),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .line_height(px(11.0))
+                        .text_color(rgb(tokens.text_secondary))
+                        .child(date_str),
+                ),
+        );
+
+    let (left_slot, right_slot): (AnyElement, AnyElement) = if is_left_anchor {
+        (
+            strip.into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(tray_clock)
+                .into_any_element(),
+        )
+    } else {
+        (
+            div()
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(rgba(ghost_icon_bg))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(svg_icon(IconName::Monitor, 13.0, ghost_icon_fg))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(tokens.text_muted))
+                        .child("Windows 11 任务栏"),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(strip)
+                .child(tray_clock)
+                .into_any_element(),
+        )
+    };
+
     div()
         .w_full()
         .min_w_0()
@@ -791,7 +942,8 @@ fn render_taskbar_preview(
                         .text_size(px(11.0))
                         .text_color(rgb(tokens.text_secondary))
                         .child(format!(
-                            "总宽 {:.0} px · 配色 {} · 切换主题零位移",
+                            "停靠 {} · 总宽 {:.0} px · 配色 {}",
+                            anchor_label_zh(settings.taskbar.anchor),
                             plan.total_width_dip,
                             settings.display.color_preset.label_zh()
                         )),
@@ -800,16 +952,21 @@ fn render_taskbar_preview(
         .child(
             div()
                 .w_full()
-                .py(px(12.0))
-                .px(px(10.0))
-                .rounded(px(8.0))
+                .min_h(px(56.0))
+                .py(px(6.0))
+                .px(px(12.0))
+                .rounded(px(10.0))
                 .bg(rgba(stage_bg_rgba))
                 .border_1()
                 .border_color(rgba(tokens.border_subtle_rgba))
                 .flex()
-                .justify_center()
+                .justify_between()
                 .items_center()
-                .child(strip),
+                .gap(px(12.0))
+                .overflow_hidden()
+                .child(left_slot)
+                .child(center_dock)
+                .child(right_slot),
         )
 }
 
@@ -1233,15 +1390,27 @@ fn render_tab_display(
             div()
                 .pb_2()
                 .flex()
+                .justify_between()
                 .items_center()
-                .gap(px(8.0))
-                .child(svg_icon(IconName::Layers, 15.0, tokens.text_secondary))
                 .child(
                     div()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(tokens.text_primary))
-                        .child("任务栏监控项目与排序"),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(svg_icon(IconName::Layers, 15.0, tokens.text_secondary))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child("任务栏监控项目与排序"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(tokens.text_muted))
+                        .child("按住左侧 ⋮⋮ 可上下拖动排序"),
                 ),
         );
 
@@ -1249,6 +1418,7 @@ fn render_tab_display(
     for (idx, item) in settings.display.modules.iter().enumerate() {
         let kind = item.kind;
         let enabled = item.enabled;
+        let is_dragged = this.module_drag_index == Some(idx);
         let dot_color = match kind {
             TaskbarModuleKind::TodayTraffic => tokens.upload,
             TaskbarModuleKind::Cpu => tokens.cpu,
@@ -1262,24 +1432,73 @@ fn render_tab_display(
         };
 
         let hover_bg = tokens.hover_bg_rgba;
+        let row_bounds_rc = Rc::clone(&this.module_row_bounds);
         list_card = list_card.child(
             div()
+                .id(("disp-mod-row", idx))
+                .relative()
+                .px(px(6.0))
                 .py(px(7.5))
-                .when(idx + 1 < count, |d| {
+                .rounded(px(6.0))
+                .bg(if is_dragged {
+                    rgba(tokens.nav_active_bg_rgba)
+                } else {
+                    rgba(0x00000000)
+                })
+                .when(is_dragged, |d| {
+                    d.border_1().border_color(rgb(tokens.accent))
+                })
+                .when(!is_dragged && idx + 1 < count, |d| {
                     d.border_b_1().border_color(rgba(tokens.border_subtle_rgba))
                 })
                 .flex()
                 .justify_between()
                 .items_center()
                 .child(
+                    canvas(
+                        move |bounds, _window, _cx| {
+                            row_bounds_rc.borrow_mut().insert(idx, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(
                     div()
+                        .id(("disp-drag-handle", idx))
+                        .flex_1()
+                        .min_w_0()
+                        .py(px(2.0))
                         .flex()
                         .items_center()
                         .gap_3()
+                        .cursor_grab()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _window, cx| {
+                                this.module_drag_index = Some(idx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
                         .child(
                             div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(tokens.text_muted))
+                                .px(px(4.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(rgba(if is_dragged {
+                                    tokens.surface_subtle_rgba
+                                } else {
+                                    0x00000000
+                                }))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(if is_dragged {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_secondary
+                                }))
                                 .child("⋮⋮"),
                         )
                         .child(div().w(px(7.5)).h(px(7.5)).rounded_full().bg(rgb(dot_color)))
@@ -1380,6 +1599,39 @@ fn render_tab_display(
         .flex_col()
         .gap(px(8.0))
         .child(list_card)
+        .child(argus_setting_card(
+            IconName::ArrowUpDown,
+            "任务栏水平位置偏移",
+            "左右精细调整任务栏监控条位置（负值可紧贴屏幕最左侧，-200 ~ +200 DIP）",
+            draggable_slider(
+                this,
+                "sl-disp-offset",
+                ((settings.taskbar.offset_x_dip + 200) as f32) / 400.0,
+                format!("{} DIP", settings.taskbar.offset_x_dip),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.taskbar.offset_x_dip = (s.taskbar.offset_x_dip - 4).clamp(-200, 200);
+                    });
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.taskbar.offset_x_dip = (s.taskbar.offset_x_dip + 4).clamp(-200, 200);
+                    });
+                    cx.notify();
+                }),
+                |ratio, this, cx| {
+                    let val = (-200.0 + (ratio * 200.0).round() * 2.0).clamp(-200.0, 200.0) as i32;
+                    this.runtime.update_settings(|s| {
+                        s.taskbar.offset_x_dip = val;
+                    });
+                    cx.notify();
+                },
+                cx,
+            ),
+            tokens,
+        ))
         .child(argus_setting_card(
             IconName::Gauge,
             "今日流量进度条预算上限",
@@ -2638,18 +2890,18 @@ fn render_tab_taskbar(
                 tokens,
                 cx.listener(|this, _, _, cx| {
                     this.runtime.update_settings(|s| {
-                        s.taskbar.offset_x_dip = (s.taskbar.offset_x_dip - 16).clamp(-200, 200);
+                        s.taskbar.offset_x_dip = (s.taskbar.offset_x_dip - 4).clamp(-200, 200);
                     });
                     cx.notify();
                 }),
                 cx.listener(|this, _, _, cx| {
                     this.runtime.update_settings(|s| {
-                        s.taskbar.offset_x_dip = (s.taskbar.offset_x_dip + 16).clamp(-200, 200);
+                        s.taskbar.offset_x_dip = (s.taskbar.offset_x_dip + 4).clamp(-200, 200);
                     });
                     cx.notify();
                 }),
                 |ratio, this, cx| {
-                    let val = (-200.0 + (ratio * 100.0).round() * 4.0).clamp(-200.0, 200.0) as i32;
+                    let val = (-200.0 + (ratio * 200.0).round() * 2.0).clamp(-200.0, 200.0) as i32;
                     this.runtime.update_settings(|s| {
                         s.taskbar.offset_x_dip = val;
                     });

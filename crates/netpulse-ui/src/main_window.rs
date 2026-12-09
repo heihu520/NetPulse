@@ -243,6 +243,8 @@ pub struct NetPulseWindow {
     pub slider_visual: HashMap<&'static str, f32>,
     pub slider_targets: Rc<RefCell<HashMap<&'static str, f32>>>,
     pub slider_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    pub module_drag_index: Option<usize>,
+    pub module_row_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     hwnd: Option<isize>,
     last_applied_backdrop: Option<(bool, WindowBackdropMode, u8)>,
     pub page: NavPage,
@@ -337,6 +339,8 @@ impl NetPulseWindow {
             slider_visual: HashMap::new(),
             slider_targets: Rc::new(RefCell::new(HashMap::new())),
             slider_bounds: Rc::new(RefCell::new(HashMap::new())),
+            module_drag_index: None,
+            module_row_bounds: Rc::new(RefCell::new(HashMap::new())),
             hwnd: raw_hwnd,
             last_applied_backdrop: Some((initial_dark, initial_backdrop, initial_trans)),
             page: NavPage::Overview,
@@ -2175,11 +2179,60 @@ impl Render for NetPulseWindow {
                         cx.notify();
                     }
                 }
+                if let Some(from_idx) = this.module_drag_index {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        let cur_y = f32::from(ev.position.y);
+                        let target_idx = {
+                            let bounds = this.module_row_bounds.borrow();
+                            let mut rows: Vec<(usize, f32)> = bounds
+                                .iter()
+                                .map(|(&idx, b)| {
+                                    let mid = f32::from(b.origin.y) + f32::from(b.size.height) * 0.5;
+                                    (idx, mid)
+                                })
+                                .collect();
+                            rows.sort_by_key(|(idx, _)| *idx);
+                            if rows.is_empty() {
+                                from_idx
+                            } else {
+                                let mut best = rows[0].0;
+                                let mut best_d = (cur_y - rows[0].1).abs();
+                                for &(idx, mid) in &rows[1..] {
+                                    let d = (cur_y - mid).abs();
+                                    if d < best_d {
+                                        best_d = d;
+                                        best = idx;
+                                    }
+                                }
+                                best
+                            }
+                        };
+                        if target_idx != from_idx {
+                            this.runtime.update_settings(|s| {
+                                if from_idx < s.display.modules.len()
+                                    && target_idx < s.display.modules.len()
+                                {
+                                    let item = s.display.modules.remove(from_idx);
+                                    s.display.modules.insert(target_idx, item);
+                                }
+                            });
+                            this.module_drag_index = Some(target_idx);
+                            cx.notify();
+                        }
+                    } else {
+                        this.module_drag_index = None;
+                        cx.notify();
+                    }
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _window, cx| {
-                    if this.slider_drag.take().is_some() {
+                    let mut changed = this.slider_drag.take().is_some();
+                    if this.module_drag_index.take().is_some() {
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),

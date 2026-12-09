@@ -366,7 +366,7 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
 
-            if tb.touch_guard == TouchGuardMode::FreeInteract && !tb.lock_position {
+            if tb.touch_guard != TouchGuardMode::FullPassthrough && !tb.lock_position {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 state.dragging = true;
@@ -545,7 +545,7 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
                 (tray_w - phys_w - (140.0 * scale) as i32 + offset_px).max(4)
             }
         }
-        TaskbarAnchor::StartLeft => ((12.0 * scale) as i32 + offset_px).max(4),
+        TaskbarAnchor::StartLeft => ((6.0 * scale) as i32 + offset_px).max(0),
     };
     let y_pos = ((tray_h - phys_h) / 2).max(0);
 

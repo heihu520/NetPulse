@@ -879,6 +879,13 @@ fn default_heatmap_saturation() -> u8 {
 fn default_heatmap_intensity() -> u8 {
     65
 }
+fn default_heatmap_per_metric() -> bool {
+    true
+}
+/// Default distinct hues for [Total, Upload, Download, Cpu, Memory, Gpu, CpuTemp].
+pub const fn default_heatmap_metric_hues() -> [u16; 7] {
+    [152, 174, 206, 200, 266, 146, 28]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -886,11 +893,18 @@ pub struct HistorySettings {
     pub minute_retention_days: u32,
     pub hour_retention_days: u32,
     pub database_path: String,
-    /// Enable custom heatmap gradient color (when false, each metric uses its semantic color).
+    /// Enable custom heatmap gradient color (when false, each metric uses its built-in semantic color).
     pub heatmap_custom_color: bool,
-    /// Custom heatmap base hue in degrees (0..=360).
+    /// When true (default), each of the 7 metrics keeps its own independent custom hue;
+    /// when false, all metrics share the single unified `heatmap_hue_deg`.
+    #[serde(default = "default_heatmap_per_metric")]
+    pub heatmap_per_metric: bool,
+    /// Unified custom heatmap base hue in degrees (0..=360).
     #[serde(default = "default_heatmap_hue_deg")]
     pub heatmap_hue_deg: u16,
+    /// Per-metric independent custom hues [Total, Upload, Download, Cpu, Memory, Gpu, CpuTemp].
+    #[serde(default = "default_heatmap_metric_hues")]
+    pub heatmap_metric_hues: [u16; 7],
     /// Custom heatmap color saturation percentage (15..=100).
     #[serde(default = "default_heatmap_saturation")]
     pub heatmap_saturation: u8,
@@ -906,7 +920,9 @@ impl Default for HistorySettings {
             hour_retention_days: 365,
             database_path: String::new(),
             heatmap_custom_color: false,
+            heatmap_per_metric: default_heatmap_per_metric(),
             heatmap_hue_deg: default_heatmap_hue_deg(),
+            heatmap_metric_hues: default_heatmap_metric_hues(),
             heatmap_saturation: default_heatmap_saturation(),
             heatmap_intensity: default_heatmap_intensity(),
         }
