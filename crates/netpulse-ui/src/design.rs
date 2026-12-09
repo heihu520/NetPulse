@@ -56,6 +56,10 @@ gpui_kit::assets::icon_assets!(
         Timer,
         Trash,
         Type,
+        WindowClose,
+        WindowMaximize,
+        WindowMinimize,
+        WindowRestore,
         X,
         Zap,
     ]
@@ -239,16 +243,16 @@ impl DesignTokens {
                 nav_active_bg: 0xE1E7F0,
                 border_subtle: 0xDFE4EC,
                 page_bg_rgba: if has_mica { 0x00000000 } else { 0xF3F5F8FF },
-                bar_bg_rgba: if has_mica { 0xFFFFFF50 } else { 0xE9EDF2FF },
-                card_bg_rgba: 0xFFFFFF82,       // Argus light "layer": rgb(255 255 255 / 0.51)
-                surface_subtle_rgba: 0xFFFFFFB8,// Argus light "control"
-                nav_active_bg_rgba: 0xFFFFFFF0, // crisp active pill
-                hover_bg_rgba: 0x0000000C,      // Argus light "hover"
-                border_subtle_rgba: 0x00000014, // Argus light "stroke"
-                seg_bg_rgba: 0x0000000F,        // soft recessed light groove
-                text_primary: 0x1B1C22,
-                text_secondary: 0x5B5F6D,
-                text_muted: 0x8E92A0,
+                bar_bg_rgba: if has_mica { 0xFFFFFF2E } else { 0xE9EDF2FF },
+                card_bg_rgba: 0xFFFFFF4E,       // crystalline 30% light frosted glass over Win11 Acrylic
+                surface_subtle_rgba: 0xFFFFFF6E,// airy 43% frosted controls
+                nav_active_bg_rgba: 0xFFFFFFC4, // bright glass active pill
+                hover_bg_rgba: 0x0F172A10,      // crisp cool-slate hover
+                border_subtle_rgba: 0x0F172A1E, // clear glass edge definition over translucent blur
+                seg_bg_rgba: 0x0F172A12,        // soft frosted recessed groove
+                text_primary: 0x111827,
+                text_secondary: 0x475569,
+                text_muted: 0x64748B,
                 accent: 0x0D9488,
                 danger: 0xDC2626,
                 cpu: p.cpu,

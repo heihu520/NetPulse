@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use chrono::{Datelike, Local};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
@@ -280,7 +281,9 @@ impl NetPulseWindow {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
             apply_window_icon_once(hwnd);
-            apply_window_backdrop(hwnd, initial_dark, false);
+            // Light mode uses true Win11 Acrylic (DWMSBT_TRANSIENTWINDOW) for crisp frosted blur;
+            // Dark mode uses Win11 Dark Mica (DWMSBT_MAINWINDOW) matching Argus Obsidian glass.
+            apply_window_backdrop(hwnd, initial_dark, !initial_dark);
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
 
@@ -620,11 +623,14 @@ impl NetPulseWindow {
         }
     }
 
-    /// Argus-style horizontal top navigation bar (42 DIP) with 2px mint-emerald active underline.
+    /// Argus-style seamless Acrylic integrated title & navigation bar (42 DIP):
+    /// Brand + Nav tabs on the left, draggable caption space in the middle, quick pills +
+    /// native Windows 11 Minimize / Maximize (with Snap Layouts) / Close buttons flush top-right.
     fn render_top_nav(
         &self,
         settings: &NetPulseSettings,
         tokens: &DesignTokens,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut tabs = div().h_full().flex().items_center().gap(px(4.0));
@@ -783,28 +789,83 @@ impl NetPulseWindow {
                     ),
             );
 
+        let cap_hover = tokens.hover_bg_rgba;
+        let cap_ink = tokens.text_primary;
+        let caption_btn = move |id: &'static str, area: WindowControlArea, icon: IconName| {
+            div()
+                .id(id)
+                .w(px(46.0))
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |s| s.bg(rgba(cap_hover)))
+                .child(svg_icon(icon, 13.0, cap_ink))
+        };
+        let close_btn = div()
+            .id("win-cap-close")
+            .w(px(46.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(WindowControlArea::Close)
+            .text_color(rgb(cap_ink))
+            .hover(|s| s.bg(rgb(0xC42B1C)).text_color(rgb(0xFFFFFF)))
+            .child(Icon::new(IconName::WindowClose).size(px(13.0)));
+
+        let caption_group = div()
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(caption_btn(
+                "win-cap-min",
+                WindowControlArea::Min,
+                IconName::WindowMinimize,
+            ))
+            .child(caption_btn(
+                "win-cap-max",
+                WindowControlArea::Max,
+                if window.is_maximized() {
+                    IconName::WindowRestore
+                } else {
+                    IconName::WindowMaximize
+                },
+            ))
+            .child(close_btn);
+
         div()
+            .id("netpulse-integrated-titlebar")
             .w_full()
             .h(px(42.0))
             .flex_shrink_0()
-            .px(px(16.0))
+            .pl(px(14.0))
             .bg(rgba(tokens.bar_bg_rgba))
             .border_b_1()
             .border_color(rgba(tokens.border_subtle_rgba))
             .flex()
-            .justify_between()
             .items_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                gpui_kit::component::GlobalState::suppress_text_selection(cx);
+            })
             .child(
                 div()
                     .h_full()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
                     .child(
                         div()
+                            .h_full()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
+                            .window_control_area(WindowControlArea::Drag)
                             .child(
                                 div()
                                     .w(px(24.0))
@@ -830,11 +891,28 @@ impl NetPulseWindow {
                         div()
                             .w(px(1.0))
                             .h(px(16.0))
-                            .bg(rgb(tokens.border_subtle)),
+                            .bg(rgba(tokens.border_subtle_rgba)),
                     )
                     .child(tabs),
             )
-            .child(right_tools)
+            // Draggable spacer between navigation tabs and right controls
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(16.0))
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                div()
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(right_tools)
+                    .child(caption_group),
+            )
     }
 
     /// Argus-style compact bottom status bar (28 DIP).
@@ -1929,7 +2007,7 @@ impl Render for NetPulseWindow {
         // Only update DWM dark-mode backdrop & GPUI ThemeMode when theme actually changes
         if self.last_applied_dark != Some(tokens.dark) {
             if let Some(raw) = self.hwnd {
-                apply_window_backdrop(HWND(raw as *mut _), tokens.dark, false);
+                apply_window_backdrop(HWND(raw as *mut _), tokens.dark, !tokens.dark);
             }
             gpui_kit::component::Theme::change(
                 if tokens.dark {
@@ -2074,7 +2152,7 @@ impl Render for NetPulseWindow {
                     cx.notify();
                 }
             }))
-            .child(self.render_top_nav(&settings, &tokens, cx))
+            .child(self.render_top_nav(&settings, &tokens, window, cx))
             .child(main_body)
             .child(self.render_status_bar(&live, &settings, &tokens, cx))
     }
@@ -2128,7 +2206,7 @@ pub fn run_gpui_app(
             } else {
                 WindowBackgroundAppearance::Opaque
             },
-            ..Default::default()
+            ..gpui_kit::component::TitleBar::window_options()
         };
 
         let rt = Arc::clone(&runtime);
