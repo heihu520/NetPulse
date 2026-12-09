@@ -10,7 +10,7 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
 
 [workspace.package]
-version = "0.4.7"
+version = "0.4.8"
 edition = "2024"
 rust-version = "1.88.0"
 license = "AGPL-3.0-or-later"

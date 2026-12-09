@@ -28,7 +28,7 @@ use crate::design::{
     DesignTokens, anchor_label_zh, svg_icon, svg_icon_badge, touch_guard_label_zh,
 };
 use crate::runtime::{AppRuntime, LiveTelemetry};
-use crate::system_integration::{apply_window_backdrop, position_popup_window};
+use crate::system_integration::{BackdropKind, apply_window_backdrop, position_popup_window};
 use crate::tray::TrayCommand;
 
 pub const TRAY_PANEL_WIDTH_DIP: f32 = 352.0;
@@ -68,7 +68,7 @@ impl TrayMenuView {
         {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
-            apply_window_backdrop(hwnd, tokens.dark, true);
+            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
             position_popup_window(
                 hwnd,
                 anchor_x,
@@ -213,7 +213,7 @@ impl TrayMenuView {
         self.runtime.tray_panel_open.store(true, Ordering::Relaxed);
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);
-            apply_window_backdrop(hwnd, tokens.dark, true);
+            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
             position_popup_window(
                 hwnd,
                 anchor_x,

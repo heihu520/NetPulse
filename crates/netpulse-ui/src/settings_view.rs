@@ -1078,159 +1078,177 @@ fn render_tab_appearance(
         ));
     }
 
-    // 10 Visual Theme Preview Cards (unified zero-shift layout engine)
-    let mut style_grid = div().w_full().flex().flex_wrap().gap(px(8.0));
-    for st in TaskbarStyle::ALL {
-        let active = settings.display.style == st;
-        let is_cap = st == TaskbarStyle::SoftCapsule;
-        let is_mono = st == TaskbarStyle::MonochromeBusiness;
-        let sample_accent = if is_mono {
-            if tokens.dark { 0xC8D1DC } else { 0x475569 }
-        } else {
-            cur_pal.cpu
-        };
-        let sample_accent2 = if is_mono {
-            if tokens.dark { 0xC8D1DC } else { 0x475569 }
-        } else {
-            cur_pal.memory
-        };
+    // 10 Visual Theme Preview Cards in 2 balanced equal-width rows of 5 (zero right-edge whitespace)
+    let mut style_grid = div().w_full().flex().flex_col().gap(px(8.0));
+    for row_styles in TaskbarStyle::ALL.chunks(5) {
+        let mut row = div().w_full().flex().gap(px(8.0));
+        for &st in row_styles {
+            let active = settings.display.style == st;
+            let is_cap = st == TaskbarStyle::SoftCapsule;
+            let is_mono = st == TaskbarStyle::MonochromeBusiness;
+            let sample_accent = if is_mono {
+                if tokens.dark { 0xC8D1DC } else { 0x475569 }
+            } else {
+                cur_pal.cpu
+            };
+            let sample_accent2 = if is_mono {
+                if tokens.dark { 0xC8D1DC } else { 0x475569 }
+            } else {
+                cur_pal.memory
+            };
 
-        let sample_tile = |name: &'static str, val: &'static str, ratio: f32, accent: u32| {
-            let mut tile = div()
-                .w(px(52.0))
-                .h(px(40.0))
-                .px(px(3.0))
-                .py(px(2.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_between();
-            if is_cap {
-                tile = tile
-                    .rounded(px(5.0))
-                    .bg(rgba(if tokens.dark { 0xFFFFFF12 } else { 0x0F172A0E }))
-                    .border_1()
-                    .border_color(rgba(if tokens.dark { 0xFFFFFF18 } else { 0x0F172A14 }));
-            }
-            tile.child(
-                div()
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(11.0))
-                    .text_color(rgb(if tokens.dark { 0x9CA7B5 } else { 0x526071 }))
-                    .child(name),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::BOLD)
-                    .line_height(px(13.0))
-                    .text_color(rgb(if tokens.dark { 0xF3F6FA } else { 0x0F172A }))
-                    .child(val),
-            )
-            .child(render_mini_status_graphic(
-                st,
-                ratio,
-                accent,
-                preview_track,
-                40.0,
-                &[],
-            ))
-        };
-
-        style_grid = style_grid.child(
-            div()
-                .id(("app-style-card", st as usize))
-                .w(px(196.0))
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(rgba(if active {
-                    tokens.nav_active_bg_rgba
-                } else {
-                    tokens.surface_subtle_rgba
-                }))
-                .border_1()
-                .border_color(if active {
-                    rgb(tokens.accent)
-                } else {
-                    rgba(tokens.border_subtle_rgba)
-                })
-                .flex()
-                .flex_col()
-                .gap(px(7.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.runtime.update_settings(|s| {
-                        s.display.apply_style_preset(st);
-                    });
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(46.0))
-                        .rounded(px(6.0))
-                        .bg(rgba(preview_bar_bg))
+            let sample_tile = |name: &'static str, val: &'static str, ratio: f32, accent: u32| {
+                let mut tile = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(40.0))
+                    .px(px(2.0))
+                    .py(px(2.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_between();
+                if is_cap {
+                    tile = tile
+                        .rounded(px(5.0))
+                        .bg(rgba(if tokens.dark { 0xFFFFFF12 } else { 0x0F172A0E }))
                         .border_1()
-                        .border_color(rgba(tokens.border_subtle_rgba))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .child(sample_tile("CPU", "42%", 0.64, sample_accent))
-                        .when(!is_cap, |d| {
-                            d.child(
-                                div()
-                                    .w(px(1.0))
-                                    .h(px(24.0))
-                                    .bg(rgba(if tokens.dark { 0xFFFFFF1C } else { 0x0F172A18 })),
-                            )
-                        })
-                        .child(sample_tile("内存", "68%", 0.72, sample_accent2)),
+                        .border_color(rgba(if tokens.dark { 0xFFFFFF18 } else { 0x0F172A14 }));
+                }
+                tile.child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(11.0))
+                        .text_color(rgb(if tokens.dark { 0x9CA7B5 } else { 0x526071 }))
+                        .child(name),
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(rgb(if active {
-                                    tokens.text_primary
-                                } else {
-                                    tokens.text_secondary
-                                }))
-                                .child(taskbar_style_label_zh(st)),
-                        )
-                        .when(active, |d| {
-                            d.child(
-                                div()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(rgb(tokens.accent))
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(accent_fg))
-                                    .child("使用中"),
-                            )
-                        }),
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .line_height(px(13.0))
+                        .text_color(rgb(if tokens.dark { 0xF3F6FA } else { 0x0F172A }))
+                        .child(val),
                 )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .line_height(px(14.0))
-                        .text_color(rgb(tokens.text_muted))
-                        .child(st.desc_zh()),
-                ),
-        );
+                .child(render_mini_status_graphic(
+                    st,
+                    ratio,
+                    accent,
+                    preview_track,
+                    34.0,
+                    &[],
+                ))
+            };
+
+            let card_bg = if active {
+                tokens.nav_active_bg_rgba
+            } else if tokens.dark {
+                tokens.surface_subtle_rgba
+            } else {
+                0xFFFFFFCC
+            };
+
+            row = row.child(
+                div()
+                    .id(("app-style-card", st as usize))
+                    .flex_1()
+                    .min_w_0()
+                    .p(px(9.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(card_bg))
+                    .border_1()
+                    .border_color(if active {
+                        rgb(tokens.accent)
+                    } else {
+                        rgba(tokens.border_subtle_rgba)
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.display.apply_style_preset(st);
+                        });
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(46.0))
+                            .px(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(preview_bar_bg))
+                            .border_1()
+                            .border_color(rgba(tokens.border_subtle_rgba))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.0))
+                            .child(sample_tile("CPU", "42%", 0.64, sample_accent))
+                            .when(!is_cap, |d| {
+                                d.child(
+                                    div()
+                                        .w(px(1.0))
+                                        .h(px(24.0))
+                                        .bg(rgba(if tokens.dark { 0xFFFFFF1C } else { 0x0F172A18 })),
+                                )
+                            })
+                            .child(sample_tile("内存", "68%", 0.72, sample_accent2)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.0))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgb(if active {
+                                        tokens.text_primary
+                                    } else {
+                                        tokens.text_secondary
+                                    }))
+                                    .child(taskbar_style_label_zh(st)),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(4.5))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgb(tokens.accent))
+                                        .text_size(px(9.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(accent_fg))
+                                        .child("使用中"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(14.0))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(st.desc_zh()),
+                    ),
+            );
+        }
+        style_grid = style_grid.child(row);
     }
 
     // 8 Independent Color Themes (decoupled from the 10 display styles)

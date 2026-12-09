@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
 use crate::design::{DesignTokens, progress_bar, svg_icon_badge};
 use crate::runtime::AppRuntime;
-use crate::system_integration::{apply_window_backdrop, position_popup_noactivate};
+use crate::system_integration::{BackdropKind, apply_window_backdrop, position_popup_noactivate};
 
 pub const HOVER_WIDTH_DIP: f32 = 248.0;
 pub const HOVER_HEIGHT_DIP: f32 = 196.0;
@@ -43,7 +43,7 @@ impl TrayHoverView {
         {
             let hwnd = HWND(h.hwnd.get() as _);
             raw_hwnd = Some(hwnd.0 as isize);
-            apply_window_backdrop(hwnd, tokens.dark, true);
+            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
 
@@ -96,7 +96,7 @@ impl TrayHoverView {
         self.visible = true;
         if let Some(raw) = self.hwnd {
             let hwnd = HWND(raw as *mut _);
-            apply_window_backdrop(hwnd, tokens.dark, true);
+            apply_window_backdrop(hwnd, tokens.dark, BackdropKind::Acrylic);
             position_hover_noactivate(hwnd, anchor_x, anchor_y);
         }
         cx.notify();

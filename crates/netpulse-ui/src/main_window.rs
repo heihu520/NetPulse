@@ -35,7 +35,7 @@ use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry};
 use crate::settings_view::{SettingsTab, render_settings_page};
 use crate::system_integration::{
-    apply_window_backdrop, apply_window_icon_once, resolve_dark_mode,
+    BackdropKind, apply_window_backdrop, apply_window_icon_once, resolve_dark_mode,
 };
 use crate::traffic_flyout::{TrafficFlyoutView, open_traffic_flyout};
 use crate::tray::TrayCommand;
@@ -283,7 +283,15 @@ impl NetPulseWindow {
             apply_window_icon_once(hwnd);
             // Light mode uses true Win11 Acrylic (DWMSBT_TRANSIENTWINDOW) for crisp frosted blur;
             // Dark mode uses Win11 Dark Mica (DWMSBT_MAINWINDOW) matching Argus Obsidian glass.
-            apply_window_backdrop(hwnd, initial_dark, !initial_dark);
+            apply_window_backdrop(
+                hwnd,
+                initial_dark,
+                if initial_dark {
+                    BackdropKind::MicaBase
+                } else {
+                    BackdropKind::MicaAlt
+                },
+            );
         }
         runtime.main_window_open.store(true, Ordering::Relaxed);
 
@@ -2028,7 +2036,15 @@ impl Render for NetPulseWindow {
         // Only update DWM dark-mode backdrop & GPUI ThemeMode when theme actually changes
         if self.last_applied_dark != Some(tokens.dark) {
             if let Some(raw) = self.hwnd {
-                apply_window_backdrop(HWND(raw as *mut _), tokens.dark, !tokens.dark);
+                apply_window_backdrop(
+                    HWND(raw as *mut _),
+                    tokens.dark,
+                    if tokens.dark {
+                        BackdropKind::MicaBase
+                    } else {
+                        BackdropKind::MicaAlt
+                    },
+                );
             }
             gpui_kit::component::Theme::change(
                 if tokens.dark {

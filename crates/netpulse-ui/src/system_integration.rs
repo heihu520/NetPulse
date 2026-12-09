@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
-    DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -171,9 +171,21 @@ pub fn supports_system_backdrop() -> bool {
     })
 }
 
+/// Native Windows 11 22H2+ DWM system backdrop material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackdropKind {
+    /// Standard Mica (`DWMSBT_MAINWINDOW`): refined wallpaper-tinted obsidian/frost.
+    MicaBase,
+    /// Mica Alt (`DWMSBT_TABBEDWINDOW`): richer luminous desktop-wallpaper tinting
+    /// that stays airy and colorful even when placed over pure white windows.
+    MicaAlt,
+    /// Transient Acrylic (`DWMSBT_TRANSIENTWINDOW`): real-time blurred backdrop for flyouts/popups.
+    Acrylic,
+}
+
 /// Applies Windows 11 rounded corners, immersive dark mode titlebar, and native
-/// Mica (or Acrylic) system backdrop to the main window. Call ONLY when theme changes.
-pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
+/// Mica / Mica Alt / Acrylic system backdrop. Call ONLY when theme changes.
+pub fn apply_window_backdrop(hwnd: HWND, dark: bool, kind: BackdropKind) {
     unsafe {
         let dark_val: i32 = if dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -194,10 +206,10 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, prefer_acrylic: bool) {
         // DWMWA_SYSTEMBACKDROP_TYPE paints full-window Mica/Acrylic natively, and extending the
         // non-client frame causes Windows DWM to double-draw its own ─ □ × caption glyphs on top
         // of our custom WindowControlArea icons.
-        let backdrop: DWM_SYSTEMBACKDROP_TYPE = if prefer_acrylic {
-            DWMSBT_TRANSIENTWINDOW
-        } else {
-            DWMSBT_MAINWINDOW
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = match kind {
+            BackdropKind::MicaBase => DWMSBT_MAINWINDOW,
+            BackdropKind::MicaAlt => DWMSBT_TABBEDWINDOW,
+            BackdropKind::Acrylic => DWMSBT_TRANSIENTWINDOW,
         };
         let _ = DwmSetWindowAttribute(
             hwnd,

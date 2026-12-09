@@ -239,17 +239,20 @@ impl DesignTokens {
                 surface_subtle: 0xEDF2F7,
                 nav_active_bg: 0xE6F7F0,
                 border_subtle: 0xDCE3EC,
-                page_bg_rgba: if has_mica { 0xFFFFFF52 } else { 0xF5F7FAFF },
-                bar_bg_rgba: if has_mica { 0xFFFFFF6E } else { 0xEEF1F6FF },
-                card_bg_rgba: 0xFFFFFF9E,       // luminous 62% frosted white glass (clean over white windows & airy over wallpaper)
-                surface_subtle_rgba: 0xFFFFFFBA,// crisp 73% frosted controls
-                nav_active_bg_rgba: 0x0596691A, // fresh soft emerald-glass active highlight
-                hover_bg_rgba: 0x0F172A0D,      // subtle cool-slate hover
-                border_subtle_rgba: 0x0F172A16, // delicate 9% glass hairline
-                seg_bg_rgba: 0x0F172A0E,        // soft frosted recessed groove
-                text_primary: 0x111827,
-                text_secondary: 0x475569,
-                text_muted: 0x64748B,
+                // Argus-grade Win11 Light Mica Alt: pure transparent root lets desktop-wallpaper
+                // Mica Alt glow warmly even over pure white windows, while 78% luminous white cards
+                // with soft drop shadows provide crisp, airy figure-ground elevation.
+                page_bg_rgba: if has_mica { 0x00000000 } else { 0xF3F3F3FF },
+                bar_bg_rgba: if has_mica { 0xFFFFFF2E } else { 0xECECEFFF },
+                card_bg_rgba: 0xFFFFFFC8,       // Argus "layer-strong": 78% luminous white glass
+                surface_subtle_rgba: 0xFFFFFFB8,// Argus "control": 72% crisp frosted control
+                nav_active_bg_rgba: 0x05966916, // delicate emerald-glass active highlight
+                hover_bg_rgba: 0x0000000A,      // Argus "hover": rgb(0 0 0 / 0.04)
+                border_subtle_rgba: 0x00000013, // Argus "stroke": rgb(0 0 0 / 0.075)
+                seg_bg_rgba: 0x0000000B,        // subtle recessed glass groove
+                text_primary: 0x1B1C22,         // Argus light ink
+                text_secondary: 0x5B5F6D,       // Argus light ink-2
+                text_muted: 0x8E92A0,           // Argus light ink-3
                 accent: 0x059669,               // vibrant Fluent emerald (matches brand identity)
                 danger: 0xDC2626,
                 cpu: p.cpu,
@@ -424,7 +427,7 @@ pub fn format_duration_zh(seconds: u64) -> String {
 
 // ---------- Shared Fluent UI Components ----------
 
-/// Standard 12-DIP rounded translucent glass card container over Windows 11 Acrylic.
+/// Standard 12-DIP rounded translucent glass card container over Windows 11 Mica / Mica Alt.
 pub fn section_card(tokens: &DesignTokens) -> Div {
     div()
         .w_full()
@@ -435,6 +438,15 @@ pub fn section_card(tokens: &DesignTokens) -> Div {
         .bg(rgba(tokens.card_bg_rgba))
         .border_1()
         .border_color(rgba(tokens.border_subtle_rgba))
+        .when(!tokens.dark, |d| {
+            d.shadow(vec![BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.045),
+                offset: point(px(0.0), px(1.5)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+        })
 }
 
 /// Thin rounded progress bar (2-4 DIP).
@@ -877,12 +889,12 @@ pub fn seg_item(
     let active_bg = if tokens.dark {
         tokens.nav_active_bg_rgba
     } else {
-        0xFFFFFFE8
+        0xFFFFFFFF
     };
     let active_border = if tokens.dark {
         0xFFFFFF18
     } else {
-        0x0F172A14
+        0x00000014
     };
     div()
         .id(id)
@@ -899,6 +911,15 @@ pub fn seg_item(
             rgba(active_border)
         } else {
             rgba(0x00000000)
+        })
+        .when(active && !tokens.dark, |d| {
+            d.shadow(vec![BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.06),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.5),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
         })
         .text_size(px(12.0))
         .font_weight(if active {
