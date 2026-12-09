@@ -470,27 +470,30 @@ fn render_taskbar_preview(
     live: &LiveTelemetry,
     tokens: &DesignTokens,
 ) -> impl IntoElement {
-    let preview_dark = crate::system_integration::taskbar_uses_dark_theme();
+    // Follow explicit Light / Dark selection cleanly (and real Windows Taskbar theme when set to System)
+    let preview_dark =
+        crate::system_integration::resolve_dark_mode(settings.display.theme, true);
     let plan = build_taskbar_layout(settings, &live.to_taskbar_telemetry(), preview_dark, 46.0);
-    let strip_bg = if preview_dark { 0x11151B } else { 0xDCE3EC };
-    let ink = if preview_dark { 0xF2F5F9 } else { 0x141A22 };
-    let muted_title_ink = if preview_dark { 0x9CA5B3 } else { 0x525E6C };
-    let unit_ink = if preview_dark { 0x9AA4B2 } else { 0x526071 };
-    let track = if preview_dark { 0x2B3340 } else { 0xC4CEDB };
-    let div_c = if preview_dark { 0xFFFFFF22 } else { 0x0000001D };
-    let cap_bg = if preview_dark { 0xFFFFFF12 } else { 0x0000000D };
+    let strip_bg_rgba: u32 = if preview_dark { 0x141922F2 } else { 0xF8FAFCF2 };
+    let strip_border_rgba: u32 = if preview_dark { 0xFFFFFF22 } else { 0x0F172A20 };
+    let stage_bg_rgba: u32 = if tokens.dark { 0x00000028 } else { 0x0F172A0A };
+    let ink = if preview_dark { 0xF2F5F9 } else { 0x111827 };
+    let muted_title_ink = if preview_dark { 0x9CA5B3 } else { 0x475569 };
+    let unit_ink = if preview_dark { 0x9AA4B2 } else { 0x475569 };
+    let track = if preview_dark { 0x303846 } else { 0xCBD5E1 };
+    let div_c = if preview_dark { 0xFFFFFF22 } else { 0x0F172A1C };
+    let cap_bg = if preview_dark { 0xFFFFFF12 } else { 0x0F172A0B };
 
     let mut strip = div()
-        .h(px(46.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .bg(rgb(strip_bg))
+        .h(px(50.0))
+        .px(px(12.0))
+        .rounded(px(9.0))
+        .bg(rgba(strip_bg_rgba))
         .border_1()
-        .border_color(rgba(tokens.border_subtle_rgba))
+        .border_color(rgba(strip_border_rgba))
         .flex()
         .items_center()
-        .gap(px(plan.gap_dip))
-        .overflow_hidden();
+        .gap(px(plan.gap_dip));
 
     let weight = if settings.display.font_weight >= 800 {
         FontWeight::EXTRA_BOLD
@@ -541,10 +544,11 @@ fn render_taskbar_preview(
                 strip = strip.child(
                     div()
                         .w(px(slot.width_dip))
-                        .h(px(36.0))
+                        .h(px(40.0))
                         .flex_shrink_0()
                         .when(is_cap, |d| {
                             d.px(px(3.0))
+                                .py(px(1.0))
                                 .rounded(px(5.0))
                                 .bg(rgba(cap_bg))
                                 .border_1()
@@ -559,7 +563,7 @@ fn render_taskbar_preview(
                                 .w_full()
                                 .flex()
                                 .flex_col()
-                                .gap(px(1.5))
+                                .gap(px(2.0))
                                 .child(preview_net_line("↑", upload_value, upload_unit, *upload_rgb, up_vc, unit_ink, weight))
                                 .child(preview_net_line("↓", download_value, download_unit, *download_rgb, dn_vc, unit_ink, weight)),
                         )
@@ -611,7 +615,7 @@ fn render_taskbar_preview(
                 strip = strip.child(
                     div()
                         .w(px(slot.width_dip))
-                        .h(px(36.0))
+                        .h(px(40.0))
                         .flex_shrink_0()
                         .when(is_cap, |d| {
                             d.px(px(3.0))
@@ -688,7 +692,7 @@ fn render_taskbar_preview(
                 strip = strip.child(
                     div()
                         .w(px(slot.width_dip))
-                        .h(px(36.0))
+                        .h(px(40.0))
                         .flex_shrink_0()
                         .when(is_cap, |d| {
                             d.px(px(2.0))
@@ -787,7 +791,20 @@ fn render_taskbar_preview(
                         )),
                 ),
         )
-        .child(strip)
+        .child(
+            div()
+                .w_full()
+                .py(px(12.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .bg(rgba(stage_bg_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .justify_center()
+                .items_center()
+                .child(strip),
+        )
 }
 
 fn preview_net_line(
@@ -808,9 +825,10 @@ fn preview_net_line(
         .whitespace_nowrap()
         .child(
             div()
-                .w(px(8.5))
+                .w(px(8.0))
                 .flex_shrink_0()
-                .text_size(px(10.0))
+                .text_size(px(9.5))
+                .line_height(px(11.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(arrow_rgb))
                 .child(arrow),
@@ -819,8 +837,8 @@ fn preview_net_line(
             div()
                 .flex_1()
                 .text_right()
-                .text_size(px(11.5))
-                .line_height(px(13.0))
+                .text_size(px(10.5))
+                .line_height(px(11.5))
                 .font_weight(weight)
                 .text_color(rgb(val_rgb))
                 .child(val.to_string()),
@@ -829,7 +847,8 @@ fn preview_net_line(
             div()
                 .w(px(21.0))
                 .flex_shrink_0()
-                .text_size(px(8.5))
+                .text_size(px(8.0))
+                .line_height(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(unit_rgb))
                 .child(unit.to_string()),
@@ -1037,7 +1056,8 @@ fn render_tab_appearance(
 ) -> impl IntoElement {
     let cur_pal = ColorPalette::for_preset(settings.display.color_preset, tokens.dark);
     let preview_track = if tokens.dark { 0x353D49 } else { 0xCBD5E1 };
-    let preview_bar_bg = if tokens.dark { 0x11151BE6 } else { 0xE2E8F0E6 };
+    let preview_bar_bg = if tokens.dark { 0x11151BE6 } else { 0xF1F5F9E0 };
+    let accent_fg = if tokens.dark { 0x0B0E12 } else { 0xFFFFFF };
 
     let mut theme_seg = segmented_group(tokens);
     for t in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
@@ -1195,7 +1215,7 @@ fn render_tab_appearance(
                                     .bg(rgb(tokens.accent))
                                     .text_size(px(9.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x0B0E12))
+                                    .text_color(rgb(accent_fg))
                                     .child("使用中"),
                             )
                         }),
@@ -1864,7 +1884,7 @@ fn render_tab_taskbar(
                                     .justify_center()
                                     .text_size(px(9.5))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x0B0E12))
+                                    .text_color(rgb(if tokens.dark { 0x0B0E12 } else { 0xFFFFFF }))
                                     .child(format!("{r}")),
                             )
                         })
