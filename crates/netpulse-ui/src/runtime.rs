@@ -32,8 +32,8 @@ use netpulse_core::{
     NetworkRateProcessor, TaskbarModuleKind, TaskbarTelemetry, ThresholdTracker, probe_ipv4_icmp,
 };
 use netpulse_history::{
-    HardwareSample, HistoryRange, HistoryStore, HistorySummary, NicSample, PeriodGranularity,
-    QuarterHeatmapData, RetentionPolicy, SecondSample,
+    AchievementSnapshot, HardwareSample, HistoryRange, HistoryStore, HistorySummary, NicSample,
+    PeriodGranularity, QuarterHeatmapData, RetentionPolicy, SecondSample,
 };
 
 use crate::diagnostics::DiagnosticsState;
@@ -237,6 +237,9 @@ enum DbCommand {
     QueryFlyout {
         range: HistoryRange,
     },
+    QueryAchievements {
+        suppress_notifications: bool,
+    },
     ExportCsv {
         dest: PathBuf,
         range: HistoryRange,
@@ -281,6 +284,7 @@ pub struct AppRuntime {
     /// Latest async history summary, heatmap, and floating panel 28-day caches.
     pub history_cache: RwLock<Option<Arc<HistorySummary>>>,
     pub heatmap_cache: RwLock<Option<Arc<QuarterHeatmapData>>>,
+    pub achievements_cache: RwLock<Option<Arc<AchievementSnapshot>>>,
     pub flyout_summary_cache: RwLock<Option<Arc<HistorySummary>>>,
     pub flyout_28d_cache: RwLock<Arc<std::collections::BTreeMap<String, netpulse_history::HeatmapDayRecord>>>,
     pub db_size_bytes: AtomicU64,
@@ -342,6 +346,7 @@ impl AppRuntime {
             db_result_gen: AtomicU64::new(1),
             history_cache: RwLock::new(None),
             heatmap_cache: RwLock::new(None),
+            achievements_cache: RwLock::new(None),
             flyout_summary_cache: RwLock::new(None),
             flyout_28d_cache: RwLock::new(Arc::new(std::collections::BTreeMap::new())),
             db_size_bytes: AtomicU64::new(initial_db_size),
@@ -566,6 +571,12 @@ impl AppRuntime {
         let _ = self.db_tx.try_send(DbCommand::QueryFlyout { range });
     }
 
+    pub fn request_achievements_query(&self) {
+        let _ = self.db_tx.try_send(DbCommand::QueryAchievements {
+            suppress_notifications: false,
+        });
+    }
+
     pub fn request_export_csv(
         &self,
         dest: PathBuf,
@@ -653,7 +664,17 @@ impl AppRuntime {
             .name("netpulse-db-worker".into())
             .spawn(move || {
                 rt.diagnostics.info("db-worker thread started");
+                // Initial backfill & cache population on startup (silent, no toast spam)
+                {
+                    let now_utc = Utc::now().timestamp();
+                    let tz = Local::now().offset().local_minus_utc();
+                    if let Ok(ach) = store.evaluate_achievements(now_utc, tz, true) {
+                        *rt.achievements_cache.write().unwrap() = Some(Arc::new(ach));
+                        rt.db_result_gen.fetch_add(1, Ordering::Release);
+                    }
+                }
                 let mut last_prune = Instant::now();
+                let mut last_ach_eval = Instant::now();
                 while let Ok(cmd) = rx.recv() {
                     if rt.shutdown.load(Ordering::Relaxed) && !matches!(cmd, DbCommand::Flush) {
                         break;
@@ -662,12 +683,27 @@ impl AppRuntime {
                     match cmd {
                         DbCommand::Record(sample) => {
                             let ts = sample.timestamp_utc;
+                            let tz = sample.tz_offset_sec;
                             if let Err(e) = store.record(sample) {
                                 rt.diagnostics.warn(&format!("db record error: {e}"));
                             }
                             if last_prune.elapsed() > Duration::from_secs(3600) {
                                 let _ = store.prune_expired(ts);
                                 last_prune = Instant::now();
+                            }
+                            if last_ach_eval.elapsed() > Duration::from_secs(300) {
+                                if let Ok(ach) = store.evaluate_achievements(ts, tz, false) {
+                                    let newly = ach.newly_unlocked.clone();
+                                    *rt.achievements_cache.write().unwrap() = Some(Arc::new(ach));
+                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
+                                    if !newly.is_empty() {
+                                        rt.set_db_toast(format!(
+                                            "🏆 解锁新勋章：{}",
+                                            newly.join("、")
+                                        ));
+                                    }
+                                }
+                                last_ach_eval = Instant::now();
                             }
                             rt.db_size_bytes
                                 .store(store.database_size_bytes(), Ordering::Relaxed);
@@ -724,6 +760,31 @@ impl AppRuntime {
                                 *rt.flyout_28d_cache.write().unwrap() = Arc::new(days28);
                             }
                             rt.db_result_gen.fetch_add(1, Ordering::Release);
+                            rt.diagnostics
+                                .last_db_query_us
+                                .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        }
+                        DbCommand::QueryAchievements {
+                            suppress_notifications,
+                        } => {
+                            let now_utc = Utc::now().timestamp();
+                            let tz = Local::now().offset().local_minus_utc();
+                            match store.evaluate_achievements(now_utc, tz, suppress_notifications) {
+                                Ok(ach) => {
+                                    let newly = ach.newly_unlocked.clone();
+                                    *rt.achievements_cache.write().unwrap() = Some(Arc::new(ach));
+                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
+                                    if !newly.is_empty() {
+                                        rt.set_db_toast(format!(
+                                            "🏆 解锁新勋章：{}",
+                                            newly.join("、")
+                                        ));
+                                    }
+                                }
+                                Err(e) => rt
+                                    .diagnostics
+                                    .warn(&format!("db achievements error: {e}")),
+                            }
                             rt.diagnostics
                                 .last_db_query_us
                                 .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);

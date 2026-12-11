@@ -157,6 +157,13 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_nic_daily_month ON nic_daily(local_month);
         CREATE INDEX IF NOT EXISTS idx_nic_daily_year ON nic_daily(local_year);
+
+        -- Permanent achievement / badge unlock records (preserved across backups & WebDAV sync).
+        CREATE TABLE IF NOT EXISTS achievements (
+            id TEXT PRIMARY KEY,
+            unlocked_at_utc INTEGER NOT NULL,
+            unlocked_date TEXT NOT NULL
+        );
         ",
     )?;
     // Idempotent schema migration for existing v1 databases (zero data loss)

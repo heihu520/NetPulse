@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod achievements_view;
+#[cfg(windows)]
 mod design;
 #[cfg(windows)]
 mod diagnostics;

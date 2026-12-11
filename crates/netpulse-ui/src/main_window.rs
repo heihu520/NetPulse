@@ -22,13 +22,14 @@ use netpulse_core::{
     NetPulseSettings, NicSelectionMode, TaskbarModuleKind, TemperatureUnit, TouchGuardMode,
     WindowBackdropMode, format_bytes, format_speed,
 };
-use netpulse_history::{HistoryRange, PeriodGranularity};
+use netpulse_history::{AchievementCategory, HistoryRange, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
 };
 
+use crate::achievements_view::{AchievementStatusFilter, render_achievements_page};
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, NetPulseAssets, PAGE_PAD,
     argus_overview_strip_card, fluent_button, hardware_card, icon_badge, metric_card,
@@ -52,15 +53,17 @@ pub enum NavPage {
     Hardware,
     Network,
     History,
+    Achievements,
     Settings,
 }
 
 impl NavPage {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Overview,
         Self::Hardware,
         Self::Network,
         Self::History,
+        Self::Achievements,
         Self::Settings,
     ];
 
@@ -70,6 +73,7 @@ impl NavPage {
             Self::Hardware => "硬件监控",
             Self::Network => "网络监控",
             Self::History => "历史统计",
+            Self::Achievements => "成就",
             Self::Settings => "偏好设置",
         }
     }
@@ -80,6 +84,7 @@ impl NavPage {
             Self::Hardware => IconName::Cpu,
             Self::Network => IconName::ArrowUpDown,
             Self::History => IconName::RotateCcwClock,
+            Self::Achievements => IconName::Sparkles,
             Self::Settings => IconName::Settings,
         }
     }
@@ -276,6 +281,8 @@ pub struct NetPulseWindow {
     pub selected_heatmap_date: Option<String>,
     pub hovered_heatmap_date: Option<String>,
     pub heatmap_color_panel_open: bool,
+    pub achievement_status_filter: AchievementStatusFilter,
+    pub achievement_category_filter: Option<AchievementCategory>,
     pub confirm_clear_history: bool,
     pub confirm_reset_defaults: bool,
     pub show_advanced_appearance: bool,
@@ -373,6 +380,8 @@ impl NetPulseWindow {
             selected_heatmap_date: Some(today_str),
             hovered_heatmap_date: None,
             heatmap_color_panel_open: false,
+            achievement_status_filter: AchievementStatusFilter::All,
+            achievement_category_filter: None,
             confirm_clear_history: false,
             confirm_reset_defaults: false,
             show_advanced_appearance: false,
@@ -800,6 +809,9 @@ impl NetPulseWindow {
                         if page == NavPage::History {
                             this.request_history_refresh();
                             this.request_heatmap_refresh();
+                            this.runtime.request_achievements_query();
+                        } else if page == NavPage::Achievements {
+                            this.runtime.request_achievements_query();
                         }
                         cx.notify();
                     }))
@@ -2285,6 +2297,9 @@ impl Render for NetPulseWindow {
                 .into_any_element(),
             NavPage::History => {
                 render_history_page(self, &settings, &tokens, cx).into_any_element()
+            }
+            NavPage::Achievements => {
+                render_achievements_page(self, &tokens, cx).into_any_element()
             }
             NavPage::Settings => {
                 render_settings_page(self, &settings, &live, &tokens, cx).into_any_element()

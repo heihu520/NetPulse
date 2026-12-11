@@ -16,6 +16,7 @@ use netpulse_history::{
     HeatmapDayRecord, HistoryRange, HistorySummary, PeriodGranularity, QuarterHeatmapData,
 };
 
+use crate::achievements_view::render_achievements_summary_strip;
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, fluent_button, format_duration_zh,
     hsl_to_rgb_hex, progress_bar, range_label_zh, section_card, seg_item, segmented_group,
@@ -228,7 +229,9 @@ pub fn render_history_page(
     // 5. Fixed-column Hardware history + NIC traffic distribution (hides zero-traffic NICs by default)
     if let Some(summary) = &summary_opt {
         root = root.child(render_hardware_and_nic_history(this, summary, tokens, cx));
-        // 6. Collapsible history detail table
+        // 6. Compact Achievements summary strip (links straight to dedicated 成就 gallery)
+        root = root.child(render_achievements_summary_strip(this, tokens, cx));
+        // 7. Collapsible history detail table
         root = root.child(render_collapsible_table(this, summary, tokens, cx));
     }
 

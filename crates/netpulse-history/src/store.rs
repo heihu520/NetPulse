@@ -1073,6 +1073,22 @@ impl HistoryStore {
         Ok(merged)
     }
 
+    /// Evaluates all 24 real-data achievements, persisting newly unlocked badges.
+    pub fn evaluate_achievements(
+        &mut self,
+        now_utc: i64,
+        tz_offset_sec: i32,
+        suppress_notifications: bool,
+    ) -> Result<crate::achievements::AchievementSnapshot> {
+        self.flush()?;
+        crate::achievements::evaluate_achievements(
+            &self.conn,
+            now_utc,
+            tz_offset_sec,
+            suppress_notifications,
+        )
+    }
+
     /// Clears all persisted history tables and resets the in-memory ring.
     pub fn clear_all(&mut self) -> Result<()> {
         self.pending = None;
@@ -1089,6 +1105,7 @@ impl HistoryStore {
             DELETE FROM metrics_monthly;
             DELETE FROM nic_daily;
             DELETE FROM coverage_sessions;
+            DELETE FROM achievements;
             ",
         )?;
         tx.commit()?;

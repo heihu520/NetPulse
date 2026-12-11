@@ -1,10 +1,14 @@
 //! NetPulse tiered SQLite hardware and network history engine.
 
+pub mod achievements;
 pub mod model;
 pub mod ring;
 pub mod schema;
 pub mod store;
 
+pub use achievements::{
+    AchievementCategory, AchievementItem, AchievementSnapshot, AchievementTier,
+};
 pub use model::{
     CoverageInfo, DailySyncRecord, HardwareHistoryStats, HardwareSample, HeatmapDayRecord,
     HistoryRange, HistorySummary, MetricAvgMax, NetworkHistoryStats, NicSample, NicTrafficRow,
@@ -189,5 +193,25 @@ mod tests {
         }
         assert_eq!(ring.len(), 5);
         assert_eq!(ring.recent_network_peaks(3), (700, 1400));
+    }
+
+    #[test]
+    fn achievements_unlock_and_persist() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        let mut store = HistoryStore::open(&db, RetentionPolicy::default()).unwrap();
+        let ts = 1_796_600_000i64;
+        store
+            .record(sample_at(ts, 0, 1_000, 15 * 1024 * 1024, Some(96.0), Some(50.0)))
+            .unwrap();
+        store.flush().unwrap();
+
+        let ach = store.evaluate_achievements(ts, 0, true).unwrap();
+        assert_eq!(ach.total_count, 24);
+        assert!(ach.items.iter().any(|i| i.id == "days_1" && i.unlocked));
+        assert!(ach.items.iter().any(|i| i.id == "dl_10m" && i.unlocked));
+        assert!(ach.items.iter().any(|i| i.id == "cpu_peak_95" && i.unlocked));
+        assert!(ach.items.iter().any(|i| i.id == "traffic_10t" && !i.unlocked));
+        assert!(ach.newly_unlocked.is_empty());
     }
 }
