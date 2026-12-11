@@ -1599,6 +1599,12 @@ fn render_collapsible_table(
         ));
     }
 
+    let table_title = match this.history_granularity {
+        PeriodGranularity::Day => format!("历史明细 · 按日（{} 条）", summary.periods.len()),
+        PeriodGranularity::Month => format!("历史明细 · 按月汇总（{} 个月）", summary.periods.len()),
+        PeriodGranularity::Year => format!("历史明细 · 按年汇总（{} 年）", summary.periods.len()),
+    };
+
     let mut card = section_card(tokens).flex().flex_col().gap_3().child(
         div()
             .flex()
@@ -1609,7 +1615,7 @@ fn render_collapsible_table(
                     .text_size(px(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tokens.text_primary))
-                    .child(format!("历史明细（{} 条）", summary.periods.len())),
+                    .child(table_title),
             )
             .child(
                 div()
@@ -1640,7 +1646,8 @@ fn render_collapsible_table(
                     .child("暂无明细记录"),
             );
         } else {
-            for row in summary.periods.iter().take(31) {
+            let show_limit = 90usize;
+            for row in summary.periods.iter().take(show_limit) {
                 let mut hw_tags: Vec<String> = Vec::new();
                 if let Some(v) = row.cpu_avg {
                     let pk = row.cpu_max.map(|m| format!("/峰{m:.0}%")).unwrap_or_default();
@@ -1665,6 +1672,44 @@ fn render_collapsible_table(
                     hw_tags.push(format!("延迟 {v:.0}ms"));
                 }
 
+                let period_label = match this.history_granularity {
+                    PeriodGranularity::Year => format!("{} 年", row.period),
+                    _ => row.period.clone(),
+                };
+                let show_day_badge = !matches!(this.history_granularity, PeriodGranularity::Day)
+                    && row.day_count > 0;
+
+                let mut left_label = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .h(px(14.0))
+                            .rounded_full()
+                            .bg(rgb(tokens.accent)),
+                    )
+                    .child(
+                        div()
+                            .line_height(px(16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(tokens.text_primary))
+                            .child(period_label),
+                    );
+                if show_day_badge {
+                    left_label = left_label.child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded(px(4.0))
+                            .bg(rgba(tokens.surface_subtle_rgba))
+                            .text_size(px(10.5))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(format!("{} 天", row.day_count)),
+                    );
+                }
+
                 let mut item_box = div()
                     .w_full()
                     .flex()
@@ -1680,26 +1725,7 @@ fn render_collapsible_table(
                             .justify_between()
                             .items_center()
                             .text_size(px(12.5))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(
-                                        div()
-                                            .w(px(3.0))
-                                            .h(px(14.0))
-                                            .rounded_full()
-                                            .bg(rgb(tokens.accent)),
-                                    )
-                                    .child(
-                                        div()
-                                            .line_height(px(16.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(tokens.text_primary))
-                                            .child(row.period.clone()),
-                                    ),
-                            )
+                            .child(left_label)
                             .child(
                                 div()
                                     .flex()
@@ -1733,6 +1759,18 @@ fn render_collapsible_table(
                     );
                 }
                 card = card.child(item_box);
+            }
+            if summary.periods.len() > show_limit {
+                card = card.child(
+                    div()
+                        .pt_1()
+                        .text_size(px(11.0))
+                        .text_color(rgb(tokens.text_muted))
+                        .child(format!(
+                            "当前展示最近 {show_limit} 条（共 {} 条），完整数据请点击右上角导出 CSV",
+                            summary.periods.len()
+                        )),
+                );
             }
         }
     }

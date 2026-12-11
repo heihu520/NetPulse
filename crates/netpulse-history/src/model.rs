@@ -197,6 +197,9 @@ pub struct PeriodBucketRow {
     pub battery_avg: Option<f32>,
     pub battery_max: Option<f32>,
     pub sample_seconds: u64,
+    /// Number of recorded calendar days aggregated into this bucket (1 for daily rows).
+    #[serde(default)]
+    pub day_count: u32,
 }
 
 /// Explicit coverage metadata so gaps when the app was not running are never fabricated.

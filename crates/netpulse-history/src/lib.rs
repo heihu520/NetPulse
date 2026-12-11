@@ -93,6 +93,32 @@ mod tests {
         assert!((all.hardware.cpu_temp.avg.unwrap() - 55.0).abs() < 0.01);
         assert_eq!(all.hardware.cpu_temp.max, Some(60.0));
         assert_eq!(all.coverage.covered_seconds, 3);
+
+        // Even when querying Today for the top summary cards, the period ledger must still
+        // list all recorded days and aggregate true full-month / full-year totals.
+        let today_day = store
+            .query_summary(&HistoryRange::Today, PeriodGranularity::Day, day2_ts, tz)
+            .unwrap();
+        assert_eq!(today_day.network.total_bytes, 24_000);
+        assert_eq!(today_day.periods.len(), 2);
+        assert_eq!(today_day.periods[0].period, "2026-12-07");
+        assert_eq!(today_day.periods[1].period, "2026-12-06");
+
+        let today_month = store
+            .query_summary(&HistoryRange::Today, PeriodGranularity::Month, day2_ts, tz)
+            .unwrap();
+        assert_eq!(today_month.periods.len(), 1);
+        assert_eq!(today_month.periods[0].period, "2026-12");
+        assert_eq!(today_month.periods[0].total_bytes, 42_000);
+        assert_eq!(today_month.periods[0].day_count, 2);
+
+        let today_year = store
+            .query_summary(&HistoryRange::Today, PeriodGranularity::Year, day2_ts, tz)
+            .unwrap();
+        assert_eq!(today_year.periods.len(), 1);
+        assert_eq!(today_year.periods[0].period, "2026");
+        assert_eq!(today_year.periods[0].total_bytes, 42_000);
+        assert_eq!(today_year.periods[0].day_count, 2);
     }
 
     #[test]

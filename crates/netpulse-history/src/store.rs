@@ -596,14 +596,25 @@ impl HistoryStore {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         // Period breakdown (Day / Month / Year)
-        let group_col = match granularity {
+        // Always aggregate over complete calendar periods so:
+        // - Switching top range to "Today" / "Last 7 Days" never truncates the detail ledger to 1 day
+        // - "Month" rows always represent true full-month totals (never a single day labeled "YYYY-MM")
+        // - "Year" rows always represent true full-year totals (never a partial week/month labeled "YYYY")
+        // Only apply the custom date filter when the user explicitly chose a Custom range in Day mode.
+        let group_expr = match granularity {
             PeriodGranularity::Day => "local_date",
-            PeriodGranularity::Month => "local_month",
-            PeriodGranularity::Year => "local_year",
+            PeriodGranularity::Month => "substr(local_date, 1, 7)",
+            PeriodGranularity::Year => "substr(local_date, 1, 4)",
+        };
+        let (period_where, period_params): (&str, Vec<String>) = match (range, granularity) {
+            (HistoryRange::Custom { .. }, PeriodGranularity::Day) => {
+                (where_clause, bind_params.clone())
+            }
+            _ => ("", Vec::new()),
         };
         let period_sql = format!(
             "SELECT
-                {group_col} AS period,
+                {group_expr} AS period,
                 COALESCE(SUM(tx_bytes), 0),
                 COALESCE(SUM(rx_bytes), 0),
                 COALESCE(SUM(tx_bps_sum), 0.0),
@@ -620,14 +631,15 @@ impl HistoryStore {
                 COALESCE(SUM(disk_temp_sum), 0.0), COALESCE(SUM(disk_temp_cnt), 0), MAX(disk_temp_max),
                 COALESCE(SUM(disk_usage_sum), 0.0), COALESCE(SUM(disk_usage_cnt), 0), MAX(disk_usage_max),
                 COALESCE(SUM(ping_ms_sum), 0.0), COALESCE(SUM(ping_ms_cnt), 0), MAX(ping_ms_max),
-                COALESCE(SUM(battery_sum), 0.0), COALESCE(SUM(battery_cnt), 0), MAX(battery_max)
-             FROM metrics_daily {where_clause}
-             GROUP BY {group_col}
+                COALESCE(SUM(battery_sum), 0.0), COALESCE(SUM(battery_cnt), 0), MAX(battery_max),
+                COUNT(*)
+             FROM metrics_daily {period_where}
+             GROUP BY {group_expr}
              ORDER BY period DESC"
         );
         let mut period_stmt = self.conn.prepare(&period_sql)?;
         let periods = period_stmt
-            .query_map(rusqlite::params_from_iter(bind_params.iter()), |r| {
+            .query_map(rusqlite::params_from_iter(period_params.iter()), |r| {
                 let tx_bytes = r.get::<_, i64>(1)?.max(0) as u64;
                 let rx_bytes = r.get::<_, i64>(2)?.max(0) as u64;
                 let tx_bps_sum: f64 = r.get(3)?;
@@ -643,6 +655,7 @@ impl HistoryStore {
                 let disk_usage = avg_max_from_row(r.get(29)?, r.get(30)?, r.get(31)?);
                 let ping = avg_max_from_row(r.get(32)?, r.get(33)?, r.get(34)?);
                 let battery = avg_max_from_row(r.get(35)?, r.get(36)?, r.get(37)?);
+                let day_count = r.get::<_, i64>(38)?.max(0) as u32;
                 Ok(PeriodBucketRow {
                     period: r.get(0)?,
                     tx_bytes,
@@ -681,6 +694,7 @@ impl HistoryStore {
                     battery_avg: battery.avg,
                     battery_max: battery.max,
                     sample_seconds: secs,
+                    day_count,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
