@@ -36,7 +36,7 @@ use crate::design::{
     touch_guard_label_zh,
 };
 use crate::history_view::render_history_page;
-use crate::runtime::{AppRuntime, LiveTelemetry};
+use crate::runtime::{AppRuntime, LiveTelemetry, gpu_vram_stats};
 use crate::settings_view::{SettingsTab, render_settings_page};
 use crate::system_integration::{
     apply_window_backdrop, apply_window_icon_once, resolve_dark_mode, resolve_main_backdrop,
@@ -1285,13 +1285,25 @@ impl NetPulseWindow {
             .active_disk_read_bps
             .saturating_add(live.active_disk_write_bps);
         let (disk_io_v, disk_io_u) = format_speed(disk_rw_bps, netpulse_core::SpeedUnit::BytesPerSec);
-        let gpu_sub = format!(
-            "{}  {}",
-            fmt_temp(live.active_gpu_temp_c, settings.monitoring.temperature_unit),
-            live.active_gpu_power_w
-                .map(|w| format!("{w:.0} W"))
-                .unwrap_or_else(|| "显卡负载".into()),
-        );
+        let gpu_sub = if live.active_gpu_temp_c.is_some() || live.active_gpu_power_w.is_some() {
+            format!(
+                "{}  {}",
+                fmt_temp(live.active_gpu_temp_c, settings.monitoring.temperature_unit),
+                live.active_gpu_power_w
+                    .map(|w| format!("{w:.0} W"))
+                    .unwrap_or_else(|| {
+                        if live.active_gpu_name.is_empty() {
+                            "显卡负载".into()
+                        } else {
+                            live.active_gpu_name.clone()
+                        }
+                    }),
+            )
+        } else if !live.active_gpu_name.is_empty() {
+            live.active_gpu_name.clone()
+        } else {
+            "显卡负载".into()
+        };
         let today_total = live.today_tx_bytes.saturating_add(live.today_rx_bytes);
 
         let latency_str = match (live.latency.avg_rtt_ms, live.latency.packet_loss_pct) {
@@ -1597,13 +1609,21 @@ impl NetPulseWindow {
                         self.ui_anim.vram_bar,
                         tokens.vram,
                         if live.active_vram_total_bytes > 0 {
-                            format!(
-                                "已用 {} · 共 {}",
-                                format_bytes(live.active_vram_used_bytes),
-                                format_bytes(live.active_vram_total_bytes)
-                            )
+                            if live.active_vram_is_shared {
+                                format!(
+                                    "共享显存 · 已用 {} · 共 {}",
+                                    format_bytes(live.active_vram_used_bytes),
+                                    format_bytes(live.active_vram_total_bytes)
+                                )
+                            } else {
+                                format!(
+                                    "已用 {} · 共 {}",
+                                    format_bytes(live.active_vram_used_bytes),
+                                    format_bytes(live.active_vram_total_bytes)
+                                )
+                            }
                         } else {
-                            "专用显存信息不可用".into()
+                            "显存信息不可用".into()
                         },
                         vram_na,
                         tokens,
@@ -1630,6 +1650,7 @@ impl NetPulseWindow {
         live: &LiveTelemetry,
         settings: &NetPulseSettings,
         tokens: &DesignTokens,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut grid = div().w_full().flex().flex_wrap().gap(px(CARD_GAP));
 
@@ -1688,17 +1709,24 @@ impl NetPulseWindow {
         ));
 
         // 3. GPU cards (uniformly inside the same responsive grid)
-        for gpu in &live.gpus {
-            let vram_pct = if gpu.info.dedicated_total > 0 {
-                (gpu.dedicated_used as f32 / gpu.info.dedicated_total as f32) * 100.0
-            } else {
-                0.0
-            };
+        let multi_gpu = live.gpus.len() > 1;
+        for (gpu_idx, gpu) in live.gpus.iter().enumerate() {
+            let (vram_pct, _, _, vram_shared) = gpu_vram_stats(gpu);
             let (gt_v, gt_u) = fmt_temp_parts(gpu.temperature, settings.monitoring.temperature_unit);
-            grid = grid.child(hardware_card(
+            let is_pinned = !settings.monitoring.selected_gpu.is_empty()
+                && settings.monitoring.selected_gpu == gpu.info.id;
+            let is_active = live.active_gpu_id == gpu.info.id;
+            let gpu_id = gpu.info.id.clone();
+            let model_sub = if gpu.low_power {
+                format!("{} · 节能休眠", gpu.info.name)
+            } else {
+                gpu.info.name.clone()
+            };
+            let vram_label = if vram_shared { "共享显存" } else { "显存" };
+            let mut card = hardware_card(
                 "◇",
                 "图形处理器",
-                gpu.info.name.clone(),
+                model_sub,
                 format!("{:.0}", gpu.util),
                 "%",
                 gpu.util / 100.0,
@@ -1707,12 +1735,10 @@ impl NetPulseWindow {
                 &[
                     ("温度", gt_v, gt_u),
                     (
-                        "显存",
-                        if gpu.info.dedicated_total > 0 {
-                            format!("{vram_pct:.0}")
-                        } else {
-                            "N/A".into()
-                        },
+                        vram_label,
+                        vram_pct
+                            .map(|p| format!("{p:.0}"))
+                            .unwrap_or_else(|| "N/A".into()),
                         "%",
                     ),
                     (
@@ -1724,7 +1750,61 @@ impl NetPulseWindow {
                     ),
                 ],
                 tokens,
-            ));
+            );
+            if multi_gpu {
+                let badge_text = if is_pinned {
+                    "★ 已锁定主监控"
+                } else if is_active {
+                    "● 自动追踪中"
+                } else {
+                    "设为主监控"
+                };
+                let badge_bg = if is_pinned || is_active {
+                    tokens.nav_active_bg_rgba
+                } else {
+                    tokens.surface_subtle_rgba
+                };
+                let badge_fg = if is_pinned || is_active {
+                    tokens.accent
+                } else {
+                    tokens.text_muted
+                };
+                let badge_border = if is_pinned || is_active {
+                    if tokens.dark { 0x10E88A55 } else { 0x05966948 }
+                } else {
+                    tokens.border_subtle_rgba
+                };
+                card = card.relative().child(
+                    div()
+                        .id(("hw-gpu-pin", gpu_idx))
+                        .absolute()
+                        .top(px(12.0))
+                        .right(px(14.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(badge_bg))
+                        .border_1()
+                        .border_color(rgba(badge_border))
+                        .cursor_pointer()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(badge_fg))
+                        .child(badge_text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = gpu_id.clone();
+                            this.runtime.update_settings(|s| {
+                                if s.monitoring.selected_gpu == id {
+                                    s.monitoring.selected_gpu.clear();
+                                } else {
+                                    s.monitoring.selected_gpu = id;
+                                }
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+            grid = grid.child(card);
         }
 
         // 4. Disk cards ("磁盘 0", "磁盘 1", ...)
@@ -2198,7 +2278,7 @@ impl Render for NetPulseWindow {
                 .render_overview(&live, &settings, &tokens)
                 .into_any_element(),
             NavPage::Hardware => self
-                .render_hardware(&live, &settings, &tokens)
+                .render_hardware(&live, &settings, &tokens, cx)
                 .into_any_element(),
             NavPage::Network => self
                 .render_network(&live, &settings, &tokens, cx)

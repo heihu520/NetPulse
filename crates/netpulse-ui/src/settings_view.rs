@@ -214,7 +214,7 @@ pub fn render_settings_page(
             render_tab_taskbar(this, settings, live, tokens, cx).into_any_element()
         }
         SettingsTab::Monitoring => {
-            render_tab_monitoring(this, settings, tokens, cx).into_any_element()
+            render_tab_monitoring(this, settings, live, tokens, cx).into_any_element()
         }
         SettingsTab::Data => render_tab_data(this, settings, tokens, cx).into_any_element(),
         SettingsTab::System => render_tab_system(this, settings, tokens, cx).into_any_element(),
@@ -3284,6 +3284,7 @@ fn render_tray_live_preview_card(
 fn render_tab_monitoring(
     this: &NetPulseWindow,
     settings: &NetPulseSettings,
+    live: &LiveTelemetry,
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
@@ -3374,6 +3375,43 @@ fn render_tab_monitoring(
         ));
     }
 
+    let mut gpu_opts = div().flex().flex_wrap().gap_1().child(fluent_button(
+        "mon-gpu-auto",
+        "自动 (最活跃)",
+        settings.monitoring.selected_gpu.is_empty(),
+        false,
+        tokens,
+        cx.listener(|this, _, _, cx| {
+            this.runtime.update_settings(|s| {
+                s.monitoring.selected_gpu.clear();
+            });
+            cx.notify();
+        }),
+    ));
+    for (gi, gpu) in live.gpus.iter().enumerate() {
+        let gid = gpu.info.id.clone();
+        let active_sel = settings.monitoring.selected_gpu == gid;
+        let label = if gpu.info.intel_integrated {
+            format!("{} (核显)", gpu.info.name)
+        } else {
+            gpu.info.name.clone()
+        };
+        gpu_opts = gpu_opts.child(fluent_button(
+            ("mon-gpu", gi),
+            &label,
+            active_sel,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                let id = gid.clone();
+                this.runtime.update_settings(|s| {
+                    s.monitoring.selected_gpu = id;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
     let mut sustain_seg = segmented_group(tokens);
     for (sec, lbl) in [(0u32, "立即"), (3, "3 秒"), (5, "5 秒"), (10, "10 秒")] {
         sustain_seg = sustain_seg.child(seg_item(
@@ -3408,6 +3446,15 @@ fn render_tab_monitoring(
             nic_opts,
             tokens,
         ))
+        .when(!live.gpus.is_empty(), |d| {
+            d.child(argus_setting_block(
+                IconName::Gpu,
+                "主监控显卡（任务栏 / 总览 / 历史）",
+                "自动模式会动态追踪当前有负载的显卡（日常跟踪核显，游戏/3D 时自动切换独显），也可手动锁定指定显卡",
+                gpu_opts,
+                tokens,
+            ))
+        })
         .child(argus_setting_card(
             IconName::Gauge,
             "温度单位",
@@ -3484,7 +3531,7 @@ fn render_tab_monitoring(
         .child(argus_setting_card(
             IconName::Gpu,
             "双显卡笔记本独显休眠保护",
-            "独立显卡连续空闲时自动降频轮询，避免反复唤醒独显耗电",
+            "自动尊重独显 D3 节能休眠不唤醒；全部显卡空闲时降低轮询频率更省电",
             toggle_switch(
                 "sw-gpu-sleep",
                 settings.monitoring.skip_sleeping_gpu,

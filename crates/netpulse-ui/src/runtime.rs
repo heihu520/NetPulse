@@ -60,6 +60,79 @@ pub struct SparklineHistory {
     pub net_down: Vec<f32>,
 }
 
+/// Computes effective video memory utilization for both discrete and integrated GPUs.
+///
+/// Integrated GPUs (e.g. Intel Iris Xe / AMD Radeon iGPU) often report a nominal 128 MB
+/// dedicated pool with `dedicated_used == 0`, while allocating real GPU memory from the
+/// shared system memory pool (`shared_used / shared_total`). In that case we fall back to
+/// shared GPU memory so VRAM does not stay stuck at 0%.
+pub fn gpu_vram_stats(g: &GpuStats) -> (Option<f32>, u64, u64, bool) {
+    let use_shared = g.info.shared_total > 0
+        && (g.info.dedicated_total == 0
+            || (g.info.intel_integrated && g.dedicated_used == 0)
+            || (g.info.dedicated_total <= 512 * 1024 * 1024
+                && g.dedicated_used == 0
+                && g.shared_used > 0));
+    if use_shared {
+        let pct = ((g.shared_used as f64 / g.info.shared_total as f64) * 100.0).clamp(0.0, 100.0)
+            as f32;
+        (Some(pct), g.shared_used, g.info.shared_total, true)
+    } else if g.info.dedicated_total > 0 {
+        let pct = ((g.dedicated_used as f64 / g.info.dedicated_total as f64) * 100.0)
+            .clamp(0.0, 100.0) as f32;
+        (Some(pct), g.dedicated_used, g.info.dedicated_total, false)
+    } else {
+        (None, 0, 0, false)
+    }
+}
+
+/// Picks the active GPU to drive Taskbar / Overview / Tray / History metrics.
+///
+/// - When `selected_id` is non-empty, pins that specific adapter (falling back to auto if absent).
+/// - In Auto mode (`selected_id.is_empty()`), tracks whichever GPU is actually carrying load
+///   (`util >= 0.5%`, e.g. Intel Iris Xe on desktop and NVIDIA dGPU when gaming/3D kicks in),
+///   instead of hardcoding an idle discrete GPU that stays at 0% on Optimus laptops.
+pub fn pick_active_gpu<'a>(gpus: &'a [GpuStats], selected_id: &str) -> Option<&'a GpuStats> {
+    if gpus.is_empty() {
+        return None;
+    }
+    if !selected_id.is_empty()
+        && let Some(pinned) = gpus.iter().find(|g| g.info.id == selected_id)
+    {
+        return Some(pinned);
+    }
+    if gpus.len() == 1 {
+        return gpus.first();
+    }
+    // 1. If any GPU is actively working (>= 0.5%), pick the busiest one.
+    if let Some(busiest) = gpus
+        .iter()
+        .filter(|g| g.util >= 0.5)
+        .max_by(|a, b| {
+            a.util
+                .partial_cmp(&b.util)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| (!a.low_power).cmp(&(!b.low_power)))
+                .then_with(|| (!a.info.intel_integrated).cmp(&(!b.info.intel_integrated)))
+        })
+    {
+        return Some(busiest);
+    }
+    // 2. When all GPUs are momentarily at 0%, prefer an awake GPU with higher active memory usage.
+    gpus.iter().max_by(|a, b| {
+        (!a.low_power)
+            .cmp(&(!b.low_power))
+            .then_with(|| {
+                let a_mem = gpu_vram_stats(a).0.unwrap_or(0.0);
+                let b_mem = gpu_vram_stats(b).0.unwrap_or(0.0);
+                a_mem
+                    .partial_cmp(&b_mem)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.info.intel_integrated.cmp(&b.info.intel_integrated))
+    })
+}
+
 /// Complete immutable live telemetry snapshot shared via `Arc` without holding locks during paint.
 #[derive(Debug, Clone, Default)]
 pub struct LiveTelemetry {
@@ -75,12 +148,15 @@ pub struct LiveTelemetry {
     pub mem_usage_pct: f32,
 
     pub gpus: Vec<GpuStats>,
+    pub active_gpu_id: String,
+    pub active_gpu_name: String,
     pub active_gpu_usage: Option<f32>,
     pub active_gpu_temp_c: Option<f32>,
     pub active_gpu_power_w: Option<f32>,
     pub active_vram_usage: Option<f32>,
     pub active_vram_used_bytes: u64,
     pub active_vram_total_bytes: u64,
+    pub active_vram_is_shared: bool,
 
     pub disks: Vec<DiskStats>,
     pub active_disk_usage: Option<f32>,
@@ -814,21 +890,27 @@ impl AppRuntime {
                     let active = settings.active_collectors(main_open || tray_open);
                     let t0 = Instant::now();
 
-                    // Hybrid laptop dGPU sleep protection (Argus v0.8.0 #219)
+                    // Hybrid laptop sleep protection:
+                    // `argus-core::hardware::gpu::power::Gate` already avoids waking sleeping dGPUs
+                    // per-adapter via Win32 PnP D0/D3 state while still reading kernel D3DKMT counters
+                    // for active iGPUs. Only slow-poll when ALL GPUs are idle and a GPU is asleep,
+                    // so the active iGPU (e.g. Intel Iris Xe) stays responsive at full 1 Hz cadence.
                     let poll_gpu = if !active.gpu {
                         false
                     } else if settings.monitoring.skip_sleeping_gpu && gpu_idle_streak >= 6 {
                         gpu_skip_ticks = gpu_skip_ticks.wrapping_add(1);
-                        gpu_skip_ticks % 6 == 0
+                        gpu_skip_ticks % 3 == 0
                     } else {
                         true
                     };
 
-                    let hw = hw_tracker.sample_hardware(poll_gpu, active.disk, active.battery);
+                    let mut hw = hw_tracker.sample_hardware(poll_gpu, active.disk, active.battery);
                     if poll_gpu {
-                        let dgpu_idle = hw.gpus.len() > 1
-                            && hw.gpus.iter().any(|g| !g.info.intel_integrated && g.util <= 0.1);
-                        if dgpu_idle {
+                        hw.supplement_integrated_gpu();
+                        let all_idle_with_sleep = !hw.gpus.is_empty()
+                            && hw.gpus.iter().all(|g| g.util <= 0.1)
+                            && hw.gpus.iter().any(|g| g.low_power);
+                        if all_idle_with_sleep {
                             gpu_idle_streak = gpu_idle_streak.saturating_add(1);
                         } else {
                             gpu_idle_streak = 0;
@@ -1038,39 +1120,33 @@ impl AppRuntime {
 
                     let hw = Arc::clone(&rt.hw_snapshot.read().unwrap());
 
-                    let chosen_gpu = if !settings.monitoring.selected_gpu.is_empty() {
-                        hw.gpus
-                            .iter()
-                            .find(|g| g.info.id == settings.monitoring.selected_gpu)
-                            .or_else(|| hw.gpus.first())
+                    let chosen_gpu = pick_active_gpu(&hw.gpus, &settings.monitoring.selected_gpu);
+                    let (
+                        active_gpu_id,
+                        active_gpu_name,
+                        gpu_usage,
+                        gpu_temp,
+                        gpu_power,
+                        vram_usage,
+                        vram_used,
+                        vram_total,
+                        vram_is_shared,
+                    ) = if let Some(g) = chosen_gpu {
+                        let (v_pct, v_used, v_total, is_shared) = gpu_vram_stats(g);
+                        (
+                            g.info.id.clone(),
+                            g.info.name.clone(),
+                            Some(g.util),
+                            g.temperature,
+                            g.board_power,
+                            v_pct,
+                            v_used,
+                            v_total,
+                            is_shared,
+                        )
                     } else {
-                        hw.gpus
-                            .iter()
-                            .find(|g| !g.info.intel_integrated)
-                            .or_else(|| hw.gpus.first())
+                        (String::new(), String::new(), None, None, None, None, 0, 0, false)
                     };
-                    let (gpu_usage, gpu_temp, gpu_power, vram_usage, vram_used, vram_total) =
-                        if let Some(g) = chosen_gpu {
-                            let v_pct = if g.info.dedicated_total > 0 {
-                                Some(
-                                    ((g.dedicated_used as f64 / g.info.dedicated_total as f64)
-                                        * 100.0)
-                                        .clamp(0.0, 100.0) as f32,
-                                )
-                            } else {
-                                None
-                            };
-                            (
-                                Some(g.util),
-                                g.temperature,
-                                g.board_power,
-                                v_pct,
-                                g.dedicated_used,
-                                g.info.dedicated_total,
-                            )
-                        } else {
-                            (None, None, None, None, 0, 0)
-                        };
 
                     let chosen_disk = if !settings.monitoring.selected_disk.is_empty() {
                         hw.disks
@@ -1203,12 +1279,15 @@ impl AppRuntime {
                         mem_avail_bytes: sys.mem_available,
                         mem_usage_pct: mem_usage,
                         gpus: hw.gpus.clone(),
+                        active_gpu_id,
+                        active_gpu_name,
                         active_gpu_usage: gpu_usage,
                         active_gpu_temp_c: gpu_temp,
                         active_gpu_power_w: gpu_power,
                         active_vram_usage: vram_usage,
                         active_vram_used_bytes: vram_used,
                         active_vram_total_bytes: vram_total,
+                        active_vram_is_shared: vram_is_shared,
                         disks: hw.disks.clone(),
                         active_disk_usage: disk_usage,
                         active_disk_temp_c: disk_temp,
