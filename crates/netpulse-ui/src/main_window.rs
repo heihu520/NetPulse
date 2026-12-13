@@ -22,14 +22,16 @@ use netpulse_core::{
     NetPulseSettings, NicSelectionMode, TaskbarModuleKind, TemperatureUnit, TouchGuardMode,
     WindowBackdropMode, format_bytes, format_speed,
 };
-use netpulse_history::{AchievementCategory, HistoryRange, PeriodGranularity};
+use netpulse_history::{AchievementCategory, AchievementItem, HistoryRange, PeriodGranularity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
 };
 
-use crate::achievements_view::{AchievementStatusFilter, render_achievements_page};
+use crate::achievements_view::{
+    AchievementStatusFilter, CelebrationState, render_achievements_page, render_celebration_overlay,
+};
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, NetPulseAssets, PAGE_PAD,
     argus_overview_strip_card, fluent_button, hardware_card, icon_badge, metric_card,
@@ -283,6 +285,7 @@ pub struct NetPulseWindow {
     pub heatmap_color_panel_open: bool,
     pub achievement_status_filter: AchievementStatusFilter,
     pub achievement_category_filter: Option<AchievementCategory>,
+    pub celebration: Option<CelebrationState>,
     pub confirm_clear_history: bool,
     pub confirm_reset_defaults: bool,
     pub show_advanced_appearance: bool,
@@ -382,6 +385,7 @@ impl NetPulseWindow {
             heatmap_color_panel_open: false,
             achievement_status_filter: AchievementStatusFilter::All,
             achievement_category_filter: None,
+            celebration: None,
             confirm_clear_history: false,
             confirm_reset_defaults: false,
             show_advanced_appearance: false,
@@ -589,6 +593,12 @@ impl NetPulseWindow {
                         this.status_toast = Some(toast);
                         need_notify = true;
                     }
+                    if this.celebration.is_none()
+                        && let Some(item) = this.runtime.pop_celebration()
+                    {
+                        this.celebration = Some(CelebrationState::new(item));
+                        need_notify = true;
+                    }
 
                     let lg = this.runtime.live_gen.load(Ordering::Acquire);
                     let sg = this.runtime.settings_gen.load(Ordering::Acquire);
@@ -620,6 +630,14 @@ impl NetPulseWindow {
                     }
                     if this.slider_drag.is_some() {
                         still_moving = true;
+                    }
+                    if let Some(cel) = this.celebration.as_mut() {
+                        if cel.step(dt) {
+                            still_moving = true;
+                        } else {
+                            this.celebration = None;
+                            need_notify = true;
+                        }
                     }
                     // Smooth 120Hz floating drag-card follow, drop-settle glide & FLIP row slide animation
                     let mut finish_drop = false;
@@ -728,6 +746,10 @@ impl NetPulseWindow {
             }
         }
         cx.activate(true);
+    }
+
+    pub fn trigger_celebration(&mut self, item: AchievementItem) {
+        self.celebration = Some(CelebrationState::new(item));
     }
 
     pub fn request_history_refresh(&self) {
@@ -2331,6 +2353,11 @@ impl Render for NetPulseWindow {
                 .into_any_element()
         };
 
+        let celebration_overlay = self
+            .celebration
+            .as_ref()
+            .map(|c| render_celebration_overlay(c, &tokens, cx));
+
         let floating_drag_card = self.module_drag.as_ref().map(|drag| {
             let card_bg = if tokens.dark { 0x1E2636EE } else { 0xFFFFFFEE };
             let halo = ((tokens.accent & 0x00FF_FFFF) << 8) | 0x42;
@@ -2618,6 +2645,7 @@ impl Render for NetPulseWindow {
             .child(main_body)
             .child(self.render_status_bar(&live, &settings, &tokens, cx))
             .children(floating_drag_card)
+            .children(celebration_overlay)
     }
 }
 

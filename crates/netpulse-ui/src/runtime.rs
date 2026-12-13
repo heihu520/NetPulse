@@ -32,8 +32,9 @@ use netpulse_core::{
     NetworkRateProcessor, TaskbarModuleKind, TaskbarTelemetry, ThresholdTracker, probe_ipv4_icmp,
 };
 use netpulse_history::{
-    AchievementSnapshot, HardwareSample, HistoryRange, HistoryStore, HistorySummary, NicSample,
-    PeriodGranularity, QuarterHeatmapData, RetentionPolicy, SecondSample,
+    AchievementItem, AchievementSnapshot, HardwareSample, HistoryRange, HistoryStore,
+    HistorySummary, NicSample, PeriodGranularity, QuarterHeatmapData, RetentionPolicy,
+    SecondSample,
 };
 
 use crate::diagnostics::DiagnosticsState;
@@ -290,6 +291,7 @@ pub struct AppRuntime {
     pub db_size_bytes: AtomicU64,
     pub update_state: RwLock<crate::updater::UpdateState>,
     pub last_db_toast: Mutex<Option<String>>,
+    pub pending_celebrations: Mutex<VecDeque<AchievementItem>>,
     db_tx: SyncSender<DbCommand>,
     sampler_wake: (Mutex<u64>, Condvar),
     power_resumed: AtomicBool,
@@ -352,6 +354,7 @@ impl AppRuntime {
             db_size_bytes: AtomicU64::new(initial_db_size),
             update_state: RwLock::new(crate::updater::UpdateState::Idle),
             last_db_toast: Mutex::new(None),
+            pending_celebrations: Mutex::new(VecDeque::new()),
             db_tx,
             sampler_wake: (Mutex::new(0), Condvar::new()),
             power_resumed: AtomicBool::new(false),
@@ -653,6 +656,10 @@ impl AppRuntime {
         self.last_db_toast.lock().unwrap().take()
     }
 
+    pub fn pop_celebration(&self) -> Option<AchievementItem> {
+        self.pending_celebrations.lock().unwrap().pop_front()
+    }
+
     fn set_db_toast(&self, msg: String) {
         *self.last_db_toast.lock().unwrap() = Some(msg);
         self.db_result_gen.fetch_add(1, Ordering::Release);
@@ -693,15 +700,15 @@ impl AppRuntime {
                             }
                             if last_ach_eval.elapsed() > Duration::from_secs(300) {
                                 if let Ok(ach) = store.evaluate_achievements(ts, tz, false) {
-                                    let newly = ach.newly_unlocked.clone();
+                                    let new_items = ach.newly_unlocked_items.clone();
                                     *rt.achievements_cache.write().unwrap() = Some(Arc::new(ach));
-                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
-                                    if !newly.is_empty() {
-                                        rt.set_db_toast(format!(
-                                            "🏆 解锁新勋章：{}",
-                                            newly.join("、")
-                                        ));
+                                    if !new_items.is_empty() {
+                                        let mut q = rt.pending_celebrations.lock().unwrap();
+                                        for item in new_items {
+                                            q.push_back(item);
+                                        }
                                     }
+                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
                                 }
                                 last_ach_eval = Instant::now();
                             }
@@ -771,15 +778,15 @@ impl AppRuntime {
                             let tz = Local::now().offset().local_minus_utc();
                             match store.evaluate_achievements(now_utc, tz, suppress_notifications) {
                                 Ok(ach) => {
-                                    let newly = ach.newly_unlocked.clone();
+                                    let new_items = ach.newly_unlocked_items.clone();
                                     *rt.achievements_cache.write().unwrap() = Some(Arc::new(ach));
-                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
-                                    if !newly.is_empty() {
-                                        rt.set_db_toast(format!(
-                                            "🏆 解锁新勋章：{}",
-                                            newly.join("、")
-                                        ));
+                                    if !new_items.is_empty() {
+                                        let mut q = rt.pending_celebrations.lock().unwrap();
+                                        for item in new_items {
+                                            q.push_back(item);
+                                        }
                                     }
+                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
                                 }
                                 Err(e) => rt
                                     .diagnostics

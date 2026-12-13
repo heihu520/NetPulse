@@ -76,6 +76,10 @@ pub struct AchievementItem {
     pub category: AchievementCategory,
     pub tier: AchievementTier,
     pub emblem: String,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub hint: String,
     pub unlocked: bool,
     pub unlocked_at_utc: Option<i64>,
     pub unlocked_date: Option<String>,
@@ -90,6 +94,8 @@ pub struct AchievementSnapshot {
     pub unlocked_count: usize,
     pub total_count: usize,
     pub newly_unlocked: Vec<String>,
+    #[serde(default)]
+    pub newly_unlocked_items: Vec<AchievementItem>,
     pub current_streak_days: u32,
     pub longest_streak_days: u32,
     pub total_monitored_days: u32,
@@ -112,6 +118,9 @@ struct MetricsSummary {
     min_daily_ping_avg: Option<f32>,
     distinct_nics: u32,
     night_owl_hours: u32,
+    early_bird_hours: u32,
+    weekend_max_bytes: u64,
+    balanced_flow_days: u32,
     total_days: u32,
     current_streak: u32,
     longest_streak: u32,
@@ -292,7 +301,7 @@ pub(crate) fn evaluate_achievements(
     )?;
     m.distinct_nics = nics.max(0) as u32;
 
-    // 4. Late-night hours (local 00:00 ~ 04:59 with >= 60s of samples)
+    // 4. Late-night (00:00~04:59) & early-bird (05:00~06:59) local hours + weekend & balanced-flow days
     let night_hrs: i64 = conn.query_row(
         "SELECT COUNT(*) FROM metrics_hour
          WHERE sample_seconds >= 60
@@ -301,6 +310,32 @@ pub(crate) fn evaluate_achievements(
         |r| r.get(0),
     )?;
     m.night_owl_hours = night_hrs.max(0) as u32;
+
+    let early_hrs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM metrics_hour
+         WHERE sample_seconds >= 60
+           AND CAST(strftime('%H', bucket_ts_utc + ?1, 'unixepoch') AS INTEGER) BETWEEN 5 AND 6",
+        params![tz_offset_sec as i64],
+        |r| r.get(0),
+    )?;
+    m.early_bird_hours = early_hrs.max(0) as u32;
+
+    let weekend_max: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(tx_bytes + rx_bytes), 0) FROM metrics_daily
+         WHERE CAST(strftime('%w', local_date) AS INTEGER) IN (0, 6)",
+        [],
+        |r| r.get(0),
+    )?;
+    m.weekend_max_bytes = weekend_max.max(0) as u64;
+
+    let balanced_days: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM metrics_daily
+         WHERE (tx_bytes + rx_bytes) >= 1073741824
+           AND CAST(tx_bytes AS REAL) / CAST(tx_bytes + rx_bytes AS REAL) BETWEEN 0.40 AND 0.60",
+        [],
+        |r| r.get(0),
+    )?;
+    m.balanced_flow_days = balanced_days.max(0) as u32;
 
     // 5. Existing unlocked records
     let mut existing: HashMap<String, (i64, String)> = HashMap::new();
@@ -323,6 +358,8 @@ pub(crate) fn evaluate_achievements(
         cat: AchievementCategory,
         tier: AchievementTier,
         emblem: &'static str,
+        hidden: bool,
+        hint: &'static str,
         met: bool,
         progress: f32,
         progress_text: String,
@@ -365,6 +402,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Traffic,
             tier: AchievementTier::Bronze,
             emblem: "◈",
+            hidden: false,
+            hint: "",
             met: m.total_bytes >= 10 * GB,
             progress: ratio_u64(m.total_bytes, 10 * GB),
             progress_text: format!("{} / 10 GB", fmt_bytes_short(m.total_bytes)),
@@ -376,6 +415,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Traffic,
             tier: AchievementTier::Silver,
             emblem: "❖",
+            hidden: false,
+            hint: "",
             met: m.total_bytes >= 100 * GB,
             progress: ratio_u64(m.total_bytes, 100 * GB),
             progress_text: format!("{} / 100 GB", fmt_bytes_short(m.total_bytes)),
@@ -387,6 +428,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Traffic,
             tier: AchievementTier::Gold,
             emblem: "★",
+            hidden: false,
+            hint: "",
             met: m.total_bytes >= TB,
             progress: ratio_u64(m.total_bytes, TB),
             progress_text: format!("{} / 1.00 TB", fmt_bytes_short(m.total_bytes)),
@@ -398,6 +441,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Traffic,
             tier: AchievementTier::Obsidian,
             emblem: "✦",
+            hidden: false,
+            hint: "",
             met: m.total_bytes >= 10 * TB,
             progress: ratio_u64(m.total_bytes, 10 * TB),
             progress_text: format!("{} / 10.0 TB", fmt_bytes_short(m.total_bytes)),
@@ -409,6 +454,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Traffic,
             tier: AchievementTier::Silver,
             emblem: "▲",
+            hidden: false,
+            hint: "",
             met: m.max_daily_bytes >= 20 * GB,
             progress: ratio_u64(m.max_daily_bytes, 20 * GB),
             progress_text: format!("最高 {} / 20 GB", fmt_bytes_short(m.max_daily_bytes)),
@@ -420,6 +467,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Traffic,
             tier: AchievementTier::Platinum,
             emblem: "⚡",
+            hidden: false,
+            hint: "",
             met: m.max_daily_bytes >= 100 * GB,
             progress: ratio_u64(m.max_daily_bytes, 100 * GB),
             progress_text: format!("最高 {} / 100 GB", fmt_bytes_short(m.max_daily_bytes)),
@@ -432,6 +481,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Speed,
             tier: AchievementTier::Bronze,
             emblem: "↓",
+            hidden: false,
+            hint: "",
             met: m.max_rx_bps >= 10 * MB,
             progress: ratio_u64(m.max_rx_bps, 10 * MB),
             progress_text: format!("峰值 {} / 10 MB/s", fmt_speed_short(m.max_rx_bps)),
@@ -443,6 +494,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Speed,
             tier: AchievementTier::Silver,
             emblem: "⇊",
+            hidden: false,
+            hint: "",
             met: m.max_rx_bps >= 50 * MB,
             progress: ratio_u64(m.max_rx_bps, 50 * MB),
             progress_text: format!("峰值 {} / 50 MB/s", fmt_speed_short(m.max_rx_bps)),
@@ -454,6 +507,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Speed,
             tier: AchievementTier::Gold,
             emblem: "⟱",
+            hidden: false,
+            hint: "",
             met: m.max_rx_bps >= 100 * MB,
             progress: ratio_u64(m.max_rx_bps, 100 * MB),
             progress_text: format!("峰值 {} / 100 MB/s", fmt_speed_short(m.max_rx_bps)),
@@ -465,6 +520,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Speed,
             tier: AchievementTier::Silver,
             emblem: "↑",
+            hidden: false,
+            hint: "",
             met: m.max_tx_bps >= 10 * MB,
             progress: ratio_u64(m.max_tx_bps, 10 * MB),
             progress_text: format!("峰值 {} / 10 MB/s", fmt_speed_short(m.max_tx_bps)),
@@ -477,6 +534,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Presence,
             tier: AchievementTier::Bronze,
             emblem: "●",
+            hidden: false,
+            hint: "",
             met: m.total_days >= 1,
             progress: ratio_u64(m.total_days as u64, 1),
             progress_text: format!("{} / 1 天", m.total_days),
@@ -488,6 +547,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Presence,
             tier: AchievementTier::Silver,
             emblem: "☀",
+            hidden: false,
+            hint: "",
             met: m.longest_streak >= 7,
             progress: ratio_u64(m.longest_streak as u64, 7),
             progress_text: format!("最长连续 {} / 7 天", m.longest_streak),
@@ -499,6 +560,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Presence,
             tier: AchievementTier::Gold,
             emblem: "◐",
+            hidden: false,
+            hint: "",
             met: m.total_days >= 30,
             progress: ratio_u64(m.total_days as u64, 30),
             progress_text: format!("{} / 30 天", m.total_days),
@@ -510,6 +573,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Presence,
             tier: AchievementTier::Platinum,
             emblem: "◎",
+            hidden: false,
+            hint: "",
             met: m.total_days >= 100,
             progress: ratio_u64(m.total_days as u64, 100),
             progress_text: format!("{} / 100 天", m.total_days),
@@ -521,6 +586,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Presence,
             tier: AchievementTier::Obsidian,
             emblem: "♛",
+            hidden: false,
+            hint: "",
             met: m.total_days >= 365,
             progress: ratio_u64(m.total_days as u64, 365),
             progress_text: format!("{} / 365 天", m.total_days),
@@ -533,6 +600,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Hardware,
             tier: AchievementTier::Silver,
             emblem: "▣",
+            hidden: false,
+            hint: "",
             met: m.max_cpu >= 95.0,
             progress: ratio_f32(m.max_cpu, 95.0),
             progress_text: format!("历史峰值 {:.1}% / 95%", m.max_cpu),
@@ -544,6 +613,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Hardware,
             tier: AchievementTier::Gold,
             emblem: "◇",
+            hidden: false,
+            hint: "",
             met: m.max_gpu >= 90.0,
             progress: ratio_f32(m.max_gpu, 90.0),
             progress_text: format!("历史峰值 {:.1}% / 90%", m.max_gpu),
@@ -555,6 +626,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Hardware,
             tier: AchievementTier::Silver,
             emblem: "▤",
+            hidden: false,
+            hint: "",
             met: m.max_mem >= 90.0,
             progress: ratio_f32(m.max_mem, 90.0),
             progress_text: format!("历史峰值 {:.1}% / 90%", m.max_mem),
@@ -566,6 +639,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Hardware,
             tier: AchievementTier::Gold,
             emblem: "❄",
+            hidden: false,
+            hint: "",
             met: m.cool_days >= 3,
             progress: ratio_u64(m.cool_days as u64, 3),
             progress_text: format!("{} / 3 天", m.cool_days),
@@ -578,6 +653,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Network,
             tier: AchievementTier::Gold,
             emblem: "◉",
+            hidden: false,
+            hint: "",
             met: ping_met,
             progress: ping_progress,
             progress_text: ping_text,
@@ -589,6 +666,8 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Network,
             tier: AchievementTier::Bronze,
             emblem: "⬡",
+            hidden: false,
+            hint: "",
             met: m.distinct_nics >= 2,
             progress: ratio_u64(m.distinct_nics as u64, 2),
             progress_text: format!("{} / 2 张网卡", m.distinct_nics),
@@ -600,11 +679,13 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Network,
             tier: AchievementTier::Gold,
             emblem: "⇧",
+            hidden: false,
+            hint: "",
             met: m.total_tx >= 100 * GB,
             progress: ratio_u64(m.total_tx, 100 * GB),
             progress_text: format!("{} / 100 GB", fmt_bytes_short(m.total_tx)),
         },
-        // --- 6. 探索彩蛋 (2) ---
+        // --- 6. 探索彩蛋 (5 枚隐藏福利，未解锁时不暴露条件) ---
         Spec {
             id: "night_owl",
             name: "暗夜守夜人",
@@ -612,13 +693,24 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Explorer,
             tier: AchievementTier::Silver,
             emblem: "☾",
+            hidden: true,
+            hint: "星夜未眠之人，终将与它不期而遇",
             met: m.night_owl_hours >= 1,
             progress: if m.night_owl_hours >= 1 { 1.0 } else { 0.0 },
-            progress_text: if m.night_owl_hours >= 1 {
-                format!("累计 {} 个深夜时段", m.night_owl_hours)
-            } else {
-                "尚无凌晨监测记录".into()
-            },
+            progress_text: format!("累计 {} 个深夜时段", m.night_owl_hours),
+        },
+        Spec {
+            id: "early_bird",
+            name: "破晓之光",
+            desc: "在清晨 05:00 ~ 07:00 期间开启监测",
+            cat: AchievementCategory::Explorer,
+            tier: AchievementTier::Bronze,
+            emblem: "☀",
+            hidden: true,
+            hint: "第一缕晨光洒向屏幕之时",
+            met: m.early_bird_hours >= 1,
+            progress: if m.early_bird_hours >= 1 { 1.0 } else { 0.0 },
+            progress_text: format!("累计 {} 个清晨时段", m.early_bird_hours),
         },
         Spec {
             id: "marathon_12h",
@@ -627,17 +719,47 @@ pub(crate) fn evaluate_achievements(
             cat: AchievementCategory::Explorer,
             tier: AchievementTier::Platinum,
             emblem: "∞",
+            hidden: true,
+            hint: "从日出到日落，始终在线的漫长陪伴",
             met: m.max_daily_secs >= 12 * 3600,
             progress: ratio_u64(m.max_daily_secs, 12 * 3600),
-            progress_text: format!("最长 {:.1} / 12.0 小时", max_daily_hours),
+            progress_text: format!("最长 {:.1} 小时", max_daily_hours),
+        },
+        Spec {
+            id: "weekend_warrior",
+            name: "周末肝帝",
+            desc: "在周末单日总流量突破 10 GB",
+            cat: AchievementCategory::Explorer,
+            tier: AchievementTier::Gold,
+            emblem: "✦",
+            hidden: true,
+            hint: "假日里依然高速运转的信号脉搏",
+            met: m.weekend_max_bytes >= 10 * GB,
+            progress: ratio_u64(m.weekend_max_bytes, 10 * GB),
+            progress_text: format!("周末最高 {}", fmt_bytes_short(m.weekend_max_bytes)),
+        },
+        Spec {
+            id: "balanced_flow",
+            name: "收发平衡",
+            desc: "单日流量 ≥ 1 GB 且上传下载占比均在 40% ~ 60%",
+            cat: AchievementCategory::Explorer,
+            tier: AchievementTier::Gold,
+            emblem: "⚖",
+            hidden: true,
+            hint: "一呼一吸，皆如天平般对称",
+            met: m.balanced_flow_days >= 1,
+            progress: if m.balanced_flow_days >= 1 { 1.0 } else { 0.0 },
+            progress_text: format!("已达成 {} 天", m.balanced_flow_days),
         },
     ];
 
     let mut items = Vec::with_capacity(specs.len());
     let mut newly_unlocked = Vec::new();
+    let mut newly_unlocked_items = Vec::new();
     let mut unlocked_count = 0usize;
 
     for s in specs {
+        let mut just_unlocked = false;
         let (unlocked, unlocked_at_utc, unlocked_date) = if let Some(&(ts, ref d)) = existing.get(s.id)
         {
             (true, Some(ts), Some(d.clone()))
@@ -647,6 +769,7 @@ pub(crate) fn evaluate_achievements(
                 params![s.id, now_utc, today_str],
             )?;
             if !suppress_notifications && !was_empty {
+                just_unlocked = true;
                 newly_unlocked.push(s.name.to_string());
             }
             (true, Some(now_utc), Some(today_str.clone()))
@@ -658,19 +781,25 @@ pub(crate) fn evaluate_achievements(
             unlocked_count += 1;
         }
 
-        items.push(AchievementItem {
+        let item = AchievementItem {
             id: s.id.to_string(),
             name: s.name.to_string(),
             description: s.desc.to_string(),
             category: s.cat,
             tier: s.tier,
             emblem: s.emblem.to_string(),
+            hidden: s.hidden,
+            hint: s.hint.to_string(),
             unlocked,
             unlocked_at_utc,
             unlocked_date,
             progress: if unlocked { 1.0 } else { s.progress },
             progress_text: s.progress_text,
-        });
+        };
+        if just_unlocked {
+            newly_unlocked_items.push(item.clone());
+        }
+        items.push(item);
     }
 
     let total_count = items.len();
@@ -679,6 +808,7 @@ pub(crate) fn evaluate_achievements(
         unlocked_count,
         total_count,
         newly_unlocked,
+        newly_unlocked_items,
         current_streak_days: m.current_streak,
         longest_streak_days: m.longest_streak,
         total_monitored_days: m.total_days,

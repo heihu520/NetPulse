@@ -207,11 +207,12 @@ mod tests {
         store.flush().unwrap();
 
         let ach = store.evaluate_achievements(ts, 0, true).unwrap();
-        assert_eq!(ach.total_count, 24);
+        assert_eq!(ach.total_count, 27);
         assert!(ach.items.iter().any(|i| i.id == "days_1" && i.unlocked));
         assert!(ach.items.iter().any(|i| i.id == "dl_10m" && i.unlocked));
         assert!(ach.items.iter().any(|i| i.id == "cpu_peak_95" && i.unlocked));
         assert!(ach.items.iter().any(|i| i.id == "traffic_10t" && !i.unlocked));
+        assert!(ach.items.iter().any(|i| i.id == "night_owl" && i.hidden));
         assert!(ach.newly_unlocked.is_empty());
     }
 }
