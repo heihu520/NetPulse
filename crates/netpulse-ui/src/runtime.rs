@@ -669,7 +669,7 @@ impl AppRuntime {
         self.pending_celebrations.lock().unwrap().pop_front()
     }
 
-    fn set_db_toast(&self, msg: String) {
+    pub fn set_db_toast(&self, msg: String) {
         *self.last_db_toast.lock().unwrap() = Some(msg);
         self.db_result_gen.fetch_add(1, Ordering::Release);
     }

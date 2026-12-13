@@ -17,8 +17,8 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CreateCompatibleDC, CreateDIBSection,
     CreateFontW, CreatePen, CreateSolidBrush, DIB_RGB_COLORS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect, GetStockObject, NULL_BRUSH, PS_SOLID,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect, GdiFlush, GetStockObject, NULL_BRUSH,
+    PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::core::PCWSTR;
 
@@ -73,23 +73,25 @@ pub fn export_report_card_png(
         SetBkMode(hdc, TRANSPARENT);
 
         // 1. Deep slate-midnight gradient background directly in pixel buffer (BGRA)
-        let buf = std::slice::from_raw_parts_mut(bits as *mut u8, (W * H * 4) as usize);
-        for y in 0..H {
-            let ty = y as f32 / H as f32;
-            for x in 0..W {
-                let tx = x as f32 / W as f32;
-                // Subtle emerald + sky aurora glow in corners over dark slate (#0B101A)
-                let glow_tl = (1.0 - ((tx * 1.6).powi(2) + (ty * 1.9).powi(2)).sqrt()).clamp(0.0, 1.0);
-                let glow_br = (1.0 - (((1.0 - tx) * 1.5).powi(2) + ((1.0 - ty) * 1.8).powi(2)).sqrt())
-                    .clamp(0.0, 1.0);
-                let r = (11.0 + ty * 7.0 + glow_tl * 6.0 + glow_br * 14.0).min(255.0) as u8;
-                let g = (16.0 + ty * 9.0 + glow_tl * 38.0 + glow_br * 24.0).min(255.0) as u8;
-                let b = (26.0 + ty * 14.0 + glow_tl * 28.0 + glow_br * 48.0).min(255.0) as u8;
-                let off = ((y * W + x) * 4) as usize;
-                buf[off] = b;
-                buf[off + 1] = g;
-                buf[off + 2] = r;
-                buf[off + 3] = 255;
+        {
+            let buf = std::slice::from_raw_parts_mut(bits as *mut u8, (W * H * 4) as usize);
+            for y in 0..H {
+                let ty = y as f32 / H as f32;
+                for x in 0..W {
+                    let tx = x as f32 / W as f32;
+                    // Subtle emerald + sky aurora glow in corners over dark slate (#0B101A)
+                    let glow_tl = (1.0 - ((tx * 1.6).powi(2) + (ty * 1.9).powi(2)).sqrt()).clamp(0.0, 1.0);
+                    let glow_br = (1.0 - (((1.0 - tx) * 1.5).powi(2) + ((1.0 - ty) * 1.8).powi(2)).sqrt())
+                        .clamp(0.0, 1.0);
+                    let r = (11.0 + ty * 7.0 + glow_tl * 6.0 + glow_br * 14.0).min(255.0) as u8;
+                    let g = (16.0 + ty * 9.0 + glow_tl * 38.0 + glow_br * 24.0).min(255.0) as u8;
+                    let b = (26.0 + ty * 14.0 + glow_tl * 28.0 + glow_br * 48.0).min(255.0) as u8;
+                    let off = ((y * W + x) * 4) as usize;
+                    buf[off] = b;
+                    buf[off + 1] = g;
+                    buf[off + 2] = r;
+                    buf[off + 3] = 255;
+                }
             }
         }
 
@@ -378,7 +380,9 @@ pub fn export_report_card_png(
             let _ = DeleteObject(br.into());
         }
 
-        // Convert BGRA DIB buffer -> RGBA and encode PNG
+        // Ensure all GDI drawing commands are flushed to the DIB buffer before reading pixels
+        let _ = GdiFlush();
+        let buf = std::slice::from_raw_parts(bits as *const u8, (W * H * 4) as usize);
         let mut rgba_bytes = vec![0u8; (W * H * 4) as usize];
         for i in 0..(W * H) as usize {
             let o = i * 4;

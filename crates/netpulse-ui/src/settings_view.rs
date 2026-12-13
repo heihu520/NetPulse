@@ -4034,15 +4034,18 @@ fn render_tab_data(
                     false,
                     tokens,
                     cx.listener(|this, _, _, cx| {
-                        if let Some(dest) = rfd::FileDialog::new()
-                            .set_file_name("netpulse_backup.db")
-                            .add_filter("SQLite 数据库", &["db"])
-                            .save_file()
-                        {
-                            this.runtime.request_backup(dest);
-                            this.status_toast = Some("正在后台热备份数据库...".into());
-                            cx.notify();
-                        }
+                        let rt = std::sync::Arc::clone(&this.runtime);
+                        std::thread::spawn(move || {
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .set_file_name("netpulse_backup.db")
+                                .add_filter("SQLite 数据库", &["db"])
+                                .save_file()
+                            {
+                                rt.set_db_toast("正在后台热备份数据库...".into());
+                                rt.request_backup(dest);
+                            }
+                        });
+                        cx.notify();
                     }),
                 ))
                 .child(fluent_button(
@@ -4052,20 +4055,21 @@ fn render_tab_data(
                     false,
                     tokens,
                     cx.listener(|this, _, _, cx| {
-                        if let Some(src) = rfd::FileDialog::new()
-                            .add_filter("SQLite 数据库", &["db"])
-                            .pick_file()
-                        {
-                            this.runtime.request_restore(
-                                src,
-                                this.heatmap_year,
-                                this.heatmap_quarter,
-                                this.history_range.clone(),
-                                this.history_granularity,
-                            );
-                            this.status_toast = Some("正在后台恢复数据库...".into());
-                            cx.notify();
-                        }
+                        let rt = std::sync::Arc::clone(&this.runtime);
+                        let year = this.heatmap_year;
+                        let quarter = this.heatmap_quarter;
+                        let range = this.history_range.clone();
+                        let gran = this.history_granularity;
+                        std::thread::spawn(move || {
+                            if let Some(src) = rfd::FileDialog::new()
+                                .add_filter("SQLite 数据库", &["db"])
+                                .pick_file()
+                            {
+                                rt.set_db_toast("正在后台恢复数据库...".into());
+                                rt.request_restore(src, year, quarter, range, gran);
+                            }
+                        });
+                        cx.notify();
                     }),
                 )),
             tokens,
@@ -4081,18 +4085,22 @@ fn render_tab_data(
                 false,
                 tokens,
                 cx.listener(|this, _, _, cx| {
-                    if let Some(dest) = rfd::FileDialog::new()
-                        .set_file_name("netpulse_diagnostics.log")
-                        .add_filter("日志文件", &["log", "txt"])
-                        .save_file()
-                    {
-                        let res = this.runtime.diagnostics.export_sanitized(&dest);
-                        this.status_toast = Some(match res {
-                            Ok(()) => format!("脱敏诊断日志已导出至 {}", dest.display()),
-                            Err(e) => format!("导出失败：{e}"),
-                        });
-                        cx.notify();
-                    }
+                    let rt = std::sync::Arc::clone(&this.runtime);
+                    std::thread::spawn(move || {
+                        if let Some(dest) = rfd::FileDialog::new()
+                            .set_file_name("netpulse_diagnostics.log")
+                            .add_filter("日志文件", &["log", "txt"])
+                            .save_file()
+                        {
+                            let res = rt.diagnostics.export_sanitized(&dest);
+                            let msg = match res {
+                                Ok(()) => format!("脱敏诊断日志已导出至 {}", dest.display()),
+                                Err(e) => format!("导出失败：{e}"),
+                            };
+                            rt.set_db_toast(msg);
+                        }
+                    });
+                    cx.notify();
                 }),
             ),
             tokens,

@@ -142,34 +142,31 @@ pub fn render_history_page(
                         false,
                         tokens,
                         cx.listener(|this, _, _, cx| {
+                            let rt = std::sync::Arc::clone(&this.runtime);
+                            let live = rt.live_snapshot();
+                            let ach = rt.achievements_cache.read().unwrap().clone();
                             let default_name = format!(
                                 "NetPulse-战报-{}.png",
                                 chrono::Local::now().format("%Y%m%d")
                             );
-                            if let Some(dest) = rfd::FileDialog::new()
-                                .set_file_name(&default_name)
-                                .add_filter("PNG 图片", &["png"])
-                                .save_file()
-                            {
-                                let live = this.runtime.live_snapshot();
-                                let ach = this.runtime.achievements_cache.read().unwrap().clone();
-                                match crate::report_card::export_report_card_png(
-                                    &dest,
-                                    &live,
-                                    ach.as_deref(),
-                                ) {
-                                    Ok(()) => {
-                                        this.status_toast = Some(format!(
-                                            "个人战报已导出至 {}",
-                                            dest.display()
-                                        ));
-                                    }
-                                    Err(e) => {
-                                        this.status_toast = Some(format!("导出战报失败：{e}"));
-                                    }
+                            std::thread::spawn(move || {
+                                if let Some(dest) = rfd::FileDialog::new()
+                                    .set_file_name(&default_name)
+                                    .add_filter("PNG 图片", &["png"])
+                                    .save_file()
+                                {
+                                    let msg = match crate::report_card::export_report_card_png(
+                                        &dest,
+                                        &live,
+                                        ach.as_deref(),
+                                    ) {
+                                        Ok(()) => format!("个人战报已导出至 {}", dest.display()),
+                                        Err(e) => format!("导出战报失败：{e}"),
+                                    };
+                                    rt.set_db_toast(msg);
                                 }
-                                cx.notify();
-                            }
+                            });
+                            cx.notify();
                         }),
                     ))
                     .child(fluent_button(
@@ -179,19 +176,20 @@ pub fn render_history_page(
                         false,
                         tokens,
                         cx.listener(|this, _, _, cx| {
-                            if let Some(dest) = rfd::FileDialog::new()
-                                .set_file_name("netpulse_history.csv")
-                                .add_filter("CSV 表格", &["csv"])
-                                .save_file()
-                            {
-                                this.runtime.request_export_csv(
-                                    dest,
-                                    this.history_range.clone(),
-                                    this.history_granularity,
-                                );
-                                this.status_toast = Some("正在后台导出 CSV...".into());
-                                cx.notify();
-                            }
+                            let rt = std::sync::Arc::clone(&this.runtime);
+                            let range = this.history_range.clone();
+                            let gran = this.history_granularity;
+                            std::thread::spawn(move || {
+                                if let Some(dest) = rfd::FileDialog::new()
+                                    .set_file_name("netpulse_history.csv")
+                                    .add_filter("CSV 表格", &["csv"])
+                                    .save_file()
+                                {
+                                    rt.set_db_toast("正在后台导出 CSV...".into());
+                                    rt.request_export_csv(dest, range, gran);
+                                }
+                            });
+                            cx.notify();
                         }),
                     )),
             ),
