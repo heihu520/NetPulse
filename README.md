@@ -8,6 +8,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%2F%2010%20x64-0EA5E9?style=flat-square)](https://github.com/heihu520/NetPulse/releases)
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-F97316?style=flat-square)](https://www.rust-lang.org/)
 [![UI](https://img.shields.io/badge/UI-GPUI%20Kit%20%2B%20Win32%20DWM-A855F7?style=flat-square)](https://github.com/heihu520/NetPulse)
+[![Community](https://img.shields.io/badge/Community-LINUX%20DO-38BDF8?style=flat-square)](https://linux.do)
 [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-64748B?style=flat-square)](LICENSE)
 
 **简体中文** | [English](README.en.md)
@@ -136,6 +137,7 @@ NetPulse 的诞生与持续演进离不开以下优秀开源项目与社区的�
 - **[microsoft/windows-rs](https://github.com/microsoft/windows-rs)**：提供了安全、完备的 Win32 / DWM / WDK / IP Helper Rust 绑定。
 - **[rusqlite](https://github.com/rusqlite/rusqlite)** & **SQLite**：为 NetPulse 的四级本地永久历史档案与成就系统提供可靠基石。
 - **Rust 开源生态**：`chrono`、`serde`、`png`、`rfd` 等众多优秀 crate 的维护者们。
+- **[LINUX DO 社区](https://linux.do)**：感谢 LINUX DO 开源社区与佬友们的交流、反馈与支持！
 
 ---
 

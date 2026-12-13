@@ -8,6 +8,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%2F%2010%20x64-0EA5E9?style=flat-square)](https://github.com/heihu520/NetPulse/releases)
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-F97316?style=flat-square)](https://www.rust-lang.org/)
 [![UI](https://img.shields.io/badge/UI-GPUI%20Kit%20%2B%20Win32%20DWM-A855F7?style=flat-square)](https://github.com/heihu520/NetPulse)
+[![Community](https://img.shields.io/badge/Community-LINUX%20DO-38BDF8?style=flat-square)](https://linux.do)
 [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-64748B?style=flat-square)](LICENSE)
 
 [简体中文](README.md) | **English**
@@ -127,6 +128,7 @@ NetPulse is built upon and inspired by the following outstanding open-source pro
 - **[microsoft/windows-rs](https://github.com/microsoft/windows-rs)**: Comprehensive Rust bindings for Win32, DWM, WDK, and IP Helper APIs.
 - **[rusqlite](https://github.com/rusqlite/rusqlite)** & **SQLite**: Reliable embedded storage powering NetPulse's permanent tiered history and achievements.
 - **Rust Open-Source Ecosystem**: Maintainers of `chrono`, `serde`, `png`, `rfd`, and all upstream dependencies.
+- **[LINUX DO Community](https://linux.do)**: Thanks to the LINUX DO community for discussion, feedback, and open-source support!
 
 ---
 
