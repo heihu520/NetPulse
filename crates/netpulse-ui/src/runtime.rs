@@ -38,6 +38,7 @@ use netpulse_history::{
 };
 
 use crate::diagnostics::DiagnosticsState;
+use crate::process_net::{ProcessNetItem, ProcessNetTracker};
 
 /// Lightweight process entry for the Argus-style tray quick panel Top 3 list.
 #[derive(Debug, Clone, Default)]
@@ -172,10 +173,13 @@ pub struct LiveTelemetry {
     pub latency: LatencyStats,
     pub today_tx_bytes: u64,
     pub today_rx_bytes: u64,
+    pub month_tx_bytes: u64,
+    pub month_rx_bytes: u64,
     pub alerts: HashMap<TaskbarModuleKind, AlertLevel>,
     pub sparklines: SparklineHistory,
     pub top_cpu_procs: Vec<TopProcessItem>,
     pub top_mem_procs: Vec<TopProcessItem>,
+    pub top_net_procs: Vec<ProcessNetItem>,
 }
 
 impl LiveTelemetry {
@@ -297,6 +301,7 @@ pub struct AppRuntime {
     power_resumed: AtomicBool,
     hw_snapshot: RwLock<Arc<HwDeviceSnapshot>>,
     top_procs: RwLock<(Vec<TopProcessItem>, Vec<TopProcessItem>)>,
+    top_net_procs: RwLock<Vec<ProcessNetItem>>,
     latency: Mutex<LatencyStats>,
     thermal_c: Mutex<Option<f32>>,
 }
@@ -324,6 +329,7 @@ impl AppRuntime {
         let now_utc = Utc::now().timestamp();
         let tz_offset = Local::now().offset().local_minus_utc();
         let initial_today = store.today_traffic(now_utc, tz_offset).unwrap_or((0, 0));
+        let initial_month = store.this_month_traffic(now_utc, tz_offset).unwrap_or(initial_today);
 
         let initial_db_size = store.database_size_bytes();
 
@@ -337,6 +343,8 @@ impl AppRuntime {
             live: RwLock::new(Arc::new(LiveTelemetry {
                 today_tx_bytes: initial_today.0,
                 today_rx_bytes: initial_today.1,
+                month_tx_bytes: initial_month.0,
+                month_rx_bytes: initial_month.1,
                 ..Default::default()
             })),
             diagnostics,
@@ -360,6 +368,7 @@ impl AppRuntime {
             power_resumed: AtomicBool::new(false),
             hw_snapshot: RwLock::new(Arc::new(HwDeviceSnapshot::default())),
             top_procs: RwLock::new((Vec::new(), Vec::new())),
+            top_net_procs: RwLock::new(Vec::new()),
             latency: Mutex::new(LatencyStats::default()),
             thermal_c: Mutex::new(None),
         });
@@ -367,7 +376,7 @@ impl AppRuntime {
         Self::spawn_db_worker(Arc::clone(&runtime), store, db_rx);
         Self::spawn_thermal_prober(Arc::clone(&runtime));
         Self::spawn_hw_sampler(Arc::clone(&runtime));
-        Self::spawn_fast_sampler(Arc::clone(&runtime), initial_today);
+        Self::spawn_fast_sampler(Arc::clone(&runtime), initial_today, initial_month);
         Self::spawn_latency_prober(Arc::clone(&runtime));
         Self::spawn_startup_update_check(Arc::clone(&runtime));
         runtime
@@ -945,6 +954,7 @@ impl AppRuntime {
                 rt.diagnostics.info("hw-sampler thread started");
                 let mut hw_tracker = HardwareTracker::new();
                 let mut proc_tracker = ProcessTracker::new(MetaStore::new());
+                let mut proc_net_tracker = ProcessNetTracker::default();
                 let logical_cpus = std::thread::available_parallelism()
                     .map(|n| n.get() as u32)
                     .unwrap_or(4);
@@ -986,36 +996,46 @@ impl AppRuntime {
                         }
                     }
 
-                    // Only collect Top 3 processes while the Argus-style tray quick panel is open!
-                    if tray_open && settings.tray.show_top_processes {
+                    // Collect Top processes when Tray or Main window is open (0% CPU when hidden in tray)
+                    if main_open || (tray_open && settings.tray.show_top_processes) {
                         let rows = proc_tracker.sample(logical_cpus, None);
-                        let mut by_cpu: Vec<TopProcessItem> = rows
-                            .iter()
-                            .filter(|r| {
-                                r.pid != 0
-                                    && !r.name.eq_ignore_ascii_case("System Idle Process")
-                            })
-                            .map(|r| TopProcessItem {
-                                name: r
-                                    .description
-                                    .as_deref()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or(&r.name)
-                                    .to_string(),
-                                cpu_pct: r.cpu.clamp(0.0, 100.0),
-                                mem_bytes: r.private_ws,
-                            })
-                            .collect();
-                        by_cpu.sort_by(|a, b| {
-                            b.cpu_pct
-                                .partial_cmp(&a.cpu_pct)
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        });
-                        let top_cpu = by_cpu.iter().take(3).cloned().collect();
+                        if tray_open && settings.tray.show_top_processes {
+                            let mut by_cpu: Vec<TopProcessItem> = rows
+                                .iter()
+                                .filter(|r| {
+                                    r.pid != 0
+                                        && !r.name.eq_ignore_ascii_case("System Idle Process")
+                                })
+                                .map(|r| TopProcessItem {
+                                    name: r
+                                        .description
+                                        .as_deref()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .unwrap_or(&r.name)
+                                        .to_string(),
+                                    cpu_pct: r.cpu.clamp(0.0, 100.0),
+                                    mem_bytes: r.private_ws,
+                                })
+                                .collect();
+                            by_cpu.sort_by(|a, b| {
+                                b.cpu_pct
+                                    .partial_cmp(&a.cpu_pct)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            let top_cpu = by_cpu.iter().take(3).cloned().collect();
 
-                        by_cpu.sort_by(|a, b| b.mem_bytes.cmp(&a.mem_bytes));
-                        let top_mem = by_cpu.into_iter().take(3).collect();
-                        *rt.top_procs.write().unwrap() = (top_cpu, top_mem);
+                            by_cpu.sort_by(|a, b| b.mem_bytes.cmp(&a.mem_bytes));
+                            let top_mem = by_cpu.into_iter().take(3).collect();
+                            *rt.top_procs.write().unwrap() = (top_cpu, top_mem);
+                        }
+                        if main_open {
+                            let (cur_tx_bps, cur_rx_bps) = {
+                                let l = rt.live.read().unwrap();
+                                (l.network.tx_bps, l.network.rx_bps)
+                            };
+                            let top_net = proc_net_tracker.sample(&rows, cur_tx_bps, cur_rx_bps);
+                            *rt.top_net_procs.write().unwrap() = top_net;
+                        }
                     }
 
                     let elapsed_us = t0.elapsed().as_micros() as u64;
@@ -1101,7 +1121,11 @@ impl AppRuntime {
 
     /// Single interruptible fast sampler (CPU/Mem + Raw Network Byte Counters).
     /// Runs in <1ms per tick, wakes immediately on interval change, never freezes.
-    fn spawn_fast_sampler(rt: Arc<Self>, initial_today: (u64, u64)) {
+    fn spawn_fast_sampler(
+        rt: Arc<Self>,
+        initial_today: (u64, u64),
+        initial_month: (u64, u64),
+    ) {
         thread::Builder::new()
             .name("netpulse-fast-sampler".into())
             .spawn(move || {
@@ -1120,8 +1144,13 @@ impl AppRuntime {
                 let mut last_tick = Instant::now();
                 let mut last_auto_sync = Instant::now();
                 let mut today_date = Local::now().format("%Y-%m-%d").to_string();
+                let mut cur_month_str = Local::now().format("%Y-%m").to_string();
                 let mut today_tx = initial_today.0;
                 let mut today_rx = initial_today.1;
+                let mut month_tx = initial_month.0;
+                let mut month_rx = initial_month.1;
+                let mut daily_quota_notified: u8 = 0;
+                let mut monthly_quota_notified: u8 = 0;
 
                 let _ = sys_tracker.sample();
                 rt.diagnostics.info("fast-sampler thread started");
@@ -1177,14 +1206,25 @@ impl AppRuntime {
                         settings.monitoring.download_fixed_max_bps,
                     );
 
-                    let cur_date = Local::now().format("%Y-%m-%d").to_string();
+                    let now_local = Local::now();
+                    let cur_date = now_local.format("%Y-%m-%d").to_string();
+                    let new_month = now_local.format("%Y-%m").to_string();
                     if cur_date != today_date {
                         today_date = cur_date;
                         today_tx = 0;
                         today_rx = 0;
+                        daily_quota_notified = 0;
+                    }
+                    if new_month != cur_month_str {
+                        cur_month_str = new_month;
+                        month_tx = 0;
+                        month_rx = 0;
+                        monthly_quota_notified = 0;
                     }
                     today_tx = today_tx.saturating_add(net_agg.tx_bytes_delta);
                     today_rx = today_rx.saturating_add(net_agg.rx_bytes_delta);
+                    month_tx = month_tx.saturating_add(net_agg.tx_bytes_delta);
+                    month_rx = month_rx.saturating_add(net_agg.rx_bytes_delta);
 
                     let hw = Arc::clone(&rt.hw_snapshot.read().unwrap());
 
@@ -1286,7 +1326,7 @@ impl AppRuntime {
                     }
 
                     let today_total = today_tx.saturating_add(today_rx);
-                    let alerts = threshold_tracker.evaluate_all(
+                    let mut alerts = threshold_tracker.evaluate_all(
                         &settings.thresholds,
                         Some(sys.cpu),
                         cpu_temp_c,
@@ -1297,6 +1337,72 @@ impl AppRuntime {
                         net_agg.tx_bps.saturating_add(net_agg.rx_bps),
                         today_total,
                     );
+
+                    // Daily & Monthly traffic quota alerting
+                    let warn_ratio = (settings.thresholds.quota_warn_pct.clamp(50, 99) as f64) / 100.0;
+                    let month_total = month_tx.saturating_add(month_rx);
+                    let mut quota_lvl = AlertLevel::Normal;
+                    if settings.thresholds.daily_quota_gb > 0.05 {
+                        let limit_bytes = settings.thresholds.daily_quota_gb as f64 * 1024.0 * 1024.0 * 1024.0;
+                        let r = today_total as f64 / limit_bytes;
+                        if r >= 1.0 {
+                            quota_lvl = AlertLevel::Critical;
+                            if daily_quota_notified < 2 {
+                                daily_quota_notified = 2;
+                                rt.set_db_toast(format!(
+                                    "⚠️ 今日流量已达配额上限（{:.1} GB）",
+                                    settings.thresholds.daily_quota_gb
+                                ));
+                            }
+                        } else if r >= warn_ratio {
+                            if quota_lvl == AlertLevel::Normal {
+                                quota_lvl = AlertLevel::Warn;
+                            }
+                            if daily_quota_notified < 1 {
+                                daily_quota_notified = 1;
+                                rt.set_db_toast(format!(
+                                    "⚠️ 今日流量已使用 {:.0}%（配额 {:.1} GB）",
+                                    r * 100.0,
+                                    settings.thresholds.daily_quota_gb
+                                ));
+                            }
+                        }
+                    }
+                    if settings.thresholds.monthly_quota_gb > 0.5 {
+                        let limit_bytes = settings.thresholds.monthly_quota_gb as f64 * 1024.0 * 1024.0 * 1024.0;
+                        let r = month_total as f64 / limit_bytes;
+                        if r >= 1.0 {
+                            quota_lvl = AlertLevel::Critical;
+                            if monthly_quota_notified < 2 {
+                                monthly_quota_notified = 2;
+                                rt.set_db_toast(format!(
+                                    "⚠️ 本月流量已达配额上限（{:.0} GB）",
+                                    settings.thresholds.monthly_quota_gb
+                                ));
+                            }
+                        } else if r >= warn_ratio {
+                            if quota_lvl == AlertLevel::Normal {
+                                quota_lvl = AlertLevel::Warn;
+                            }
+                            if monthly_quota_notified < 1 {
+                                monthly_quota_notified = 1;
+                                rt.set_db_toast(format!(
+                                    "⚠️ 本月流量已使用 {:.0}%（配额 {:.0} GB）",
+                                    r * 100.0,
+                                    settings.thresholds.monthly_quota_gb
+                                ));
+                            }
+                        }
+                    }
+                    if quota_lvl != AlertLevel::Normal {
+                        let cur = alerts
+                            .get(&TaskbarModuleKind::TodayTraffic)
+                            .copied()
+                            .unwrap_or(AlertLevel::Normal);
+                        if matches!(quota_lvl, AlertLevel::Critical) || cur == AlertLevel::Normal {
+                            alerts.insert(TaskbarModuleKind::TodayTraffic, quota_lvl);
+                        }
+                    }
 
                     let push_ring = |ring: &mut VecDeque<f32>, v: f32| {
                         if ring.len() >= 28 {
@@ -1336,6 +1442,7 @@ impl AppRuntime {
                     }
 
                     let (top_cpu_procs, top_mem_procs) = rt.top_procs.read().unwrap().clone();
+                    let top_net_procs = rt.top_net_procs.read().unwrap().clone();
                     let snapshot = Arc::new(LiveTelemetry {
                         cpu_name: hw.cpu_name.clone(),
                         cpu_usage: sys.cpu,
@@ -1367,6 +1474,8 @@ impl AppRuntime {
                         latency,
                         today_tx_bytes: today_tx,
                         today_rx_bytes: today_rx,
+                        month_tx_bytes: month_tx,
+                        month_rx_bytes: month_rx,
                         alerts,
                         sparklines: SparklineHistory {
                             cpu: cpu_ring.iter().copied().collect(),
@@ -1381,6 +1490,7 @@ impl AppRuntime {
                         },
                         top_cpu_procs,
                         top_mem_procs,
+                        top_net_procs,
                     });
 
                     *rt.live.write().unwrap() = snapshot;

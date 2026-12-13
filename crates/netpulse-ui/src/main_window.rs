@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::achievements_view::{
     AchievementStatusFilter, CelebrationState, render_achievements_page, render_celebration_overlay,
+    tick_progress_bar,
 };
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, NetPulseAssets, PAGE_PAD,
@@ -283,6 +284,9 @@ pub struct NetPulseWindow {
     pub selected_heatmap_date: Option<String>,
     pub hovered_heatmap_date: Option<String>,
     pub heatmap_color_panel_open: bool,
+    pub trend_metric: usize,
+    pub trend_days: usize,
+    pub hovered_trend_idx: Option<usize>,
     pub achievement_status_filter: AchievementStatusFilter,
     pub achievement_category_filter: Option<AchievementCategory>,
     pub celebration: Option<CelebrationState>,
@@ -383,6 +387,9 @@ impl NetPulseWindow {
             selected_heatmap_date: Some(today_str),
             hovered_heatmap_date: None,
             heatmap_color_panel_open: false,
+            trend_metric: 0,
+            trend_days: 14,
+            hovered_trend_idx: None,
             achievement_status_filter: AchievementStatusFilter::All,
             achievement_category_filter: None,
             celebration: None,
@@ -2224,6 +2231,255 @@ impl NetPulseWindow {
             }
         }
 
+        // Traffic Quota card (visible when daily or monthly quota is enabled)
+        let daily_q = settings.thresholds.daily_quota_gb;
+        let monthly_q = settings.thresholds.monthly_quota_gb;
+        let warn_pct = settings.thresholds.quota_warn_pct.clamp(50, 99) as f32 / 100.0;
+        let quota_card = if daily_q > 0.05 || monthly_q > 0.5 {
+            let today_tot = live.today_tx_bytes.saturating_add(live.today_rx_bytes);
+            let month_tot = live.month_tx_bytes.saturating_add(live.month_rx_bytes);
+            let mut qc = section_card(tokens)
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child("流量配额监测"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(tokens.text_muted))
+                                .child(format!("预警阈值 {}%", settings.thresholds.quota_warn_pct)),
+                        ),
+                );
+            let mut row = div().flex().flex_wrap().gap(px(16.0));
+            if daily_q > 0.05 {
+                let lim = (daily_q as f64 * 1024.0 * 1024.0 * 1024.0) as u64;
+                let r = (today_tot as f64 / lim.max(1) as f64) as f32;
+                let bar_c = if r >= 1.0 {
+                    tokens.danger
+                } else if r >= warn_pct {
+                    if tokens.dark { 0xFBBF24 } else { 0xD97706 }
+                } else {
+                    tokens.accent
+                };
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(240.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .text_size(px(12.5))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(tokens.text_primary))
+                                        .child("今日配额"),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(bar_c))
+                                        .child(format!(
+                                            "{} / {:.1} GB ({:.0}%)",
+                                            format_bytes(today_tot),
+                                            daily_q,
+                                            r * 100.0
+                                        )),
+                                ),
+                        )
+                        .child(tick_progress_bar(r.clamp(0.0, 1.0), bar_c, 36, 5.5, tokens)),
+                );
+            }
+            if monthly_q > 0.5 {
+                let lim = (monthly_q as f64 * 1024.0 * 1024.0 * 1024.0) as u64;
+                let r = (month_tot as f64 / lim.max(1) as f64) as f32;
+                let bar_c = if r >= 1.0 {
+                    tokens.danger
+                } else if r >= warn_pct {
+                    if tokens.dark { 0xFBBF24 } else { 0xD97706 }
+                } else {
+                    tokens.download
+                };
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(240.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .text_size(px(12.5))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(tokens.text_primary))
+                                        .child("本月配额"),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(bar_c))
+                                        .child(format!(
+                                            "{} / {:.0} GB ({:.0}%)",
+                                            format_bytes(month_tot),
+                                            monthly_q,
+                                            r * 100.0
+                                        )),
+                                ),
+                        )
+                        .child(tick_progress_bar(r.clamp(0.0, 1.0), bar_c, 36, 5.5, tokens)),
+                );
+            }
+            qc = qc.child(row);
+            Some(qc)
+        } else {
+            None
+        };
+
+        // Per-process live network speed ranking card
+        let mut proc_net_card = section_card(tokens)
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(tokens.text_primary))
+                            .child("进程级实时网速排行"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(tokens.text_muted))
+                            .child("按实时总带宽与活跃连接数排序（零驱动采样）"),
+                    ),
+            );
+
+        if live.top_net_procs.is_empty() {
+            proc_net_card = proc_net_card.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("正在采集活跃联网进程..."),
+            );
+        } else {
+            let max_bps = live
+                .top_net_procs
+                .iter()
+                .map(|p| p.total_bps)
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            for (pi, p) in live.top_net_procs.iter().enumerate() {
+                let (up_v, up_u) = format_speed(p.tx_bps, settings.monitoring.speed_unit);
+                let (dn_v, dn_u) = format_speed(p.rx_bps, settings.monitoring.speed_unit);
+                let ratio = if p.total_bps > 0 {
+                    (p.total_bps as f32 / max_bps as f32).clamp(0.06, 1.0)
+                } else {
+                    0.0
+                };
+                proc_net_card = proc_net_card.child(
+                    div()
+                        .id(("net-proc-row", pi))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .py(px(6.0))
+                        .when(pi + 1 < live.top_net_procs.len(), |d| {
+                            d.border_b_1().border_color(rgba(tokens.border_subtle_rgba))
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .w(px(18.0))
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(if pi < 3 && p.total_bps > 0 {
+                                                    tokens.accent
+                                                } else {
+                                                    tokens.text_muted
+                                                }))
+                                                .child(format!("#{}", pi + 1)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(tokens.text_primary))
+                                                .child(p.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgba(tokens.surface_subtle_rgba))
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(tokens.text_muted))
+                                                .child(format!("{} 连接", p.connections)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_4()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(
+                                            div()
+                                                .text_color(rgb(tokens.upload))
+                                                .child(format!("↑ {up_v} {up_u}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(rgb(tokens.download))
+                                                .child(format!("↓ {dn_v} {dn_u}")),
+                                        ),
+                                ),
+                        )
+                        .child(tick_progress_bar(ratio, tokens.download, 40, 4.0, tokens)),
+                );
+            }
+        }
+
         div()
             .flex()
             .flex_col()
@@ -2245,7 +2501,9 @@ impl NetPulseWindow {
                     )
                     .child(mode_seg),
             )
+            .children(quota_card)
             .child(list_card)
+            .child(proc_net_card)
     }
 }
 

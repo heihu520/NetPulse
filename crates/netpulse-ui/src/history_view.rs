@@ -136,6 +136,43 @@ pub fn render_history_page(
                         }),
                     ))
                     .child(fluent_button(
+                        "hist-export-report",
+                        "导出战报 PNG",
+                        false,
+                        false,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            let default_name = format!(
+                                "NetPulse-战报-{}.png",
+                                chrono::Local::now().format("%Y%m%d")
+                            );
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .set_file_name(&default_name)
+                                .add_filter("PNG 图片", &["png"])
+                                .save_file()
+                            {
+                                let live = this.runtime.live_snapshot();
+                                let ach = this.runtime.achievements_cache.read().unwrap().clone();
+                                match crate::report_card::export_report_card_png(
+                                    &dest,
+                                    &live,
+                                    ach.as_deref(),
+                                ) {
+                                    Ok(()) => {
+                                        this.status_toast = Some(format!(
+                                            "个人战报已导出至 {}",
+                                            dest.display()
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        this.status_toast = Some(format!("导出战报失败：{e}"));
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(fluent_button(
                         "hist-export-csv",
                         "导出 CSV",
                         true,
@@ -217,6 +254,11 @@ pub fn render_history_page(
                     tokens,
                 )),
         );
+    }
+
+    // 2.5 Interactive daily traffic & hardware trend chart
+    if let Some(summary) = &summary_opt {
+        root = root.child(render_trend_chart(this, summary, tokens, cx));
     }
 
     // 3. Centered Quarterly Traffic Heatmap (with integrated bottom quarter stats)
@@ -1778,5 +1820,258 @@ fn render_collapsible_table(
         }
     }
 
+    card
+}
+
+/// Interactive daily/period trend bar chart for traffic (Total / Up+Down) & hardware (CPU / RAM / Temp).
+fn render_trend_chart(
+    this: &NetPulseWindow,
+    summary: &HistorySummary,
+    tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
+) -> impl IntoElement {
+    let metric_idx = this.trend_metric.min(4);
+    let win_days = match this.trend_days {
+        7 | 14 | 30 => this.trend_days,
+        _ => 14,
+    };
+
+    // Take newest `win_days` periods and reverse into chronological left-to-right order
+    let mut rows: Vec<_> = summary.periods.iter().take(win_days).cloned().collect();
+    rows.reverse();
+
+    let mut metric_seg = segmented_group(tokens);
+    for (mi, lbl) in [
+        (0usize, "总流量"),
+        (1, "上传/下载"),
+        (2, "CPU"),
+        (3, "内存"),
+        (4, "温度"),
+    ] {
+        metric_seg = metric_seg.child(seg_item(
+            ("trend-m", mi),
+            lbl,
+            metric_idx == mi,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.trend_metric = mi;
+                this.hovered_trend_idx = None;
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut days_seg = segmented_group(tokens);
+    for d in [7usize, 14, 30] {
+        days_seg = days_seg.child(seg_item(
+            ("trend-d", d),
+            &format!("近 {d} 期"),
+            win_days == d,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.trend_days = d;
+                this.hovered_trend_idx = None;
+                cx.notify();
+            }),
+        ));
+    }
+
+    let hovered_info = this
+        .hovered_trend_idx
+        .and_then(|i| rows.get(i))
+        .or_else(|| rows.last())
+        .map(|r| match metric_idx {
+            0 => format!("{} · 总计 {}", r.period, format_bytes(r.total_bytes)),
+            1 => format!(
+                "{} · ↑ {} / ↓ {}",
+                r.period,
+                format_bytes(r.tx_bytes),
+                format_bytes(r.rx_bytes)
+            ),
+            2 => format!(
+                "{} · CPU 均值 {:.1}% / 峰 {:.0}%",
+                r.period,
+                r.cpu_avg.unwrap_or(0.0),
+                r.cpu_max.unwrap_or(0.0)
+            ),
+            3 => format!(
+                "{} · 内存均值 {:.1}%",
+                r.period,
+                r.mem_avg.unwrap_or(0.0)
+            ),
+            _ => format!(
+                "{} · CPU 均温 {:.1}°C",
+                r.period,
+                r.cpu_temp_avg.unwrap_or(0.0)
+            ),
+        })
+        .unwrap_or_else(|| "暂无历史趋势数据".into());
+
+    let mut card = section_card(tokens)
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child("流量与硬件趋势图"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens.accent))
+                                .child(hovered_info),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(metric_seg)
+                        .child(days_seg),
+                ),
+        );
+
+    if rows.is_empty() {
+        return card.child(
+            div()
+                .py(px(18.0))
+                .text_size(px(12.5))
+                .text_color(rgb(tokens.text_muted))
+                .child("积累更多历史记录后将自动绘制趋势柱状图"),
+        );
+    }
+
+    let max_val: f64 = rows
+        .iter()
+        .map(|r| match metric_idx {
+            0 | 1 => r.total_bytes as f64,
+            2 => r.cpu_avg.unwrap_or(0.0) as f64,
+            3 => r.mem_avg.unwrap_or(0.0) as f64,
+            _ => r.cpu_temp_avg.unwrap_or(0.0) as f64,
+        })
+        .fold(0.0f64, f64::max)
+        .max(1.0);
+
+    let chart_h = 128.0f32;
+    let bar_accent = match metric_idx {
+        0 => tokens.accent,
+        1 => tokens.download,
+        2 => tokens.cpu,
+        3 => tokens.mem,
+        _ => tokens.cpu_temp,
+    };
+
+    let mut bars_row = div()
+        .w_full()
+        .h(px(chart_h + 22.0))
+        .pt(px(6.0))
+        .flex()
+        .items_end()
+        .gap(px(if rows.len() > 20 { 3.0 } else { 6.0 }));
+
+    let total_bars = rows.len();
+    for (idx, r) in rows.iter().enumerate() {
+        let is_hov = this.hovered_trend_idx == Some(idx);
+        let val = match metric_idx {
+            0 | 1 => r.total_bytes as f64,
+            2 => r.cpu_avg.unwrap_or(0.0) as f64,
+            3 => r.mem_avg.unwrap_or(0.0) as f64,
+            _ => r.cpu_temp_avg.unwrap_or(0.0) as f64,
+        };
+        let ratio = (val / max_val).clamp(0.0, 1.0) as f32;
+        let bar_h = if val > 0.0 {
+            (ratio * chart_h).max(4.0)
+        } else {
+            2.0
+        };
+
+        let short_lbl = if r.period.len() >= 10 {
+            r.period[5..10].to_string()
+        } else {
+            r.period.clone()
+        };
+        let show_lbl = total_bars <= 14 || idx == 0 || idx + 1 == total_bars || idx % 5 == 0;
+
+        let bar_el: AnyElement = if metric_idx == 1 && r.total_bytes > 0 {
+            let up_frac = (r.tx_bytes as f32 / r.total_bytes as f32).clamp(0.0, 1.0);
+            let up_h = (bar_h * up_frac).max(if r.tx_bytes > 0 { 2.0 } else { 0.0 });
+            let dn_h = (bar_h - up_h).max(if r.rx_bytes > 0 { 2.0 } else { 0.0 });
+            div()
+                .w_full()
+                .h(px(bar_h))
+                .rounded_t(px(3.0))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(div().w_full().h(px(up_h)).bg(rgb(tokens.upload)))
+                .child(div().w_full().h(px(dn_h)).bg(rgb(tokens.download)))
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .h(px(bar_h))
+                .rounded_t(px(3.0))
+                .bg(if is_hov {
+                    rgb(bar_accent).into()
+                } else {
+                    rgba(((bar_accent & 0x00FF_FFFF) << 8) | if tokens.dark { 0xCC } else { 0xD8 })
+                })
+                .into_any_element()
+        };
+
+        bars_row = bars_row.child(
+            div()
+                .id(("trend-bar", idx))
+                .flex_1()
+                .min_w(px(6.0))
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered_trend_idx = Some(idx);
+                    } else if this.hovered_trend_idx == Some(idx) {
+                        this.hovered_trend_idx = None;
+                    }
+                    cx.notify();
+                }))
+                .child(bar_el)
+                .child(
+                    div()
+                        .h(px(14.0))
+                        .text_size(px(9.5))
+                        .text_color(rgb(if is_hov {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_muted
+                        }))
+                        .child(if show_lbl { short_lbl } else { String::new() }),
+                ),
+        );
+    }
+
+    card = card.child(bars_row);
     card
 }

@@ -453,6 +453,32 @@ impl HistoryStore {
         Ok((tx, rx))
     }
 
+    /// Returns the current calendar month's cumulative upload and download bytes (including pending data).
+    pub fn this_month_traffic(&mut self, now_utc: i64, tz_offset_sec: i32) -> Result<(u64, u64)> {
+        let (_, month, _) = local_date_parts(now_utc, tz_offset_sec);
+        let (mut tx, mut rx): (u64, u64) = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(SUM(tx_bytes), 0), COALESCE(SUM(rx_bytes), 0)
+                 FROM metrics_daily
+                 WHERE substr(local_date, 1, 7) = ?1",
+                params![month],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?.max(0) as u64,
+                        r.get::<_, i64>(1)?.max(0) as u64,
+                    ))
+                },
+            )?;
+        if let Some(p) = &self.pending
+            && p.local_month == month
+        {
+            tx = tx.saturating_add(p.tx_bytes);
+            rx = rx.saturating_add(p.rx_bytes);
+        }
+        Ok((tx, rx))
+    }
+
     /// Queries full network, hardware, per-NIC, period breakdown, and coverage stats.
     pub fn query_summary(
         &mut self,

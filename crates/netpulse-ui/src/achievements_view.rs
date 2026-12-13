@@ -610,6 +610,43 @@ pub fn render_achievements_page(
                         ))
                     })
                     .child(fluent_button(
+                        "ach-export-report",
+                        "导出战报 PNG",
+                        true,
+                        false,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            let default_name = format!(
+                                "NetPulse-战报-{}.png",
+                                chrono::Local::now().format("%Y%m%d")
+                            );
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .set_file_name(&default_name)
+                                .add_filter("PNG 图片", &["png"])
+                                .save_file()
+                            {
+                                let live = this.runtime.live_snapshot();
+                                let ach = this.runtime.achievements_cache.read().unwrap().clone();
+                                match crate::report_card::export_report_card_png(
+                                    &dest,
+                                    &live,
+                                    ach.as_deref(),
+                                ) {
+                                    Ok(()) => {
+                                        this.status_toast = Some(format!(
+                                            "个人战报已导出至 {}",
+                                            dest.display()
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        this.status_toast = Some(format!("导出战报失败：{e}"));
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(fluent_button(
                         "ach-refresh",
                         "刷新进度",
                         false,
@@ -631,6 +668,21 @@ pub fn render_achievements_page(
                 .child("正在从历史数据库加载成就进度..."),
         );
     };
+
+    if let Some(msg) = &this.status_toast {
+        root = root.child(
+            div()
+                .px_3()
+                .py_2()
+                .rounded(px(8.0))
+                .bg(rgba(tokens.nav_active_bg_rgba))
+                .border_1()
+                .border_color(rgba(if tokens.dark { 0x10E88A55 } else { 0x05966948 }))
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_primary))
+                .child(msg.clone()),
+        );
+    }
 
     let pct = if snap.total_count > 0 {
         snap.unlocked_count as f32 / snap.total_count as f32

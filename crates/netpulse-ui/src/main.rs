@@ -14,6 +14,10 @@ mod history_view;
 #[cfg(windows)]
 mod main_window;
 #[cfg(windows)]
+mod process_net;
+#[cfg(windows)]
+mod report_card;
+#[cfg(windows)]
 mod runtime;
 #[cfg(windows)]
 mod settings_view;

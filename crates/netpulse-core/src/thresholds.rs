@@ -84,6 +84,12 @@ pub struct ThresholdSettings {
     pub net_mbytes_per_sec: MetricThreshold,
     /// Daily total traffic threshold in GB.
     pub daily_traffic_gb: MetricThreshold,
+    /// Optional daily traffic quota in GB (`0.0` = disabled).
+    pub daily_quota_gb: f32,
+    /// Optional monthly traffic quota in GB (`0.0` = disabled).
+    pub monthly_quota_gb: f32,
+    /// Warning percentage before hitting quota limit (default 80%).
+    pub quota_warn_pct: u8,
 }
 
 impl Default for ThresholdSettings {
@@ -99,6 +105,9 @@ impl Default for ThresholdSettings {
             disk_pct: MetricThreshold::new(80.0, 95.0),
             net_mbytes_per_sec: MetricThreshold::new(20.0, 60.0),
             daily_traffic_gb: MetricThreshold::new(10.0, 25.0),
+            daily_quota_gb: 0.0,
+            monthly_quota_gb: 0.0,
+            quota_warn_pct: 80,
         }
     }
 }

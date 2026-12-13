@@ -3657,6 +3657,84 @@ fn render_tab_monitoring(
             ),
             tokens,
         ))
+        .child(argus_setting_card(
+            IconName::Activity,
+            "每日流量配额告警",
+            "达到 80% 预警亮琥珀色、超限亮绯红色并弹出提示（设为 0 关闭）",
+            draggable_slider(
+                this,
+                "sl-quota-day",
+                (settings.thresholds.daily_quota_gb / 200.0).clamp(0.0, 1.0),
+                if settings.thresholds.daily_quota_gb <= 0.05 {
+                    "已关闭".into()
+                } else {
+                    format!("{:.0} GB / 天", settings.thresholds.daily_quota_gb)
+                },
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.daily_quota_gb =
+                            (s.thresholds.daily_quota_gb - 5.0).clamp(0.0, 200.0);
+                    });
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.daily_quota_gb =
+                            (s.thresholds.daily_quota_gb + 5.0).clamp(0.0, 200.0);
+                    });
+                    cx.notify();
+                }),
+                |ratio, this, cx| {
+                    let v = ((ratio * 40.0).round() * 5.0).clamp(0.0, 200.0);
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.daily_quota_gb = v;
+                    });
+                    cx.notify();
+                },
+                cx,
+            ),
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::Database,
+            "每月流量配额告警",
+            "统计当月总流量，适合流量卡/热点/校园网配额管理（设为 0 关闭）",
+            draggable_slider(
+                this,
+                "sl-quota-month",
+                (settings.thresholds.monthly_quota_gb / 2000.0).clamp(0.0, 1.0),
+                if settings.thresholds.monthly_quota_gb <= 0.5 {
+                    "已关闭".into()
+                } else {
+                    format!("{:.0} GB / 月", settings.thresholds.monthly_quota_gb)
+                },
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.monthly_quota_gb =
+                            (s.thresholds.monthly_quota_gb - 50.0).clamp(0.0, 2000.0);
+                    });
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.monthly_quota_gb =
+                            (s.thresholds.monthly_quota_gb + 50.0).clamp(0.0, 2000.0);
+                    });
+                    cx.notify();
+                }),
+                |ratio, this, cx| {
+                    let v = ((ratio * 40.0).round() * 50.0).clamp(0.0, 2000.0);
+                    this.runtime.update_settings(|s| {
+                        s.thresholds.monthly_quota_gb = v;
+                    });
+                    cx.notify();
+                },
+                cx,
+            ),
+            tokens,
+        ))
 }
 
 fn render_tab_data(
