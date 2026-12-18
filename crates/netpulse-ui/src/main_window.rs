@@ -1007,12 +1007,19 @@ impl NetPulseWindow {
             .child(
                 div()
                     .id("top-pill-guard")
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(rgba(tokens.surface_subtle_rgba))
+                    .px(px(if tokens.liquid_glass { 11.0 } else { 9.0 }))
+                    .py(px(4.5))
+                    .rounded(px(if tokens.liquid_glass { 999.0 } else { 6.0 }))
+                    .bg(rgba(if tokens.liquid_glass {
+                        tokens.seg_bg_rgba
+                    } else {
+                        tokens.surface_subtle_rgba
+                    }))
                     .border_1()
                     .border_color(rgba(tokens.border_subtle_rgba))
+                    .when(tokens.liquid_glass, |d| {
+                        d.shadow(liquid_glass_shadows(tokens.dark, true))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(5.0))
@@ -1042,15 +1049,22 @@ impl NetPulseWindow {
             .child(
                 div()
                     .id("top-pill-lock")
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(rgba(tokens.surface_subtle_rgba))
+                    .px(px(if tokens.liquid_glass { 11.0 } else { 9.0 }))
+                    .py(px(4.5))
+                    .rounded(px(if tokens.liquid_glass { 999.0 } else { 6.0 }))
+                    .bg(rgba(if tokens.liquid_glass {
+                        tokens.seg_bg_rgba
+                    } else {
+                        tokens.surface_subtle_rgba
+                    }))
                     .border_1()
                     .border_color(if locked {
                         rgba(tokens.border_subtle_rgba)
                     } else {
                         rgb(tokens.accent)
+                    })
+                    .when(tokens.liquid_glass, |d| {
+                        d.shadow(liquid_glass_shadows(tokens.dark, true))
                     })
                     .flex()
                     .items_center()

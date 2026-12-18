@@ -1161,11 +1161,16 @@ impl TaskbarPainter {
                     (sx + sw + pad_c).min(width as f32 - 0.5),
                     (bot_ink_y + 3.2 * scale).min(height as f32 - 1.5),
                 ];
-                let rad = 7.0 * scale;
-                let glass_fill = if is_dark { [235.0, 242.0, 255.0] } else { [255.0, 255.0, 255.0] };
-                let fill_a = if is_dark { 0.11 } else { 0.52 };
-                let rim_a = if is_dark { 0.28 } else { 0.72 };
-                let spec_a = if is_dark { 0.44 } else { 0.92 };
+                let rad = 6.5 * scale;
+                let glass_fill = if is_dark {
+                    hex_rgb(0xEBF2FF)
+                } else {
+                    hex_rgb(0xFFFFFF)
+                };
+                let white_rgb = hex_rgb(0xFFFFFF);
+                let fill_a = if is_dark { 0.085 } else { 0.32 };
+                let rim_a = if is_dark { 0.22 } else { 0.48 };
+                let spec_a = if is_dark { 0.38 } else { 0.72 };
                 fill_rounded_rect(
                     &mut self.pixels,
                     width,
@@ -1182,7 +1187,7 @@ impl TaskbarPainter {
                     cap_rect,
                     rad,
                     (1.0 * scale).max(1.0),
-                    [255.0, 255.0, 255.0],
+                    white_rgb,
                     rim_a,
                 );
                 // Top specular reflection edge (Liquid Glass upper bevel highlight)
@@ -1192,8 +1197,8 @@ impl TaskbarPainter {
                     height,
                     [cap_rect[0] + rad * 0.7, cap_rect[1] + 1.0 * scale],
                     [cap_rect[2] - rad * 0.7, cap_rect[1] + 1.0 * scale],
-                    (1.1 * scale).max(1.0),
-                    [255.0, 255.0, 255.0],
+                    (1.0 * scale).max(1.0),
+                    white_rgb,
                     spec_a,
                 );
             }

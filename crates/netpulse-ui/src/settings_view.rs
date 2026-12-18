@@ -1935,7 +1935,7 @@ fn render_tab_appearance(
                             .justify_center()
                             .gap(px(4.0))
                             .child(sample_tile("CPU", "42%", 0.64, sample_accent))
-                            .when(!is_cap, |d| {
+                            .when(!is_cap && !is_liquid, |d| {
                                 d.child(
                                     div()
                                         .w(px(1.0))
@@ -1995,6 +1995,10 @@ fn render_tab_appearance(
                             .child(st.desc_zh()),
                     ),
             );
+        }
+        // Pad incomplete final row so all 11 theme cards share identical 4-column width
+        for _ in row_styles.len()..4 {
+            row = row.child(div().flex_1().min_w_0());
         }
         style_grid = style_grid.child(row);
     }
@@ -2210,7 +2214,7 @@ fn render_tab_appearance(
         .gap(px(8.0))
         .child(argus_setting_block(
             IconName::LayoutGrid,
-            "任务栏显示风格（10 套统一布局主题）",
+            "任务栏显示风格（11 套统一布局主题）",
             "全部主题共用同一套高精度基准网格，切换仅更新状态图形与装饰，零位移不抖动",
             style_grid,
             tokens,

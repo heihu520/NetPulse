@@ -335,7 +335,7 @@ impl DesignTokens {
                 with_alpha(0xFFFFFF, 0.18 + ((0.5 - t) / 0.5) * 0.72)
             };
             let card_alpha = if liquid_glass {
-                (0.62 - 0.34 * t).clamp(0.28, 0.62)
+                (0.76 - 0.28 * t).clamp(0.48, 0.76)
             } else if uses_custom_acrylic {
                 (0.86 - 0.52 * t).clamp(0.34, 0.86)
             } else {
@@ -366,11 +366,11 @@ impl DesignTokens {
                 popup_surface_rgba,
                 nav_active_bg_rgba: if liquid_glass { 0x0596691E } else { 0x05966916 },
                 hover_bg_rgba: if liquid_glass { 0xFFFFFF55 } else { 0x0000000A },
-                border_subtle_rgba: if liquid_glass { 0xFFFFFFAA } else { 0x00000011 },
-                seg_bg_rgba: if liquid_glass { 0xFFFFFF44 } else { 0x0000000B },
-                text_primary: 0x1B1C22,         // Argus light ink
-                text_secondary: 0x5B5F6D,       // Argus light ink-2
-                text_muted: 0x8E92A0,           // Argus light ink-3
+                border_subtle_rgba: if liquid_glass { 0xFFFFFFCC } else { 0x00000011 },
+                seg_bg_rgba: if liquid_glass { 0xFFFFFF5C } else { 0x0000000B },
+                text_primary: 0x16181F,
+                text_secondary: if liquid_glass { 0x3D4352 } else { 0x5B5F6D },
+                text_muted: if liquid_glass { 0x646B7A } else { 0x8E92A0 },
                 accent: 0x059669,               // vibrant Fluent emerald (matches brand identity)
                 danger: 0xDC2626,
                 cpu: p.cpu,
@@ -632,23 +632,23 @@ pub fn liquid_glass_shadows(dark: bool, capsule: bool) -> Vec<BoxShadow> {
     vec![
         // 1. Specular upper rim reflection
         BoxShadow {
-            color: hsla(0.0, 0.0, 1.0, if dark { 0.24 } else { 0.78 }),
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.24 } else { 0.88 }),
             offset: point(px(0.0), px(1.0)),
-            blur_radius: px(1.5),
+            blur_radius: px(1.2),
             spread_radius: px(0.0),
             inset: true,
         },
-        // 2. Inner glass thickness depth shadow
+        // 2. Whisper-subtle inner glass thickness shadow (never muddies light cards)
         BoxShadow {
-            color: hsla(220.0 / 360.0, 0.25, 0.08, if dark { 0.26 } else { 0.075 }),
-            offset: point(px(0.0), px(-2.0)),
+            color: hsla(220.0 / 360.0, 0.22, 0.12, if dark { 0.22 } else { 0.028 }),
+            offset: point(px(0.0), px(-1.5)),
             blur_radius: px(inner_blur),
             spread_radius: px(0.0),
             inset: true,
         },
         // 3. Soft floating elevation shadow
         BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, if dark { 0.30 } else { 0.11 }),
+            color: hsla(220.0 / 360.0, 0.18, 0.08, if dark { 0.28 } else { 0.085 }),
             offset: point(px(0.0), px(outer_y)),
             blur_radius: px(outer_blur),
             spread_radius: px(0.0),
