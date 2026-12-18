@@ -176,6 +176,7 @@ impl HeatmapMetric {
 #[derive(Debug, Clone, Copy)]
 pub struct DesignTokens {
     pub dark: bool,
+    pub liquid_glass: bool,
     pub surface_subtle: u32,
     pub nav_active_bg: u32,
     pub border_subtle: u32,
@@ -221,12 +222,15 @@ fn with_alpha(rgb_hex: u32, alpha: f32) -> u32 {
 impl DesignTokens {
     pub fn from_settings(s: &NetPulseSettings) -> Self {
         let dark = resolve_dark_mode(s.display.theme, false);
+        let liquid_glass = s.display.window_backdrop == WindowBackdropMode::LiquidGlass;
         let backdrop_active = crate::system_integration::supports_system_backdrop()
             && s.display.window_backdrop != WindowBackdropMode::Solid;
         let uses_custom_acrylic = backdrop_active
             && matches!(
                 (s.display.window_backdrop, dark),
-                (WindowBackdropMode::Acrylic, _) | (WindowBackdropMode::Auto, true)
+                (WindowBackdropMode::Acrylic, _)
+                    | (WindowBackdropMode::LiquidGlass, _)
+                    | (WindowBackdropMode::Auto, true)
             );
         let t = (s.display.window_glass_transparency.min(100) as f32) / 100.0;
         let p = if dark {
@@ -254,6 +258,11 @@ impl DesignTokens {
             };
             let card_bg_rgba = if !backdrop_active {
                 0x1B1F26FF
+            } else if liquid_glass {
+                // Low-fog optical glass surface: crystal-clear tint relying on specular rim +
+                // inset glass thickness shadow + floating outer shadow for 3D legibility.
+                let a = (0.54 - 0.30 * t).clamp(0.24, 0.54);
+                with_alpha(0x141B29, a)
             } else if uses_custom_acrylic {
                 let a = (0.78 - 0.44 * t).clamp(0.34, 0.78);
                 with_alpha(0x111621, a)
@@ -274,6 +283,7 @@ impl DesignTokens {
             let popup_surface_rgba = page_bg_rgba;
             Self {
                 dark: true,
+                liquid_glass,
                 surface_subtle: 0x222730,
                 nav_active_bg: 0x262D38,
                 border_subtle: 0x272D37,
@@ -282,10 +292,10 @@ impl DesignTokens {
                 card_bg_rgba,
                 surface_subtle_rgba,
                 popup_surface_rgba,
-                nav_active_bg_rgba: 0xFFFFFF22, // crisp frosted active pill
-                hover_bg_rgba: 0xFFFFFF1A,      // clear hover feedback
-                border_subtle_rgba: 0xFFFFFF1A, // crisp glass hairline
-                seg_bg_rgba: 0x090C1255,        // smoked recessed groove for sharp contrast
+                nav_active_bg_rgba: if liquid_glass { 0xFFFFFF2E } else { 0xFFFFFF22 },
+                hover_bg_rgba: if liquid_glass { 0xFFFFFF22 } else { 0xFFFFFF1A },
+                border_subtle_rgba: if liquid_glass { 0xFFFFFF36 } else { 0xFFFFFF1A },
+                seg_bg_rgba: if liquid_glass { 0x0B101C48 } else { 0x090C1255 },
                 text_primary: 0xF4F7FC,
                 text_secondary: 0xC7CFD9,
                 text_muted: 0x9BA5B5,
@@ -324,7 +334,9 @@ impl DesignTokens {
             } else {
                 with_alpha(0xFFFFFF, 0.18 + ((0.5 - t) / 0.5) * 0.72)
             };
-            let card_alpha = if uses_custom_acrylic {
+            let card_alpha = if liquid_glass {
+                (0.62 - 0.34 * t).clamp(0.28, 0.62)
+            } else if uses_custom_acrylic {
                 (0.86 - 0.52 * t).clamp(0.34, 0.86)
             } else {
                 (0.96 - 0.80 * t).clamp(0.16, 0.96)
@@ -343,6 +355,7 @@ impl DesignTokens {
             let popup_surface_rgba = page_bg_rgba;
             Self {
                 dark: false,
+                liquid_glass,
                 surface_subtle: 0xEDF2F7,
                 nav_active_bg: 0xE6F7F0,
                 border_subtle: 0xDCE3EC,
@@ -351,10 +364,10 @@ impl DesignTokens {
                 card_bg_rgba,
                 surface_subtle_rgba,
                 popup_surface_rgba,
-                nav_active_bg_rgba: 0x05966916, // delicate emerald-glass active highlight
-                hover_bg_rgba: 0x0000000A,      // Argus "hover": rgb(0 0 0 / 0.04)
-                border_subtle_rgba: 0x00000011, // whisper-soft glass hairline
-                seg_bg_rgba: 0x0000000B,        // subtle recessed glass groove
+                nav_active_bg_rgba: if liquid_glass { 0x0596691E } else { 0x05966916 },
+                hover_bg_rgba: if liquid_glass { 0xFFFFFF55 } else { 0x0000000A },
+                border_subtle_rgba: if liquid_glass { 0xFFFFFFAA } else { 0x00000011 },
+                seg_bg_rgba: if liquid_glass { 0xFFFFFF44 } else { 0x0000000B },
                 text_primary: 0x1B1C22,         // Argus light ink
                 text_secondary: 0x5B5F6D,       // Argus light ink-2
                 text_muted: 0x8E92A0,           // Argus light ink-3
@@ -609,18 +622,56 @@ pub fn format_duration_zh(seconds: u64) -> String {
 
 // ---------- Shared Fluent UI Components ----------
 
-/// Standard 12-DIP rounded translucent glass card container over Windows 11 Mica / Mica Alt.
+/// Mibo-inspired Liquid Glass 3-piece optical shadow kit:
+/// 1) Top specular rim highlight (inset), 2) Inner glass thickness shadow (inset),
+/// 3) Soft floating outer shadow — gives real 3D optical glass depth even over pure white.
+pub fn liquid_glass_shadows(dark: bool, capsule: bool) -> Vec<BoxShadow> {
+    let outer_y = if capsule { 4.0 } else { 8.0 };
+    let outer_blur = if capsule { 14.0 } else { 22.0 };
+    let inner_blur = if capsule { 5.0 } else { 8.0 };
+    vec![
+        // 1. Specular upper rim reflection
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.24 } else { 0.78 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(1.5),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+        // 2. Inner glass thickness depth shadow
+        BoxShadow {
+            color: hsla(220.0 / 360.0, 0.25, 0.08, if dark { 0.26 } else { 0.075 }),
+            offset: point(px(0.0), px(-2.0)),
+            blur_radius: px(inner_blur),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+        // 3. Soft floating elevation shadow
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.30 } else { 0.11 }),
+            offset: point(px(0.0), px(outer_y)),
+            blur_radius: px(outer_blur),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
+}
+
+/// Standard 12-DIP (or 16-DIP Liquid Glass) rounded translucent glass card container.
 pub fn section_card(tokens: &DesignTokens) -> Div {
     div()
         .w_full()
         .min_w_0()
         .overflow_hidden()
         .p(px(CARD_PAD))
-        .rounded(px(CARD_RADIUS))
+        .rounded(px(if tokens.liquid_glass { 16.0 } else { CARD_RADIUS }))
         .bg(rgba(tokens.card_bg_rgba))
         .border_1()
         .border_color(rgba(tokens.border_subtle_rgba))
-        .when(!tokens.dark, |d| {
+        .when(tokens.liquid_glass, |d| {
+            d.shadow(liquid_glass_shadows(tokens.dark, false))
+        })
+        .when(!tokens.liquid_glass && !tokens.dark, |d| {
             d.shadow(vec![BoxShadow {
                 color: hsla(0.0, 0.0, 0.0, 0.032),
                 offset: point(px(0.0), px(1.5)),
@@ -1046,14 +1097,17 @@ pub fn fluent_button(
         .child(label.to_string())
 }
 
-/// Argus-style unified translucent segmented control shell (`[ 跟随系统 | 浅色 | 深色 ]`).
+/// Argus / Liquid Glass unified translucent segmented control shell.
 pub fn segmented_group(tokens: &DesignTokens) -> Div {
     div()
-        .p(px(2.5))
-        .rounded(px(7.0))
+        .p(px(if tokens.liquid_glass { 3.0 } else { 2.5 }))
+        .rounded(px(if tokens.liquid_glass { 999.0 } else { 7.0 }))
         .bg(rgba(tokens.seg_bg_rgba))
         .border_1()
         .border_color(rgba(tokens.border_subtle_rgba))
+        .when(tokens.liquid_glass, |d| {
+            d.shadow(liquid_glass_shadows(tokens.dark, true))
+        })
         .flex()
         .items_center()
         .gap(px(2.0))
@@ -1068,21 +1122,25 @@ pub fn seg_item(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let hover_bg = tokens.hover_bg_rgba;
-    let active_bg = if tokens.dark {
+    let active_bg = if tokens.liquid_glass {
+        if tokens.dark { 0xFFFFFF32 } else { 0xFFFFFFDE }
+    } else if tokens.dark {
         tokens.nav_active_bg_rgba
     } else {
         0xFFFFFFFF
     };
-    let active_border = if tokens.dark {
+    let active_border = if tokens.liquid_glass {
+        if tokens.dark { 0xFFFFFF50 } else { 0xFFFFFFEE }
+    } else if tokens.dark {
         0xFFFFFF18
     } else {
         0x00000014
     };
     div()
         .id(id)
-        .px(px(10.0))
+        .px(px(if tokens.liquid_glass { 12.0 } else { 10.0 }))
         .py(px(4.5))
-        .rounded(px(5.0))
+        .rounded(px(if tokens.liquid_glass { 999.0 } else { 5.0 }))
         .bg(if active {
             rgba(active_bg)
         } else {
@@ -1094,7 +1152,25 @@ pub fn seg_item(
         } else {
             rgba(0x00000000)
         })
-        .when(active && !tokens.dark, |d| {
+        .when(active && tokens.liquid_glass, |d| {
+            d.shadow(vec![
+                BoxShadow {
+                    color: hsla(0.0, 0.0, 1.0, if tokens.dark { 0.30 } else { 0.90 }),
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(1.5),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: hsla(0.0, 0.0, 0.0, if tokens.dark { 0.24 } else { 0.10 }),
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(6.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ])
+        })
+        .when(active && !tokens.liquid_glass && !tokens.dark, |d| {
             d.shadow(vec![BoxShadow {
                 color: hsla(0.0, 0.0, 0.0, 0.06),
                 offset: point(px(0.0), px(1.0)),
@@ -1135,10 +1211,13 @@ pub fn argus_setting_card(
         .overflow_hidden()
         .px(px(16.0))
         .py(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(if tokens.liquid_glass { 14.0 } else { 8.0 }))
         .bg(rgba(tokens.card_bg_rgba))
         .border_1()
         .border_color(rgba(tokens.border_subtle_rgba))
+        .when(tokens.liquid_glass, |d| {
+            d.shadow(liquid_glass_shadows(tokens.dark, false))
+        })
         .flex()
         .justify_between()
         .items_center()
@@ -1193,10 +1272,13 @@ pub fn argus_setting_block(
         .overflow_hidden()
         .px(px(16.0))
         .py(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(if tokens.liquid_glass { 14.0 } else { 8.0 }))
         .bg(rgba(tokens.card_bg_rgba))
         .border_1()
         .border_color(rgba(tokens.border_subtle_rgba))
+        .when(tokens.liquid_glass, |d| {
+            d.shadow(liquid_glass_shadows(tokens.dark, false))
+        })
         .flex()
         .flex_col()
         .gap(px(10.0))

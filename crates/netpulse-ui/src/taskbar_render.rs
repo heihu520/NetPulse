@@ -398,7 +398,8 @@ fn draw_status_graphic(
         // 2. 极简线条 / 8. 柔和胶囊 / 9. 单色商务：短圆角进度条
         TaskbarStyle::MinimalLine
         | TaskbarStyle::SoftCapsule
-        | TaskbarStyle::MonochromeBusiness => {
+        | TaskbarStyle::MonochromeBusiness
+        | TaskbarStyle::LiquidGlass => {
             let bar_h = (2.5 * scale).max(2.0);
             let y = g_bot - bar_h;
             let rad = bar_h * 0.5;
@@ -710,7 +711,8 @@ fn draw_dual_network_status_graphic(
         TaskbarStyle::MinimalLine
         | TaskbarStyle::AuroraGradient
         | TaskbarStyle::SoftCapsule
-        | TaskbarStyle::MonochromeBusiness => {
+        | TaskbarStyle::MonochromeBusiness
+        | TaskbarStyle::LiquidGlass => {
             let bar_h = if style == TaskbarStyle::AuroraGradient {
                 (2.8 * scale).max(2.2)
             } else {
@@ -1100,7 +1102,10 @@ impl TaskbarPainter {
             }
 
             // Optional low-contrast hairline vertical divider between adjacent modules
-            if plan.show_dividers && slot_idx > 0 && plan.style != TaskbarStyle::SoftCapsule {
+            if plan.show_dividers
+                && slot_idx > 0
+                && !matches!(plan.style, TaskbarStyle::SoftCapsule | TaskbarStyle::LiquidGlass)
+            {
                 let div_x = sx - gap_px * 0.5;
                 let div_w = (1.0 * scale).max(1.0);
                 fill_rounded_rect(
@@ -1119,7 +1124,7 @@ impl TaskbarPainter {
                 );
             }
 
-            // Theme 8 (SoftCapsule): subtle uniform low-contrast pill backdrop with ZERO shift
+            // Theme 8 (SoftCapsule) & Theme 11 (LiquidGlass): uniform pill backdrop with ZERO shift
             if plan.style == TaskbarStyle::SoftCapsule {
                 let pad_c = (2.0 * scale).min(gap_px * 0.38);
                 let cap_rect = [
@@ -1147,6 +1152,49 @@ impl TaskbarPainter {
                     (1.0 * scale).max(1.0),
                     track_rgb,
                     capsule_border_alpha,
+                );
+            } else if plan.style == TaskbarStyle::LiquidGlass {
+                let pad_c = (2.2 * scale).min(gap_px * 0.40);
+                let cap_rect = [
+                    (sx - pad_c).max(0.5),
+                    (top_ink_y - 3.2 * scale).max(1.5),
+                    (sx + sw + pad_c).min(width as f32 - 0.5),
+                    (bot_ink_y + 3.2 * scale).min(height as f32 - 1.5),
+                ];
+                let rad = 7.0 * scale;
+                let glass_fill = if is_dark { [235.0, 242.0, 255.0] } else { [255.0, 255.0, 255.0] };
+                let fill_a = if is_dark { 0.11 } else { 0.52 };
+                let rim_a = if is_dark { 0.28 } else { 0.72 };
+                let spec_a = if is_dark { 0.44 } else { 0.92 };
+                fill_rounded_rect(
+                    &mut self.pixels,
+                    width,
+                    height,
+                    cap_rect,
+                    rad,
+                    glass_fill,
+                    fill_a,
+                );
+                stroke_rounded_rect(
+                    &mut self.pixels,
+                    width,
+                    height,
+                    cap_rect,
+                    rad,
+                    (1.0 * scale).max(1.0),
+                    [255.0, 255.0, 255.0],
+                    rim_a,
+                );
+                // Top specular reflection edge (Liquid Glass upper bevel highlight)
+                draw_line_segment(
+                    &mut self.pixels,
+                    width,
+                    height,
+                    [cap_rect[0] + rad * 0.7, cap_rect[1] + 1.0 * scale],
+                    [cap_rect[2] - rad * 0.7, cap_rect[1] + 1.0 * scale],
+                    (1.1 * scale).max(1.0),
+                    [255.0, 255.0, 255.0],
+                    spec_a,
                 );
             }
 

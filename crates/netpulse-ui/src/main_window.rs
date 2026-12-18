@@ -35,9 +35,9 @@ use crate::achievements_view::{
 };
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, NetPulseAssets, PAGE_PAD,
-    argus_overview_strip_card, fluent_button, hardware_card, icon_badge, metric_card,
-    nic_mode_label_zh, progress_bar, section_card, seg_item, segmented_group, svg_icon,
-    touch_guard_label_zh,
+    argus_overview_strip_card, fluent_button, hardware_card, icon_badge, liquid_glass_shadows,
+    metric_card, nic_mode_label_zh, progress_bar, section_card, seg_item, segmented_group,
+    svg_icon, touch_guard_label_zh,
 };
 use crate::history_view::render_history_page;
 use crate::runtime::{AppRuntime, LiveTelemetry, gpu_vram_stats};
@@ -290,6 +290,8 @@ pub struct NetPulseWindow {
     pub achievement_status_filter: AchievementStatusFilter,
     pub achievement_category_filter: Option<AchievementCategory>,
     pub celebration: Option<CelebrationState>,
+    pub nav_pill_pos: f32,
+    pub nav_pill_vel: f32,
     pub confirm_clear_history: bool,
     pub confirm_reset_defaults: bool,
     pub show_advanced_appearance: bool,
@@ -393,6 +395,8 @@ impl NetPulseWindow {
             achievement_status_filter: AchievementStatusFilter::All,
             achievement_category_filter: None,
             celebration: None,
+            nav_pill_pos: 0.0,
+            nav_pill_vel: 0.0,
             confirm_clear_history: false,
             confirm_reset_defaults: false,
             show_advanced_appearance: false,
@@ -646,6 +650,20 @@ impl NetPulseWindow {
                             need_notify = true;
                         }
                     }
+                    // 120Hz underdamped spring physics for Liquid Glass sliding nav capsule
+                    {
+                        let target_idx = this.page as usize as f32;
+                        let disp = target_idx - this.nav_pill_pos;
+                        if disp.abs() > 0.002 || this.nav_pill_vel.abs() > 0.005 {
+                            let acc = disp * 340.0 - this.nav_pill_vel * 24.0;
+                            this.nav_pill_vel += acc * dt;
+                            this.nav_pill_pos += this.nav_pill_vel * dt;
+                            still_moving = true;
+                        } else {
+                            this.nav_pill_pos = target_idx;
+                            this.nav_pill_vel = 0.0;
+                        }
+                    }
                     // Smooth 120Hz floating drag-card follow, drop-settle glide & FLIP row slide animation
                     let mut finish_drop = false;
                     if let Some(drag) = this.module_drag.as_mut() {
@@ -807,75 +825,176 @@ impl NetPulseWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut tabs = div().h_full().flex().items_center().gap(px(4.0));
-        for page in NavPage::ALL {
-            let active = self.page == page;
-            let icon_c = if active {
-                tokens.accent
-            } else {
-                tokens.text_secondary
-            };
-            let text_c = if active {
-                tokens.text_primary
-            } else {
-                tokens.text_secondary
-            };
-            let hover_bg = tokens.hover_bg_rgba;
+        let tabs: AnyElement = if tokens.liquid_glass {
+            let tab_w = 82.0f32;
+            let tab_gap = 2.0f32;
+            let pill_left = 3.0 + self.nav_pill_pos * (tab_w + tab_gap);
+            let active_pill_bg = if tokens.dark { 0xFFFFFF2E } else { 0xFFFFFFDE };
+            let active_pill_border = if tokens.dark { 0xFFFFFF4E } else { 0xFFFFFFEE };
+            let mut capsule = div()
+                .relative()
+                .h(px(30.0))
+                .px(px(3.0))
+                .rounded_full()
+                .bg(rgba(tokens.seg_bg_rgba))
+                .border_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .shadow(liquid_glass_shadows(tokens.dark, true))
+                .flex()
+                .items_center()
+                .gap(px(tab_gap))
+                .child(
+                    // 120Hz spring-sliding luminous Liquid Glass active indicator pill
+                    div()
+                        .absolute()
+                        .top(px(2.5))
+                        .left(px(pill_left))
+                        .w(px(tab_w))
+                        .h(px(24.0))
+                        .rounded_full()
+                        .bg(rgba(active_pill_bg))
+                        .border_1()
+                        .border_color(rgba(active_pill_border))
+                        .shadow(vec![
+                            BoxShadow {
+                                color: hsla(0.0, 0.0, 1.0, if tokens.dark { 0.30 } else { 0.90 }),
+                                offset: point(px(0.0), px(1.0)),
+                                blur_radius: px(1.5),
+                                spread_radius: px(0.0),
+                                inset: true,
+                            },
+                            BoxShadow {
+                                color: hsla(0.0, 0.0, 0.0, if tokens.dark { 0.24 } else { 0.10 }),
+                                offset: point(px(0.0), px(2.0)),
+                                blur_radius: px(6.0),
+                                spread_radius: px(0.0),
+                                inset: false,
+                            },
+                        ]),
+                );
+            for page in NavPage::ALL {
+                let active = self.page == page;
+                let icon_c = if active {
+                    tokens.accent
+                } else {
+                    tokens.text_secondary
+                };
+                let text_c = if active {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                };
+                capsule = capsule.child(
+                    div()
+                        .id(("top-nav", page as usize))
+                        .relative()
+                        .w(px(tab_w))
+                        .h(px(24.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.page = page;
+                            this.status_toast = None;
+                            if page == NavPage::History {
+                                this.request_history_refresh();
+                                this.request_heatmap_refresh();
+                                this.runtime.request_achievements_query();
+                            } else if page == NavPage::Achievements {
+                                this.runtime.request_achievements_query();
+                            }
+                            cx.notify();
+                        }))
+                        .child(svg_icon(page.icon_name(), 13.0, icon_c))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(text_c))
+                                .child(page.label()),
+                        ),
+                );
+            }
+            capsule.into_any_element()
+        } else {
+            let mut row = div().h_full().flex().items_center().gap(px(4.0));
+            for page in NavPage::ALL {
+                let active = self.page == page;
+                let icon_c = if active {
+                    tokens.accent
+                } else {
+                    tokens.text_secondary
+                };
+                let text_c = if active {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                };
+                let hover_bg = tokens.hover_bg_rgba;
 
-            tabs = tabs.child(
-                div()
-                    .id(("top-nav", page as usize))
-                    .h_full()
-                    .px(px(13.0))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgba(hover_bg)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.page = page;
-                        this.status_toast = None;
-                        if page == NavPage::History {
-                            this.request_history_refresh();
-                            this.request_heatmap_refresh();
-                            this.runtime.request_achievements_query();
-                        } else if page == NavPage::Achievements {
-                            this.runtime.request_achievements_query();
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().h(px(2.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(svg_icon(page.icon_name(), 14.0, icon_c))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(rgb(text_c))
-                                    .child(page.label()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(2.0))
-                            .rounded_full()
-                            .bg(if active {
-                                rgb(tokens.accent)
-                            } else {
-                                rgba(0x00000000)
-                            }),
-                    ),
-            );
-        }
+                row = row.child(
+                    div()
+                        .id(("top-nav", page as usize))
+                        .h_full()
+                        .px(px(13.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgba(hover_bg)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.page = page;
+                            this.status_toast = None;
+                            if page == NavPage::History {
+                                this.request_history_refresh();
+                                this.request_heatmap_refresh();
+                                this.runtime.request_achievements_query();
+                            } else if page == NavPage::Achievements {
+                                this.runtime.request_achievements_query();
+                            }
+                            cx.notify();
+                        }))
+                        .child(div().h(px(2.0)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(svg_icon(page.icon_name(), 14.0, icon_c))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(text_c))
+                                        .child(page.label()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(2.0))
+                                .rounded_full()
+                                .bg(if active {
+                                    rgb(tokens.accent)
+                                } else {
+                                    rgba(0x00000000)
+                                }),
+                        ),
+                );
+            }
+            row.into_any_element()
+        };
 
         let guard_mode = settings.taskbar.touch_guard;
         let locked = settings.taskbar.lock_position;

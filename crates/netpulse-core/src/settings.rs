@@ -150,10 +150,12 @@ pub enum TaskbarStyle {
     /// 10. 连续微弧：平缓的连续弧形进度条，保持左右对称
     #[serde(alias = "singleLine")]
     ContinuousArc,
+    /// 11. 液态玻璃：高透光学玻璃胶囊、顶部镜面高光边与晶莹流光进度条
+    LiquidGlass,
 }
 
 impl TaskbarStyle {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::PrecisionArcC2,
         Self::MinimalLine,
         Self::EnergyBar,
@@ -164,6 +166,7 @@ impl TaskbarStyle {
         Self::SoftCapsule,
         Self::MonochromeBusiness,
         Self::ContinuousArc,
+        Self::LiquidGlass,
     ];
 
     pub const fn label_zh(self) -> &'static str {
@@ -178,6 +181,7 @@ impl TaskbarStyle {
             Self::SoftCapsule => "柔和胶囊",
             Self::MonochromeBusiness => "单色商务",
             Self::ContinuousArc => "连续微弧",
+            Self::LiquidGlass => "液态玻璃",
         }
     }
 
@@ -193,6 +197,7 @@ impl TaskbarStyle {
             Self::SoftCapsule => "低对比微胶囊边界包裹",
             Self::MonochromeBusiness => "低调单色 · 超阈值亮告警",
             Self::ContinuousArc => "对称平滑连续弧形进度",
+            Self::LiquidGlass => "高透镜面玻璃胶囊 · 顶边折光与内阴影",
         }
     }
 }
@@ -537,18 +542,28 @@ pub enum WindowBackdropMode {
     MicaAlt,
     /// Real-time behind-window Gaussian blur (Win11 Acrylic).
     Acrylic,
+    /// Liquid Glass: ultra-clear low-fog glass with specular rim highlights, inset glass depth
+    /// shadows, and spring-sliding glass pill capsules (inspired by Mibo / iOS Liquid Glass).
+    LiquidGlass,
     /// Solid opaque window surface without backdrop blur.
     Solid,
 }
 
 impl WindowBackdropMode {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::MicaAlt, Self::Acrylic, Self::Solid];
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::MicaAlt,
+        Self::Acrylic,
+        Self::LiquidGlass,
+        Self::Solid,
+    ];
 
     pub const fn label_zh(self) -> &'static str {
         match self {
             Self::Auto => "自动推荐",
             Self::MicaAlt => "云母柔光",
             Self::Acrylic => "亚克力模糊",
+            Self::LiquidGlass => "液态玻璃",
             Self::Solid => "纯色",
         }
     }

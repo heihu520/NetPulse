@@ -229,6 +229,26 @@ pub fn resolve_main_backdrop(
                 }
             }
         }
+        WindowBackdropMode::LiquidGlass => {
+            // Lower-tint, crystal-clear optical glass backdrop (paired with specular rim + inset
+            // thickness shadows in DesignTokens so cards pop cleanly even over white backgrounds).
+            let liquid_alpha = ((1.0 - t) * 95.0 + 108.0).round().clamp(108.0, 215.0) as u8;
+            if dark {
+                BackdropKind::CustomAcrylic {
+                    r: 0x0B,
+                    g: 0x10,
+                    b: 0x1A,
+                    alpha: liquid_alpha,
+                }
+            } else {
+                BackdropKind::CustomAcrylic {
+                    r: 0xF8,
+                    g: 0xFA,
+                    b: 0xFF,
+                    alpha: ((1.0 - t) * 85.0 + 96.0).round().clamp(96.0, 195.0) as u8,
+                }
+            }
+        }
         WindowBackdropMode::Solid => BackdropKind::None,
     }
 }

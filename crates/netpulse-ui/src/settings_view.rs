@@ -467,6 +467,31 @@ fn render_mini_status_graphic(
             }
             row
         }
+        TaskbarStyle::LiquidGlass => {
+            // Luminous liquid glass bar with specular top sheen
+            div()
+                .w(px(width_dip))
+                .h(px(7.0))
+                .flex()
+                .items_end()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(3.5))
+                        .rounded_full()
+                        .bg(rgba(((track & 0x00FF_FFFF) << 8) | 0x88))
+                        .border_1()
+                        .border_color(rgba(0xFFFFFF44))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(if r <= 0.004 { 0.0 } else { r }))
+                                .rounded_full()
+                                .bg(rgb(accent)),
+                        ),
+                )
+        }
     }
 }
 
@@ -1796,13 +1821,14 @@ fn render_tab_appearance(
         cx,
     );
 
-    // 10 Visual Theme Preview Cards in 2 balanced equal-width rows of 5 (zero right-edge whitespace)
+    // 11 Visual Theme Preview Cards in balanced responsive grid
     let mut style_grid = div().w_full().flex().flex_col().gap(px(8.0));
-    for row_styles in TaskbarStyle::ALL.chunks(5) {
+    for row_styles in TaskbarStyle::ALL.chunks(4) {
         let mut row = div().w_full().flex().gap(px(8.0));
         for &st in row_styles {
             let active = settings.display.style == st;
             let is_cap = st == TaskbarStyle::SoftCapsule;
+            let is_liquid = st == TaskbarStyle::LiquidGlass;
             let is_mono = st == TaskbarStyle::MonochromeBusiness;
             let sample_accent = if is_mono {
                 if tokens.dark { 0xC8D1DC } else { 0x475569 }
@@ -1826,7 +1852,13 @@ fn render_tab_appearance(
                     .flex_col()
                     .items_center()
                     .justify_between();
-                if is_cap {
+                if is_liquid {
+                    tile = tile
+                        .rounded(px(7.0))
+                        .bg(rgba(if tokens.dark { 0xFFFFFF18 } else { 0xFFFFFF99 }))
+                        .border_1()
+                        .border_color(rgba(if tokens.dark { 0xFFFFFF44 } else { 0xFFFFFFDD }));
+                } else if is_cap {
                     tile = tile
                         .rounded(px(5.0))
                         .bg(rgba(if tokens.dark { 0xFFFFFF12 } else { 0x0F172A0E }))
