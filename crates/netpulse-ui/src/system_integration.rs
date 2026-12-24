@@ -194,10 +194,12 @@ pub fn resolve_main_backdrop(
 ) -> BackdropKind {
     let t = (transparency.min(100) as f32) / 100.0;
     // Safe contrast-preserving real-time Gaussian Acrylic alpha:
-    // 0% -> 242 (~95% near-solid), 60% -> 188 (~74% smoked obsidian/frost),
-    // 100% -> 152 (~60% high-trans glass — vivid blur over desktop while guaranteeing
-    // >= 6:1 text readability even when placed directly over a pure white/black window!).
-    let acrylic_alpha = ((1.0 - t) * 90.0 + 152.0).round().clamp(152.0, 242.0) as u8;
+    // Dark mode: 0% -> 242 (~95% near-solid), 100% -> 152 (~60% smoked obsidian glass).
+    // Light mode: uses a higher anti-glare cool-pearl veil floor (194..244) so high-contrast
+    // dark+bright windows behind the app stay softly diffused without blowing out highlights
+    // or turning dark regions into muddy gray.
+    let dark_acrylic_alpha = ((1.0 - t) * 90.0 + 152.0).round().clamp(152.0, 242.0) as u8;
+    let light_acrylic_alpha = ((1.0 - t) * 50.0 + 194.0).round().clamp(194.0, 244.0) as u8;
     match mode {
         WindowBackdropMode::Auto => {
             if dark {
@@ -205,7 +207,7 @@ pub fn resolve_main_backdrop(
                     r: 0x0A,
                     g: 0x0E,
                     b: 0x15,
-                    alpha: acrylic_alpha,
+                    alpha: dark_acrylic_alpha,
                 }
             } else {
                 BackdropKind::MicaAlt
@@ -218,34 +220,36 @@ pub fn resolve_main_backdrop(
                     r: 0x0A,
                     g: 0x0E,
                     b: 0x15,
-                    alpha: acrylic_alpha,
+                    alpha: dark_acrylic_alpha,
                 }
             } else {
                 BackdropKind::CustomAcrylic {
-                    r: 0xF4,
-                    g: 0xF7,
-                    b: 0xFC,
-                    alpha: acrylic_alpha,
+                    r: 0xEF,
+                    g: 0xF3,
+                    b: 0xF8,
+                    alpha: light_acrylic_alpha,
                 }
             }
         }
         WindowBackdropMode::LiquidGlass => {
-            // Lower-tint, crystal-clear optical glass backdrop (paired with specular rim + inset
-            // thickness shadows in DesignTokens so cards pop cleanly even over white backgrounds).
-            let liquid_alpha = ((1.0 - t) * 95.0 + 108.0).round().clamp(108.0, 215.0) as u8;
+            // Optical glass backdrop: dark mode stays crystal-clear obsidian; light mode uses
+            // a luminous anti-glare frost floor (182..234) paired with specular rims so bright
+            // white/cyan windows behind it never overexpose.
+            let dark_liquid_alpha = ((1.0 - t) * 95.0 + 108.0).round().clamp(108.0, 215.0) as u8;
+            let light_liquid_alpha = ((1.0 - t) * 52.0 + 182.0).round().clamp(182.0, 234.0) as u8;
             if dark {
                 BackdropKind::CustomAcrylic {
                     r: 0x0B,
                     g: 0x10,
                     b: 0x1A,
-                    alpha: liquid_alpha,
+                    alpha: dark_liquid_alpha,
                 }
             } else {
                 BackdropKind::CustomAcrylic {
-                    r: 0xF8,
-                    g: 0xFA,
-                    b: 0xFF,
-                    alpha: ((1.0 - t) * 85.0 + 96.0).round().clamp(96.0, 195.0) as u8,
+                    r: 0xF1,
+                    g: 0xF5,
+                    b: 0xFA,
+                    alpha: light_liquid_alpha,
                 }
             }
         }

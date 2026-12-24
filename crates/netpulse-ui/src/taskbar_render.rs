@@ -1069,59 +1069,82 @@ impl TaskbarPainter {
         let val_ink_h = (v_asc - v_lead).max(value_px * 0.72);
         let net_ink_h = (nv_asc - nv_lead).max(net_px * 0.72);
 
-        // Unified 46px-baseline vertical optical band (strictly identical for ALL modules & ALL 10 themes!)
-        let band_h = (35.0 * scale).min((height as f32) - 6.0 * scale);
-        let top_ink_y = (((height as f32) - band_h) * 0.5).max(3.0 * scale);
-        let bot_ink_y = top_ink_y + band_h;
-
         let graphic_h = (5.8 * scale).max(4.5);
-        let graphic_top = bot_ink_y - graphic_h;
         let graphic_w_px = plan.status_graphic_width_dip * scale;
 
-        // Shared TOP title Y: Latin sits at top_ink_y; CJK centers optically inside the Latin cap band
-        let title_y_lat = top_ink_y - t_lead_lat;
-        let title_y_cjk = (top_ink_y + (lat_cap_h - cjk_ink_h) * 0.5) - t_lead_cjk;
-
-        // Shared MIDDLE value axis (used identically by CPU, RAM, GPU, Temp AND TodayTraffic!)
-        let hw_mid_center = ((top_ink_y + lat_cap_h) + graphic_top) * 0.5;
-        let hw_val_y = (hw_mid_center - val_ink_h * 0.5) - v_lead;
-        let hw_unit_y = hw_val_y + (v_asc - u_asc);
-
         let gap_px = plan.gap_dip * scale;
-        let mut hit_ranges: Vec<(i32, i32)> = Vec::new();
+        let mut hit_rects: Vec<(i32, i32, i32, i32)> = Vec::new();
 
         for (slot_idx, slot) in plan.slots.iter().enumerate() {
             let sx = slot.x_dip * scale;
+            let sy = slot.y_dip * scale;
             let sw = slot.width_dip * scale;
+            let sh = slot.height_dip * scale;
+
+            // Per-slot unified optical band (horizontal: identical single row; vertical: stacked rows!)
+            let band_h = (35.0 * scale).min((sh - 4.0 * scale).max(26.0 * scale));
+            let top_ink_y = sy + ((sh - band_h) * 0.5).max(2.0 * scale);
+            let bot_ink_y = top_ink_y + band_h;
+            let graphic_top = bot_ink_y - graphic_h;
+
+            // Shared TOP title Y: Latin sits at top_ink_y; CJK centers optically inside the Latin cap band
+            let title_y_lat = top_ink_y - t_lead_lat;
+            let title_y_cjk = (top_ink_y + (lat_cap_h - cjk_ink_h) * 0.5) - t_lead_cjk;
+
+            // Shared MIDDLE value axis (used identically by CPU, RAM, GPU, Temp AND TodayTraffic!)
+            let hw_mid_center = ((top_ink_y + lat_cap_h) + graphic_top) * 0.5;
+            let hw_val_y = (hw_mid_center - val_ink_h * 0.5) - v_lead;
+            let hw_unit_y = hw_val_y + (v_asc - u_asc);
 
             if slot.interactive_flyout {
-                hit_ranges.push((
+                hit_rects.push((
                     (sx.floor() as i32).max(0),
+                    (sy.floor() as i32).max(0),
                     ((sx + sw).ceil() as i32).min(width),
+                    ((sy + sh).ceil() as i32).min(height),
                 ));
             }
 
-            // Optional low-contrast hairline vertical divider between adjacent modules
+            // Optional low-contrast hairline divider between adjacent modules
+            // (vertical hairline in horizontal taskbar; horizontal hairline in vertical taskbar)
             if plan.show_dividers
                 && slot_idx > 0
                 && !matches!(plan.style, TaskbarStyle::SoftCapsule | TaskbarStyle::LiquidGlass)
             {
-                let div_x = sx - gap_px * 0.5;
-                let div_w = (1.0 * scale).max(1.0);
-                fill_rounded_rect(
-                    &mut self.pixels,
-                    width,
-                    height,
-                    [
-                        div_x - div_w * 0.5,
-                        top_ink_y + 2.0 * scale,
-                        div_x + div_w * 0.5,
-                        bot_ink_y - 2.0 * scale,
-                    ],
-                    div_w * 0.5,
-                    track_rgb,
-                    divider_alpha,
-                );
+                let div_t = (1.0 * scale).max(1.0);
+                if plan.is_vertical {
+                    let div_y = sy - gap_px * 0.5;
+                    fill_rounded_rect(
+                        &mut self.pixels,
+                        width,
+                        height,
+                        [
+                            sx + 6.0 * scale,
+                            div_y - div_t * 0.5,
+                            sx + sw - 6.0 * scale,
+                            div_y + div_t * 0.5,
+                        ],
+                        div_t * 0.5,
+                        track_rgb,
+                        divider_alpha,
+                    );
+                } else {
+                    let div_x = sx - gap_px * 0.5;
+                    fill_rounded_rect(
+                        &mut self.pixels,
+                        width,
+                        height,
+                        [
+                            div_x - div_t * 0.5,
+                            top_ink_y + 2.0 * scale,
+                            div_x + div_t * 0.5,
+                            bot_ink_y - 2.0 * scale,
+                        ],
+                        div_t * 0.5,
+                        track_rgb,
+                        divider_alpha,
+                    );
+                }
             }
 
             // Theme 8 (SoftCapsule) & Theme 11 (LiquidGlass): uniform pill backdrop with ZERO shift
@@ -1590,9 +1613,13 @@ impl TaskbarPainter {
             let g = (p[1].clamp(0.0, 1.0) * 255.0).round() as u8;
             let r = (p[0].clamp(0.0, 1.0) * 255.0).round() as u8;
             let mut a = (p[3].clamp(0.0, 1.0) * 255.0).round() as u8;
-            if a == 0 && !hit_ranges.is_empty() {
+            if a == 0 && !hit_rects.is_empty() {
                 let px_x = (i as i32) % width;
-                if hit_ranges.iter().any(|&(x0, x1)| px_x >= x0 && px_x < x1) {
+                let px_y = (i as i32) / width;
+                if hit_rects
+                    .iter()
+                    .any(|&(x0, y0, x1, y1)| px_x >= x0 && px_x < x1 && px_y >= y0 && px_y < y1)
+                {
                     a = 1;
                 }
             }

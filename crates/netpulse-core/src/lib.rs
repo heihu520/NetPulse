@@ -25,7 +25,8 @@ pub use settings::{
 pub use smooth::SmoothValue;
 pub use taskbar_model::{
     TaskbarLayoutPlan, TaskbarSlot, TaskbarSlotContent, TaskbarTelemetry, build_taskbar_layout,
-    compact_speed_unit, format_bytes_parts, format_taskbar_speed, log_speed_ratio,
+    build_vertical_taskbar_layout, compact_speed_unit, format_bytes_parts, format_taskbar_speed,
+    log_speed_ratio,
 };
 pub use thresholds::{AlertLevel, MetricThreshold, ThresholdSettings, ThresholdTracker};
 
@@ -253,6 +254,51 @@ mod tests {
         let compact = build_taskbar_layout(&settings, &data, true, 46.0);
         assert_eq!(compact.slots.len(), 5);
         assert!(compact.total_width_dip < full.total_width_dip - 40.0);
+    }
+
+    #[test]
+    fn vertical_taskbar_layout_stacks_top_to_bottom_without_clipping() {
+        let settings = NetPulseSettings::default();
+        let data = TaskbarTelemetry {
+            today_total_bytes: 8_500_000_000,
+            cpu_usage: Some(36.0),
+            cpu_temp_c: Some(58.0),
+            memory_usage: Some(64.0),
+            gpu_usage: Some(18.0),
+            upload_bps: 256_000,
+            download_bps: 4_200_000,
+            upload_ratio: 0.35,
+            download_ratio: 0.65,
+            ..Default::default()
+        };
+
+        // Standard Windows vertical taskbar width (~62 DIP), tall height (~900 DIP)
+        let vplan = build_vertical_taskbar_layout(&settings, &data, true, 62.0, 900.0);
+        assert!(vplan.is_vertical);
+        assert_eq!(vplan.total_width_dip, 62.0);
+        assert_eq!(vplan.slots.len(), 6);
+        assert!(vplan.height_dip <= 900.0);
+
+        // Slots stack strictly top-to-bottom and never exceed taskbar width
+        let mut prev_bottom = 0.0f32;
+        for slot in &vplan.slots {
+            assert!(slot.x_dip >= 0.0);
+            assert!(slot.x_dip + slot.width_dip <= vplan.total_width_dip + 0.01);
+            assert!(slot.y_dip >= prev_bottom);
+            prev_bottom = slot.y_dip + slot.height_dip;
+        }
+
+        // Narrow vertical bar auto-enables compact speed units so numbers never truncate
+        if let TaskbarSlotContent::Network { compact_units, .. } = &vplan.slots[0].content {
+            assert!(*compact_units);
+        } else {
+            panic!("expected network slot first");
+        }
+
+        // Short screen height gracefully compresses/clamps without overflowing max_height_dip
+        let short = build_vertical_taskbar_layout(&settings, &data, true, 62.0, 220.0);
+        assert!(short.height_dip <= 220.5);
+        assert!(!short.slots.is_empty());
     }
 
     #[test]

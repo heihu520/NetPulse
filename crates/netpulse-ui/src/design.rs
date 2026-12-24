@@ -318,9 +318,20 @@ impl DesignTokens {
                 heatmap_intensity: s.history.heatmap_intensity.clamp(20, 100),
             }
         } else {
+            // Anti-glare Light Mode frosted glass tokens:
+            // Adds a subtle cool-pearl diffusion wash over real-time Acrylic/LiquidGlass so
+            // high-contrast dark+bright windows behind NetPulse never blow out to blinding white
+            // or drag muted captions into muddy gray.
             let page_bg_rgba = if !backdrop_active {
                 0xF3F5F8FF
-            } else if uses_custom_acrylic || t >= 0.5 {
+            } else if uses_custom_acrylic {
+                let veil = if liquid_glass {
+                    (0.24 - 0.14 * t).clamp(0.10, 0.24)
+                } else {
+                    (0.30 - 0.16 * t).clamp(0.14, 0.30)
+                };
+                with_alpha(0xF1F4F9, veil)
+            } else if t >= 0.5 {
                 0x00000000
             } else {
                 with_alpha(0xF3F5F8, ((0.5 - t) / 0.5) * 0.90)
@@ -328,26 +339,31 @@ impl DesignTokens {
             let bar_bg_rgba = if !backdrop_active {
                 0xECEFEFFF
             } else if uses_custom_acrylic {
-                with_alpha(0xFFFFFF, (0.62 - 0.34 * t).clamp(0.28, 0.62))
+                with_alpha(0xF6F8FC, (0.74 - 0.26 * t).clamp(0.48, 0.74))
             } else if t >= 0.5 {
                 with_alpha(0xFFFFFF, 0.18 - ((t - 0.5) / 0.5) * 0.13)
             } else {
                 with_alpha(0xFFFFFF, 0.18 + ((0.5 - t) / 0.5) * 0.72)
             };
             let card_alpha = if liquid_glass {
-                (0.76 - 0.28 * t).clamp(0.48, 0.76)
+                (0.84 - 0.20 * t).clamp(0.64, 0.84)
             } else if uses_custom_acrylic {
-                (0.86 - 0.52 * t).clamp(0.34, 0.86)
+                (0.88 - 0.28 * t).clamp(0.60, 0.88)
             } else {
                 (0.96 - 0.80 * t).clamp(0.16, 0.96)
             };
             let card_bg_rgba = if !backdrop_active {
                 0xFFFFFFFF
+            } else if uses_custom_acrylic {
+                // Soft alabaster tint avoids harsh #FFFFFF clipping over bright blurred windows
+                with_alpha(0xF9FBFE, card_alpha)
             } else {
                 with_alpha(0xFFFFFF, card_alpha)
             };
             let surface_subtle_rgba = if !backdrop_active {
                 0xEDF2F7FF
+            } else if uses_custom_acrylic {
+                with_alpha(0xF3F6FB, (card_alpha + 0.08).clamp(0.68, 0.94))
             } else {
                 with_alpha(0xFFFFFF, (card_alpha + 0.10).clamp(0.24, 0.96))
             };
@@ -364,13 +380,13 @@ impl DesignTokens {
                 card_bg_rgba,
                 surface_subtle_rgba,
                 popup_surface_rgba,
-                nav_active_bg_rgba: if liquid_glass { 0x0596691E } else { 0x05966916 },
-                hover_bg_rgba: if liquid_glass { 0xFFFFFF55 } else { 0x0000000A },
-                border_subtle_rgba: if liquid_glass { 0xFFFFFFCC } else { 0x00000011 },
-                seg_bg_rgba: if liquid_glass { 0xFFFFFF5C } else { 0x0000000B },
-                text_primary: 0x16181F,
-                text_secondary: if liquid_glass { 0x3D4352 } else { 0x5B5F6D },
-                text_muted: if liquid_glass { 0x646B7A } else { 0x8E92A0 },
+                nav_active_bg_rgba: if liquid_glass { 0x05966920 } else { 0x05966916 },
+                hover_bg_rgba: if liquid_glass { 0x0F172A0E } else { 0x0000000A },
+                border_subtle_rgba: if liquid_glass { 0x0F172A1C } else { 0x0F172A15 },
+                seg_bg_rgba: if liquid_glass { 0x0F172A0F } else { 0x0000000B },
+                text_primary: 0x111827,
+                text_secondary: 0x334155,
+                text_muted: 0x475569,
                 accent: 0x059669,               // vibrant Fluent emerald (matches brand identity)
                 danger: 0xDC2626,
                 cpu: p.cpu,
@@ -630,9 +646,9 @@ pub fn liquid_glass_shadows(dark: bool, capsule: bool) -> Vec<BoxShadow> {
     let outer_blur = if capsule { 14.0 } else { 22.0 };
     let inner_blur = if capsule { 5.0 } else { 8.0 };
     vec![
-        // 1. Specular upper rim reflection
+        // 1. Specular upper rim reflection (tamed in light mode to avoid white highlight blowout)
         BoxShadow {
-            color: hsla(0.0, 0.0, 1.0, if dark { 0.24 } else { 0.88 }),
+            color: hsla(0.0, 0.0, 1.0, if dark { 0.24 } else { 0.68 }),
             offset: point(px(0.0), px(1.0)),
             blur_radius: px(1.2),
             spread_radius: px(0.0),

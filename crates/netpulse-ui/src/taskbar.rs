@@ -16,7 +16,10 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use netpulse_core::{FlyoutTrigger, TaskbarAnchor, TouchGuardMode, build_taskbar_layout};
+use netpulse_core::{
+    FlyoutTrigger, TaskbarAnchor, TouchGuardMode, build_taskbar_layout,
+    build_vertical_taskbar_layout,
+};
 use windows::Win32::Foundation::{
     COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
@@ -51,9 +54,11 @@ struct TaskbarState {
     last_frame: Instant,
     last_size: (i32, i32),
     last_pos: (i32, i32),
-    /// Physical pixel X ranges `[left, right]` of interactive flyout slots (Network / TodayTraffic)
+    /// Physical pixel 2D rects `(x0, y0, x1, y1)` of interactive flyout slots (Network / TodayTraffic)
     /// for SmartGuard hit-testing and 100% reliable double-click / single-click flyout triggers.
-    interactive_ranges_px: Vec<(i32, i32)>,
+    interactive_rects_px: Vec<(i32, i32, i32, i32)>,
+    /// True when the Windows taskbar is docked vertically on the left or right edge.
+    is_vertical: bool,
     /// Self-managed double-click detector (never misses even if Explorer drops WM_LBUTTONDBLCLK).
     last_click: Option<(Instant, i32, i32)>,
     /// Dedup timer so WM_LBUTTONDOWN #2 + WM_LBUTTONDBLCLK never double-fire.
@@ -67,6 +72,7 @@ struct TaskbarState {
     last_shell_probe: Instant,
     dragging: bool,
     drag_start_x: i32,
+    drag_start_y: i32,
     drag_start_offset_dip: i32,
     taskbar_created_msg: u32,
 }
@@ -130,7 +136,8 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayCommand
         last_frame: Instant::now(),
         last_size: (0, 0),
         last_pos: (0, 0),
-        interactive_ranges_px: Vec::new(),
+        interactive_rects_px: Vec::new(),
+        is_vertical: false,
         last_click: None,
         last_flyout_fire: None,
         last_refresh_hz: 120,
@@ -142,6 +149,7 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayCommand
         last_shell_probe: Instant::now() - Duration::from_secs(5),
         dragging: false,
         drag_start_x: 0,
+        drag_start_y: 0,
         drag_start_offset_dip: 0,
         taskbar_created_msg,
     });
@@ -310,14 +318,14 @@ unsafe extern "system" fn wnd_proc(
                 TouchGuardMode::FreeInteract => LRESULT(HTCLIENT as isize),
                 TouchGuardMode::SmartGuard => {
                     let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let screen_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                     let mut wr = RECT::default();
                     if GetWindowRect(hwnd, &mut wr).is_ok() {
                         let local_x = screen_x - wr.left;
-                        if state
-                            .interactive_ranges_px
-                            .iter()
-                            .any(|&(x0, x1)| local_x >= x0 && local_x <= x1)
-                        {
+                        let local_y = screen_y - wr.top;
+                        if state.interactive_rects_px.iter().any(|&(x0, y0, x1, y1)| {
+                            local_x >= x0 && local_x <= x1 && local_y >= y0 && local_y <= y1
+                        }) {
                             return LRESULT(HTCLIENT as isize);
                         }
                     }
@@ -329,7 +337,8 @@ unsafe extern "system" fn wnd_proc(
             let tb = state.runtime.settings_snapshot().taskbar.clone();
             if tb.touch_guard != TouchGuardMode::FullPassthrough {
                 let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
-                fire_flyout_if_hit(state, hwnd, local_x);
+                let local_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                fire_flyout_if_hit(state, hwnd, local_x, local_y);
             }
             LRESULT(0)
         }
@@ -339,14 +348,13 @@ unsafe extern "system" fn wnd_proc(
             let local_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
 
             if tb.touch_guard != TouchGuardMode::FullPassthrough {
-                let in_flyout_slot = state
-                    .interactive_ranges_px
-                    .iter()
-                    .any(|&(x0, x1)| local_x >= x0 && local_x <= x1);
+                let in_flyout_slot = state.interactive_rects_px.iter().any(|&(x0, y0, x1, y1)| {
+                    local_x >= x0 && local_x <= x1 && local_y >= y0 && local_y <= y1
+                });
                 if in_flyout_slot {
                     match tb.flyout_trigger {
                         FlyoutTrigger::SingleClick => {
-                            fire_flyout_if_hit(state, hwnd, local_x);
+                            fire_flyout_if_hit(state, hwnd, local_x, local_y);
                         }
                         FlyoutTrigger::DoubleClick => {
                             let now = Instant::now();
@@ -357,7 +365,7 @@ unsafe extern "system" fn wnd_proc(
                             });
                             if is_dbl {
                                 state.last_click = None;
-                                fire_flyout_if_hit(state, hwnd, local_x);
+                                fire_flyout_if_hit(state, hwnd, local_x, local_y);
                             } else {
                                 state.last_click = Some((now, local_x, local_y));
                             }
@@ -371,6 +379,7 @@ unsafe extern "system" fn wnd_proc(
                 let _ = GetCursorPos(&mut pt);
                 state.dragging = true;
                 state.drag_start_x = pt.x;
+                state.drag_start_y = pt.y;
                 state.drag_start_offset_dip = tb.offset_x_dip;
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
             }
@@ -382,7 +391,12 @@ unsafe extern "system" fn wnd_proc(
                 let _ = GetCursorPos(&mut pt);
                 let dpi = GetDpiForWindow(state.parent_tray).max(96) as f32;
                 let scale = dpi / 96.0;
-                let delta_dip = ((pt.x - state.drag_start_x) as f32 / scale).round() as i32;
+                let delta_px = if state.is_vertical {
+                    pt.y - state.drag_start_y
+                } else {
+                    pt.x - state.drag_start_x
+                };
+                let delta_dip = (delta_px as f32 / scale).round() as i32;
                 let new_offset = state.drag_start_offset_dip + delta_dip;
                 state.runtime.update_settings(|s| {
                     s.taskbar.offset_x_dip = new_offset;
@@ -404,23 +418,35 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-unsafe fn fire_flyout_if_hit(state: &mut TaskbarState, hwnd: HWND, local_x: i32) {
+unsafe fn fire_flyout_if_hit(state: &mut TaskbarState, hwnd: HWND, local_x: i32, local_y: i32) {
     if state
         .last_flyout_fire
         .is_some_and(|t| t.elapsed() < Duration::from_millis(280))
     {
         return;
     }
-    if let Some(&(x0, x1)) = state
-        .interactive_ranges_px
+    if let Some(&(x0, y0, x1, y1)) = state
+        .interactive_rects_px
         .iter()
-        .find(|&&(a, b)| local_x >= a && local_x <= b)
+        .find(|&&(ax, ay, bx, by)| local_x >= ax && local_x <= bx && local_y >= ay && local_y <= by)
     {
         let mut wr = RECT::default();
         if GetWindowRect(hwnd, &mut wr).is_ok() {
             state.last_flyout_fire = Some(Instant::now());
-            let anchor_x = wr.left + (x0 + x1) / 2;
-            let anchor_y = wr.top;
+            let (anchor_x, anchor_y) = if state.is_vertical {
+                let mut tray_rect = RECT::default();
+                let is_left_edge = GetWindowRect(state.parent_tray, &mut tray_rect).is_ok()
+                    && tray_rect.left < 100;
+                let ax = if is_left_edge {
+                    wr.right + 160
+                } else {
+                    (wr.left - 160).max(0)
+                };
+                let ay = wr.top + (y0 + y1) / 2;
+                (ax, ay)
+            } else {
+                (wr.left + (x0 + x1) / 2, wr.top)
+            };
             let _ = state.tray_tx.send(TrayCommand::ToggleTrafficFlyout {
                 anchor_x,
                 anchor_y,
@@ -433,14 +459,15 @@ unsafe fn should_hide_widget(settings: &netpulse_core::NetPulseSettings, tray_re
     if !settings.taskbar.enabled {
         return true;
     }
-    // Taskbar auto-hide adaptation: hide if taskbar is collapsed to edge
+    // Taskbar auto-hide adaptation: hide if taskbar is collapsed to edge (horizontal or vertical)
     if settings.taskbar.adapt_auto_hide {
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             ..Default::default()
         };
         let state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
-        if (state & ABS_AUTOHIDE as usize) != 0 && (tray_rect.bottom - tray_rect.top) < 16 {
+        let min_dim = (tray_rect.bottom - tray_rect.top).min(tray_rect.right - tray_rect.left);
+        if (state & ABS_AUTOHIDE as usize) != 0 && min_dim < 16 {
             return true;
         }
     }
@@ -495,24 +522,35 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
     let scale = dpi / 96.0;
     let tray_w = (tray_rect.right - tray_rect.left).max(1);
     let tray_h = (tray_rect.bottom - tray_rect.top).max(1);
+    let is_vertical = tray_h > tray_w;
+    state.is_vertical = is_vertical;
+    let bar_width_dip = tray_w as f32 / scale;
     let bar_height_dip = tray_h as f32 / scale;
 
     let live = state.runtime.live_snapshot().to_taskbar_telemetry();
     let is_dark = state.cached_dark;
-    let plan = build_taskbar_layout(&settings, &live, is_dark, bar_height_dip);
+    let plan = if is_vertical {
+        // Reserve room for Start/pinned icons + TrayNotifyWnd clock on vertical taskbars
+        let max_vert_h_dip = (bar_height_dip - 180.0).max(180.0);
+        build_vertical_taskbar_layout(&settings, &live, is_dark, bar_width_dip, max_vert_h_dip)
+    } else {
+        build_taskbar_layout(&settings, &live, is_dark, bar_height_dip)
+    };
 
-    // Record all interactive flyout slots (Network + TodayTraffic) for hit-testing
-    state.interactive_ranges_px.clear();
+    // Record all interactive flyout slots (Network + TodayTraffic) for 2D hit-testing
+    state.interactive_rects_px.clear();
     for s in &plan.slots {
         if s.interactive_flyout {
-            state.interactive_ranges_px.push((
+            state.interactive_rects_px.push((
                 (s.x_dip * scale).floor() as i32,
+                (s.y_dip * scale).floor() as i32,
                 ((s.x_dip + s.width_dip) * scale).ceil() as i32,
+                ((s.y_dip + s.height_dip) * scale).ceil() as i32,
             ));
         }
     }
 
-    if plan.total_width_dip <= 1.0 {
+    if plan.total_width_dip <= 1.0 || plan.height_dip <= 1.0 {
         let _ = ShowWindow(state.hwnd, SW_HIDE);
         return;
     }
@@ -531,23 +569,45 @@ unsafe fn update_and_paint(state: &mut TaskbarState) {
         is_dark,
     );
 
-    // Position left of the system tray notification area (`TrayNotifyWnd`)
     let notify_hwnd = FindWindowExW(Some(state.parent_tray), None, w!("TrayNotifyWnd"), PCWSTR::null())
         .unwrap_or_default();
     let offset_px = (settings.taskbar.offset_x_dip as f32 * scale).round() as i32;
-    let x_pos = match settings.taskbar.anchor {
-        TaskbarAnchor::TrayLeft => {
-            let mut notify_rect = RECT::default();
-            if !notify_hwnd.0.is_null() && GetWindowRect(notify_hwnd, &mut notify_rect).is_ok() {
-                let notify_left_local = notify_rect.left - tray_rect.left;
-                (notify_left_local - phys_w - (8.0 * scale) as i32 + offset_px).max(4)
-            } else {
-                (tray_w - phys_w - (140.0 * scale) as i32 + offset_px).max(4)
+
+    let (x_pos, y_pos) = if is_vertical {
+        // Horizontally centered inside the vertical taskbar; stacked cleanly above TrayNotifyWnd
+        // (TrayLeft) or below Start area (StartLeft) so nothing overlaps system controls.
+        let x = ((tray_w - phys_w) / 2).max(0);
+        let max_y = (tray_h - phys_h).max(4);
+        let y = match settings.taskbar.anchor {
+            TaskbarAnchor::TrayLeft => {
+                let mut notify_rect = RECT::default();
+                if !notify_hwnd.0.is_null() && GetWindowRect(notify_hwnd, &mut notify_rect).is_ok() {
+                    let notify_top_local = notify_rect.top - tray_rect.top;
+                    (notify_top_local - phys_h - (8.0 * scale) as i32 + offset_px).clamp(4, max_y)
+                } else {
+                    (tray_h - phys_h - (160.0 * scale) as i32 + offset_px).clamp(4, max_y)
+                }
             }
-        }
-        TaskbarAnchor::StartLeft => ((6.0 * scale) as i32 + offset_px).max(0),
+            TaskbarAnchor::StartLeft => ((56.0 * scale) as i32 + offset_px).clamp(4, max_y),
+        };
+        (x, y)
+    } else {
+        // Position left of the system tray notification area (`TrayNotifyWnd`) or StartLeft
+        let x = match settings.taskbar.anchor {
+            TaskbarAnchor::TrayLeft => {
+                let mut notify_rect = RECT::default();
+                if !notify_hwnd.0.is_null() && GetWindowRect(notify_hwnd, &mut notify_rect).is_ok() {
+                    let notify_left_local = notify_rect.left - tray_rect.left;
+                    (notify_left_local - phys_w - (8.0 * scale) as i32 + offset_px).max(4)
+                } else {
+                    (tray_w - phys_w - (140.0 * scale) as i32 + offset_px).max(4)
+                }
+            }
+            TaskbarAnchor::StartLeft => ((6.0 * scale) as i32 + offset_px).max(0),
+        };
+        let y = ((tray_h - phys_h) / 2).max(0);
+        (x, y)
     };
-    let y_pos = ((tray_h - phys_h) / 2).max(0);
 
     if (phys_w, phys_h) != state.last_size || (x_pos, y_pos) != state.last_pos {
         let _ = SetWindowPos(

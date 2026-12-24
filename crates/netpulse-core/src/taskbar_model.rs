@@ -98,16 +98,19 @@ pub enum TaskbarSlotContent {
 pub struct TaskbarSlot {
     pub kind: TaskbarModuleKind,
     pub x_dip: f32,
+    pub y_dip: f32,
     pub width_dip: f32,
+    pub height_dip: f32,
     /// True if clicking/double-clicking this slot triggers the floating traffic panel.
     pub interactive_flyout: bool,
     pub content: TaskbarSlotContent,
 }
 
-/// Complete horizontal taskbar layout in logical DIPs.
+/// Complete horizontal or vertical taskbar layout in logical DIPs.
 #[derive(Debug, Clone)]
 pub struct TaskbarLayoutPlan {
     pub style: TaskbarStyle,
+    pub is_vertical: bool,
     pub show_dividers: bool,
     pub muted_titles: bool,
     pub colored_numbers: bool,
@@ -268,12 +271,43 @@ pub fn compact_speed_unit(u: &'static str) -> &'static str {
     }
 }
 
-/// Computes the invariant horizontal taskbar layout shared identically by ALL 10 display themes.
+/// Computes the invariant horizontal taskbar layout shared identically by ALL 11 display themes.
 /// Switching between themes NEVER alters module widths, slot coordinates, or total width.
 pub fn build_taskbar_layout(
     settings: &NetPulseSettings,
     data: &TaskbarTelemetry,
     is_dark: bool,
+    bar_height_dip: f32,
+) -> TaskbarLayoutPlan {
+    build_taskbar_layout_inner(settings, data, is_dark, false, 0.0, bar_height_dip)
+}
+
+/// Computes a TrayS-style top-to-bottom stacked layout for vertical Windows taskbars (Left/Right edge).
+/// Fits every enabled module cleanly within `bar_width_dip` without horizontal clipping, and
+/// automatically adapts row height if many modules are enabled on a shorter screen.
+pub fn build_vertical_taskbar_layout(
+    settings: &NetPulseSettings,
+    data: &TaskbarTelemetry,
+    is_dark: bool,
+    bar_width_dip: f32,
+    max_height_dip: f32,
+) -> TaskbarLayoutPlan {
+    build_taskbar_layout_inner(
+        settings,
+        data,
+        is_dark,
+        true,
+        bar_width_dip,
+        max_height_dip,
+    )
+}
+
+fn build_taskbar_layout_inner(
+    settings: &NetPulseSettings,
+    data: &TaskbarTelemetry,
+    is_dark: bool,
+    is_vertical: bool,
+    bar_width_dip: f32,
     bar_height_dip: f32,
 ) -> TaskbarLayoutPlan {
     let palette = if is_dark {
@@ -282,7 +316,12 @@ pub fn build_taskbar_layout(
         &settings.display.light_palette
     };
     let style = settings.display.style;
-    let compact = settings.display.compact_units;
+    let canvas_w_vert = bar_width_dip.clamp(52.0, 120.0);
+    let vert_pad_x = 2.0f32;
+    let vert_slot_w = (canvas_w_vert - vert_pad_x * 2.0).max(48.0);
+    // In narrow vertical taskbars (e.g. default 62 DIP Windows 10/EP vertical bar),
+    // automatically use compact speed/traffic units (`K/s`, `M/s`, `G`) so nothing truncates.
+    let compact = settings.display.compact_units || (is_vertical && vert_slot_w < 68.0);
     let is_mono_biz = style == TaskbarStyle::MonochromeBusiness;
     let mono_accent: u32 = if is_dark { 0xCBD5E1 } else { 0x334155 };
 
@@ -290,15 +329,23 @@ pub fn build_taskbar_layout(
     // Sized cleanly for worst-case 4-char numbers + widest unit ("99.9 MB/s", "9.99 TB", "100%"):
     // Default 6 modules: 64 + 56 + 44*4 + 5*7 + 12 = 343 DIP (zero truncation at any magnitude).
     let hw_width = settings.display.module_width_dip.clamp(38.0, 60.0);
-    let graphic_w = settings
-        .display
-        .hw_bar_width_dip
-        .clamp(30.0, 42.0)
-        .min(hw_width - 4.0)
-        .max(28.0);
+    let graphic_w = if is_vertical {
+        (vert_slot_w - 10.0).clamp(28.0, 48.0)
+    } else {
+        settings
+            .display
+            .hw_bar_width_dip
+            .clamp(30.0, 42.0)
+            .min(hw_width - 4.0)
+            .max(28.0)
+    };
     let today_width = if compact { 50.0 } else { 56.0 };
     let net_width = if compact { 58.0 } else { 64.0 };
-    let gap = settings.display.module_gap_dip.clamp(3.0, 14.0);
+    let gap = if is_vertical {
+        settings.display.module_gap_dip.clamp(3.0, 10.0)
+    } else {
+        settings.display.module_gap_dip.clamp(3.0, 14.0)
+    };
     let pad_x = 6.0f32;
     let hide_na = settings.monitoring.hide_unavailable_sensors;
 
@@ -318,8 +365,7 @@ pub fn build_taskbar_layout(
         data.history.get(&k).cloned().unwrap_or_default()
     };
 
-    let mut slots = Vec::new();
-    let mut cursor_x = pad_x;
+    let mut raw_items: Vec<(TaskbarModuleKind, f32, bool, TaskbarSlotContent)> = Vec::new();
 
     for item in &settings.display.modules {
         if !item.enabled {
@@ -456,18 +502,86 @@ pub fn build_taskbar_layout(
         };
 
         if let Some((w, interactive, content)) = built {
-            if !slots.is_empty() {
-                cursor_x += gap;
+            raw_items.push((item.kind, w, interactive, content));
+        }
+    }
+
+    if is_vertical {
+        let pad_y = 6.0f32;
+        let max_h = bar_height_dip.max(120.0);
+        let n = raw_items.len();
+        // Default 42 DIP per stacked row (35px optical band + crisp padding); gently compress to
+        // 36 DIP if all 9 modules are enabled on a short screen so every metric stays visible.
+        let mut row_h = 42.0f32;
+        let mut eff_gap = gap;
+        if n > 0 {
+            let needed = pad_y * 2.0 + n as f32 * row_h + (n.saturating_sub(1) as f32) * eff_gap;
+            if needed > max_h {
+                eff_gap = eff_gap.min(4.0);
+                let avail_per_row =
+                    (max_h - pad_y * 2.0 - (n.saturating_sub(1) as f32) * eff_gap) / n as f32;
+                row_h = avail_per_row.clamp(36.0, 42.0);
+            }
+        }
+
+        let mut slots = Vec::with_capacity(n);
+        let mut cursor_y = pad_y;
+        for (kind, _w, interactive, content) in raw_items {
+            let next_bottom = cursor_y + row_h + pad_y;
+            if !slots.is_empty() && next_bottom > max_h + 1.0 {
+                break;
             }
             slots.push(TaskbarSlot {
-                kind: item.kind,
-                x_dip: cursor_x,
-                width_dip: w,
+                kind,
+                x_dip: vert_pad_x,
+                y_dip: cursor_y,
+                width_dip: vert_slot_w,
+                height_dip: row_h,
                 interactive_flyout: interactive,
                 content,
             });
-            cursor_x += w;
+            cursor_y += row_h + eff_gap;
         }
+
+        let total_height = if slots.is_empty() {
+            0.0
+        } else {
+            (cursor_y - eff_gap) + pad_y
+        };
+        let total_width = if slots.is_empty() { 0.0 } else { canvas_w_vert };
+
+        return TaskbarLayoutPlan {
+            style,
+            is_vertical: true,
+            show_dividers: settings.display.show_dividers,
+            muted_titles: settings.display.muted_titles,
+            colored_numbers: settings.display.colored_numbers,
+            total_width_dip: total_width,
+            height_dip: total_height,
+            gap_dip: eff_gap,
+            progress_height_dip: settings.display.progress_height_dip.clamp(2.0, 3.0),
+            status_graphic_width_dip: graphic_w,
+            slots,
+        };
+    }
+
+    let horiz_height = bar_height_dip.clamp(36.0, 64.0);
+    let mut slots = Vec::with_capacity(raw_items.len());
+    let mut cursor_x = pad_x;
+    for (kind, w, interactive, content) in raw_items {
+        if !slots.is_empty() {
+            cursor_x += gap;
+        }
+        slots.push(TaskbarSlot {
+            kind,
+            x_dip: cursor_x,
+            y_dip: 0.0,
+            width_dip: w,
+            height_dip: horiz_height,
+            interactive_flyout: interactive,
+            content,
+        });
+        cursor_x += w;
     }
 
     let total_width = if slots.is_empty() {
@@ -478,11 +592,12 @@ pub fn build_taskbar_layout(
 
     TaskbarLayoutPlan {
         style,
+        is_vertical: false,
         show_dividers: settings.display.show_dividers,
         muted_titles: settings.display.muted_titles,
         colored_numbers: settings.display.colored_numbers,
         total_width_dip: total_width,
-        height_dip: bar_height_dip.clamp(36.0, 64.0),
+        height_dip: horiz_height,
         gap_dip: gap,
         progress_height_dip: settings.display.progress_height_dip.clamp(2.0, 3.0),
         status_graphic_width_dip: graphic_w,
