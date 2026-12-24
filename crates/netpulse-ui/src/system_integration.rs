@@ -183,59 +183,27 @@ pub enum BackdropKind {
     /// that stays airy and colorful even when placed over pure white windows.
     MicaAlt,
     /// Native Windows 11 22H2+ Host Backdrop Acrylic (`DWMSBT_TRANSIENTWINDOW`) with built-in
-    /// Luminosity Blend tone-mapping — compresses highlights & shadows so Light Mode Gaussian
-    /// blur never blows out to blinding white or turns muddy gray.
+    /// Luminosity Blend tone-mapping — compresses highlights & shadows so BOTH Dark and Light
+    /// Gaussian blur never wash out to milky gray or blow out to blinding white over bright windows.
     NativeAcrylic,
-    /// True variable-alpha real-time Gaussian Acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`) for
-    /// Dark Mode smoked obsidian glass with full 0%..100% transparency control.
-    CustomAcrylic { r: u8, g: u8, b: u8, alpha: u8 },
 }
 
 pub fn resolve_main_backdrop(
     mode: WindowBackdropMode,
     dark: bool,
-    transparency: u8,
+    _transparency: u8,
 ) -> BackdropKind {
-    let t = (transparency.min(100) as f32) / 100.0;
-    let dark_acrylic_alpha = ((1.0 - t) * 90.0 + 152.0).round().clamp(152.0, 242.0) as u8;
     match mode {
         WindowBackdropMode::Auto => {
             if dark {
-                BackdropKind::CustomAcrylic {
-                    r: 0x0A,
-                    g: 0x0E,
-                    b: 0x15,
-                    alpha: dark_acrylic_alpha,
-                }
+                BackdropKind::NativeAcrylic
             } else {
                 BackdropKind::MicaAlt
             }
         }
         WindowBackdropMode::MicaAlt => BackdropKind::MicaAlt,
-        WindowBackdropMode::Acrylic => {
-            if dark {
-                BackdropKind::CustomAcrylic {
-                    r: 0x0A,
-                    g: 0x0E,
-                    b: 0x15,
-                    alpha: dark_acrylic_alpha,
-                }
-            } else {
-                BackdropKind::NativeAcrylic
-            }
-        }
-        WindowBackdropMode::LiquidGlass => {
-            let dark_liquid_alpha = ((1.0 - t) * 95.0 + 108.0).round().clamp(108.0, 215.0) as u8;
-            if dark {
-                BackdropKind::CustomAcrylic {
-                    r: 0x0B,
-                    g: 0x10,
-                    b: 0x1A,
-                    alpha: dark_liquid_alpha,
-                }
-            } else {
-                BackdropKind::NativeAcrylic
-            }
+        WindowBackdropMode::Acrylic | WindowBackdropMode::LiquidGlass => {
+            BackdropKind::NativeAcrylic
         }
         WindowBackdropMode::Solid => BackdropKind::None,
     }
@@ -321,34 +289,18 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, kind: BackdropKind) {
         // DWMWA_SYSTEMBACKDROP_TYPE paints full-window Mica/Acrylic natively, and extending the
         // non-client frame causes Windows DWM to double-draw its own ─ □ × caption glyphs on top
         // of our custom WindowControlArea icons.
-        match kind {
-            BackdropKind::CustomAcrylic { r, g, b, alpha } => {
-                let none: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    (&none as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
-                );
-                set_window_composition_accent(hwnd, 4, r, g, b, alpha);
-            }
-            BackdropKind::None | BackdropKind::MicaAlt | BackdropKind::NativeAcrylic => {
-                set_window_composition_accent(hwnd, 0, 0, 0, 0, 0);
-                let backdrop: DWM_SYSTEMBACKDROP_TYPE = match kind {
-                    BackdropKind::None => DWMSBT_NONE,
-                    BackdropKind::MicaAlt => DWMSBT_TABBEDWINDOW,
-                    BackdropKind::NativeAcrylic | BackdropKind::CustomAcrylic { .. } => {
-                        DWMSBT_TRANSIENTWINDOW
-                    }
-                };
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
-                    std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
-                );
-            }
-        }
+        set_window_composition_accent(hwnd, 0, 0, 0, 0, 0);
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = match kind {
+            BackdropKind::None => DWMSBT_NONE,
+            BackdropKind::MicaAlt => DWMSBT_TABBEDWINDOW,
+            BackdropKind::NativeAcrylic => DWMSBT_TRANSIENTWINDOW,
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
     }
 }
 
