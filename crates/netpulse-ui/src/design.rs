@@ -226,11 +226,18 @@ impl DesignTokens {
         let backdrop_active = crate::system_integration::supports_system_backdrop()
             && s.display.window_backdrop != WindowBackdropMode::Solid;
         let uses_custom_acrylic = backdrop_active
+            && dark
             && matches!(
-                (s.display.window_backdrop, dark),
-                (WindowBackdropMode::Acrylic, _)
-                    | (WindowBackdropMode::LiquidGlass, _)
-                    | (WindowBackdropMode::Auto, true)
+                s.display.window_backdrop,
+                WindowBackdropMode::Acrylic
+                    | WindowBackdropMode::LiquidGlass
+                    | WindowBackdropMode::Auto
+            );
+        let uses_native_light_acrylic = backdrop_active
+            && !dark
+            && matches!(
+                s.display.window_backdrop,
+                WindowBackdropMode::Acrylic | WindowBackdropMode::LiquidGlass
             );
         let t = (s.display.window_glass_transparency.min(100) as f32) / 100.0;
         let p = if dark {
@@ -318,54 +325,54 @@ impl DesignTokens {
                 heatmap_intensity: s.history.heatmap_intensity.clamp(20, 100),
             }
         } else {
-            // Anti-glare Light Mode frosted glass tokens:
-            // Adds a subtle cool-pearl diffusion wash over real-time Acrylic/LiquidGlass so
-            // high-contrast dark+bright windows behind NetPulse never blow out to blinding white
-            // or drag muted captions into muddy gray.
+            // Balanced Light Mode tokens for Windows 11 Native Acrylic (`DWMSBT_TRANSIENTWINDOW`)
+            // and Mica Alt (`DWMSBT_TABBEDWINDOW`).
+            // Because DWM's native Luminosity Blend already provides an even frosted base, we NEVER
+            // stack opaque white on top; instead we use a cool-slate anti-glare tint at high
+            // transparency and airy 38%..68% cards so highlights never overexpose.
             let page_bg_rgba = if !backdrop_active {
-                0xF3F5F8FF
-            } else if uses_custom_acrylic {
-                let veil = if liquid_glass {
-                    (0.24 - 0.14 * t).clamp(0.10, 0.24)
+                0xF0F3F7FF
+            } else if uses_native_light_acrylic {
+                if t >= 0.60 {
+                    // Whisper-subtle cool-slate tint gently tames pure white behind the window
+                    with_alpha(0xDCE4F0, (0.14 - 0.08 * ((t - 0.60) / 0.40)).clamp(0.06, 0.14))
                 } else {
-                    (0.30 - 0.16 * t).clamp(0.14, 0.30)
-                };
-                with_alpha(0xF1F4F9, veil)
+                    with_alpha(0xECEFF4, 0.14 + ((0.60 - t) / 0.60) * 0.74)
+                }
             } else if t >= 0.5 {
                 0x00000000
             } else {
-                with_alpha(0xF3F5F8, ((0.5 - t) / 0.5) * 0.90)
+                with_alpha(0xF1F4F8, ((0.5 - t) / 0.5) * 0.88)
             };
             let bar_bg_rgba = if !backdrop_active {
-                0xECEFEFFF
-            } else if uses_custom_acrylic {
-                with_alpha(0xF6F8FC, (0.74 - 0.26 * t).clamp(0.48, 0.74))
+                0xE6EBF2FF
+            } else if uses_native_light_acrylic {
+                with_alpha(0xE4EBF4, (0.54 - 0.28 * t).clamp(0.26, 0.54))
             } else if t >= 0.5 {
                 with_alpha(0xFFFFFF, 0.18 - ((t - 0.5) / 0.5) * 0.13)
             } else {
                 with_alpha(0xFFFFFF, 0.18 + ((0.5 - t) / 0.5) * 0.72)
             };
             let card_alpha = if liquid_glass {
-                (0.84 - 0.20 * t).clamp(0.64, 0.84)
-            } else if uses_custom_acrylic {
-                (0.88 - 0.28 * t).clamp(0.60, 0.88)
+                (0.64 - 0.24 * t).clamp(0.40, 0.64)
+            } else if uses_native_light_acrylic {
+                (0.74 - 0.34 * t).clamp(0.40, 0.74)
             } else {
-                (0.96 - 0.80 * t).clamp(0.16, 0.96)
+                (0.92 - 0.74 * t).clamp(0.18, 0.92)
             };
             let card_bg_rgba = if !backdrop_active {
-                0xFFFFFFFF
-            } else if uses_custom_acrylic {
-                // Soft alabaster tint avoids harsh #FFFFFF clipping over bright blurred windows
-                with_alpha(0xF9FBFE, card_alpha)
+                0xFAFCFFFF
+            } else if uses_native_light_acrylic {
+                with_alpha(0xF6F9FD, card_alpha)
             } else {
                 with_alpha(0xFFFFFF, card_alpha)
             };
             let surface_subtle_rgba = if !backdrop_active {
-                0xEDF2F7FF
-            } else if uses_custom_acrylic {
-                with_alpha(0xF3F6FB, (card_alpha + 0.08).clamp(0.68, 0.94))
+                0xE8EEF5FF
+            } else if uses_native_light_acrylic {
+                with_alpha(0xEEF3FA, (card_alpha + 0.08).clamp(0.48, 0.82))
             } else {
-                with_alpha(0xFFFFFF, (card_alpha + 0.10).clamp(0.24, 0.96))
+                with_alpha(0xFFFFFF, (card_alpha + 0.10).clamp(0.24, 0.94))
             };
             // Popups match the main window's exact backdrop canvas so blur/Mica stays 1:1 consistent.
             let popup_surface_rgba = page_bg_rgba;
@@ -382,8 +389,8 @@ impl DesignTokens {
                 popup_surface_rgba,
                 nav_active_bg_rgba: if liquid_glass { 0x05966920 } else { 0x05966916 },
                 hover_bg_rgba: if liquid_glass { 0x0F172A0E } else { 0x0000000A },
-                border_subtle_rgba: if liquid_glass { 0x0F172A1C } else { 0x0F172A15 },
-                seg_bg_rgba: if liquid_glass { 0x0F172A0F } else { 0x0000000B },
+                border_subtle_rgba: if liquid_glass { 0x0F172A1E } else { 0x0F172A16 },
+                seg_bg_rgba: if liquid_glass { 0x0F172A10 } else { 0x0000000B },
                 text_primary: 0x111827,
                 text_secondary: 0x334155,
                 text_muted: 0x475569,

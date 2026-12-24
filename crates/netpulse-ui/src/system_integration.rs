@@ -182,8 +182,12 @@ pub enum BackdropKind {
     /// Mica Alt (`DWMSBT_TABBEDWINDOW`): luminous desktop-wallpaper tinting
     /// that stays airy and colorful even when placed over pure white windows.
     MicaAlt,
-    /// True variable-alpha real-time Gaussian Acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`),
-    /// allowing smooth 0%..100% transparency all the way down to crystal-clear glass (`alpha=1`).
+    /// Native Windows 11 22H2+ Host Backdrop Acrylic (`DWMSBT_TRANSIENTWINDOW`) with built-in
+    /// Luminosity Blend tone-mapping — compresses highlights & shadows so Light Mode Gaussian
+    /// blur never blows out to blinding white or turns muddy gray.
+    NativeAcrylic,
+    /// True variable-alpha real-time Gaussian Acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`) for
+    /// Dark Mode smoked obsidian glass with full 0%..100% transparency control.
     CustomAcrylic { r: u8, g: u8, b: u8, alpha: u8 },
 }
 
@@ -193,13 +197,7 @@ pub fn resolve_main_backdrop(
     transparency: u8,
 ) -> BackdropKind {
     let t = (transparency.min(100) as f32) / 100.0;
-    // Safe contrast-preserving real-time Gaussian Acrylic alpha:
-    // Dark mode: 0% -> 242 (~95% near-solid), 100% -> 152 (~60% smoked obsidian glass).
-    // Light mode: uses a higher anti-glare cool-pearl veil floor (194..244) so high-contrast
-    // dark+bright windows behind the app stay softly diffused without blowing out highlights
-    // or turning dark regions into muddy gray.
     let dark_acrylic_alpha = ((1.0 - t) * 90.0 + 152.0).round().clamp(152.0, 242.0) as u8;
-    let light_acrylic_alpha = ((1.0 - t) * 50.0 + 194.0).round().clamp(194.0, 244.0) as u8;
     match mode {
         WindowBackdropMode::Auto => {
             if dark {
@@ -223,20 +221,11 @@ pub fn resolve_main_backdrop(
                     alpha: dark_acrylic_alpha,
                 }
             } else {
-                BackdropKind::CustomAcrylic {
-                    r: 0xEF,
-                    g: 0xF3,
-                    b: 0xF8,
-                    alpha: light_acrylic_alpha,
-                }
+                BackdropKind::NativeAcrylic
             }
         }
         WindowBackdropMode::LiquidGlass => {
-            // Optical glass backdrop: dark mode stays crystal-clear obsidian; light mode uses
-            // a luminous anti-glare frost floor (182..234) paired with specular rims so bright
-            // white/cyan windows behind it never overexpose.
             let dark_liquid_alpha = ((1.0 - t) * 95.0 + 108.0).round().clamp(108.0, 215.0) as u8;
-            let light_liquid_alpha = ((1.0 - t) * 52.0 + 182.0).round().clamp(182.0, 234.0) as u8;
             if dark {
                 BackdropKind::CustomAcrylic {
                     r: 0x0B,
@@ -245,12 +234,7 @@ pub fn resolve_main_backdrop(
                     alpha: dark_liquid_alpha,
                 }
             } else {
-                BackdropKind::CustomAcrylic {
-                    r: 0xF1,
-                    g: 0xF5,
-                    b: 0xFA,
-                    alpha: light_liquid_alpha,
-                }
+                BackdropKind::NativeAcrylic
             }
         }
         WindowBackdropMode::Solid => BackdropKind::None,
@@ -348,12 +332,14 @@ pub fn apply_window_backdrop(hwnd: HWND, dark: bool, kind: BackdropKind) {
                 );
                 set_window_composition_accent(hwnd, 4, r, g, b, alpha);
             }
-            BackdropKind::None | BackdropKind::MicaAlt => {
+            BackdropKind::None | BackdropKind::MicaAlt | BackdropKind::NativeAcrylic => {
                 set_window_composition_accent(hwnd, 0, 0, 0, 0, 0);
                 let backdrop: DWM_SYSTEMBACKDROP_TYPE = match kind {
                     BackdropKind::None => DWMSBT_NONE,
                     BackdropKind::MicaAlt => DWMSBT_TABBEDWINDOW,
-                    BackdropKind::CustomAcrylic { .. } => DWMSBT_TRANSIENTWINDOW,
+                    BackdropKind::NativeAcrylic | BackdropKind::CustomAcrylic { .. } => {
+                        DWMSBT_TRANSIENTWINDOW
+                    }
                 };
                 let _ = DwmSetWindowAttribute(
                     hwnd,
