@@ -10,6 +10,8 @@
 #![cfg(windows)]
 
 use chrono::{Datelike, Local, NaiveDate};
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{NetPulseSettings, format_bytes, format_speed};
 use netpulse_history::{
@@ -20,7 +22,7 @@ use crate::achievements_view::render_achievements_summary_strip;
 use crate::design::{
     CARD_GAP, CTRL_RADIUS, DesignTokens, HeatmapMetric, fluent_button, format_duration_zh,
     hsl_to_rgb_hex, progress_bar, range_label_zh, section_card, seg_item, segmented_group,
-    stat_card, toggle_switch,
+    stat_card, svg_icon, toggle_switch,
 };
 use crate::main_window::NetPulseWindow;
 use crate::settings_view::{draggable_hue_slider, draggable_slider};
@@ -269,6 +271,8 @@ pub fn render_history_page(
     // 5. Fixed-column Hardware history + NIC traffic distribution (hides zero-traffic NICs by default)
     if let Some(summary) = &summary_opt {
         root = root.child(render_hardware_and_nic_history(this, summary, tokens, cx));
+        // 5.5 Per-process historical traffic ranking & single-exe minute/day curve (Issue #3)
+        root = root.child(render_process_traffic_history(this, summary, tokens, cx));
         // 6. Compact Achievements summary strip (links straight to dedicated 成就 gallery)
         root = root.child(render_achievements_summary_strip(this, tokens, cx));
         // 7. Collapsible history detail table
@@ -2072,4 +2076,264 @@ fn render_trend_chart(
 
     card = card.child(bars_row);
     card
+}
+
+/// Per-process historical traffic ranking & single-exe minute/day traffic curve (Issue #3).
+fn render_process_traffic_history(
+    this: &NetPulseWindow,
+    summary: &HistorySummary,
+    tokens: &DesignTokens,
+    cx: &mut Context<NetPulseWindow>,
+) -> impl IntoElement {
+    let total_proc_bytes: u64 = summary
+        .per_process
+        .iter()
+        .map(|p| p.total_bytes)
+        .sum::<u64>()
+        .max(1);
+
+    let mut list = div().flex().flex_col().gap(px(8.0));
+    if summary.per_process.is_empty() {
+        list = list.child(
+            div()
+                .py(px(14.0))
+                .text_size(px(12.0))
+                .text_color(rgb(tokens.text_muted))
+                .child("当前时间范围内暂无分软件流量记录；联网运行 1 分钟后将自动按进程逐分钟归档"),
+        );
+    } else {
+        for (idx, p) in summary.per_process.iter().take(12).enumerate() {
+            let pct = (p.total_bytes as f32 / total_proc_bytes as f32).clamp(0.0, 1.0);
+            let is_selected = this
+                .selected_process_exe
+                .as_deref()
+                .is_some_and(|e| e.eq_ignore_ascii_case(&p.exe_name));
+            let exe_click = p.exe_name.clone();
+            let title_label = if p.display_name.eq_ignore_ascii_case(&p.exe_name)
+                || p.display_name.is_empty()
+            {
+                p.exe_name.clone()
+            } else {
+                format!("{} ({})", p.display_name, p.exe_name)
+            };
+
+            list = list.child(
+                div()
+                    .id(("hist-proc-row", idx))
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(if is_selected {
+                        tokens.nav_active_bg_rgba
+                    } else {
+                        0x00000000
+                    }))
+                    .hover(|s| s.bg(rgba(tokens.hover_bg_rgba)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_process_exe = Some(exe_click.clone());
+                        this.runtime
+                            .request_process_series(exe_click.clone(), this.history_range.clone());
+                        cx.notify();
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(if is_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgb(tokens.text_primary))
+                                    .truncate()
+                                    .child(title_label),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(tokens.upload))
+                                            .child(format!("↑ {}", format_bytes(p.tx_bytes))),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(tokens.download))
+                                            .child(format!("↓ {}", format_bytes(p.rx_bytes))),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w(px(72.0))
+                                            .text_right()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(tokens.text_primary))
+                                            .child(format!(
+                                                "{} ({:.0}%)",
+                                                format_bytes(p.total_bytes),
+                                                pct * 100.0
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(progress_bar(pct, tokens.download, 3.5, tokens)),
+            );
+        }
+    }
+
+    // Selected single-exe traffic time-series curve (minute buckets for Today/Yesterday, daily otherwise)
+    let curve_section = if let Some(sel_exe) = &this.selected_process_exe {
+        let (cached_exe, pts) = this.runtime.process_series_cache.read().unwrap().clone();
+        let is_ready = cached_exe.eq_ignore_ascii_case(sel_exe);
+        let max_bytes = pts.iter().map(|p| p.total_bytes).max().unwrap_or(1).max(1);
+        let total_sel: u64 = pts.iter().map(|p| p.total_bytes).sum();
+        let gran_tag = if matches!(this.history_range, HistoryRange::Today | HistoryRange::Yesterday)
+        {
+            "分钟级曲线"
+        } else {
+            "按日曲线"
+        };
+
+        let mut bars = div()
+            .w_full()
+            .h(px(92.0))
+            .px(px(6.0))
+            .pt(px(8.0))
+            .pb(px(4.0))
+            .rounded(px(8.0))
+            .bg(rgba(tokens.seg_bg_rgba))
+            .flex()
+            .items_end()
+            .gap(px(2.0));
+
+        if !is_ready {
+            bars = bars.items_center().justify_center().child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("正在加载进程流量曲线..."),
+            );
+        } else if pts.is_empty() {
+            bars = bars.items_center().justify_center().child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(tokens.text_muted))
+                    .child("该软件在当前时间范围内暂无明细数据"),
+            );
+        } else {
+            // Downsample evenly to <= 60 bars so wide minute curves stay crisp and legible
+            let max_bars = 60usize;
+            let step = (pts.len() + max_bars - 1) / max_bars;
+            for chunk in pts.chunks(step.max(1)) {
+                let sum_b: u64 = chunk.iter().map(|p| p.total_bytes).sum();
+                let avg_b = sum_b / chunk.len().max(1) as u64;
+                let h = ((avg_b as f32 / max_bytes as f32) * 74.0).clamp(3.0, 74.0);
+                bars = bars.child(
+                    div()
+                        .flex_1()
+                        .h(px(h))
+                        .rounded_t(px(2.5))
+                        .bg(rgb(tokens.download)),
+                );
+            }
+        }
+
+        let first_lbl = pts.first().map(|p| p.label.clone()).unwrap_or_default();
+        let last_lbl = pts.last().map(|p| p.label.clone()).unwrap_or_default();
+
+        Some(
+            div()
+                .mt(px(10.0))
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child(format!("{sel_exe} · {gran_tag}")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(tokens.text_muted))
+                                .child(format!(
+                                    "合计 {} · 峰值 {}/桶",
+                                    format_bytes(total_sel),
+                                    format_bytes(max_bytes)
+                                )),
+                        ),
+                )
+                .child(bars)
+                .when(!first_lbl.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_size(px(10.5))
+                            .text_color(rgb(tokens.text_muted))
+                            .child(first_lbl)
+                            .child(last_lbl),
+                    )
+                }),
+        )
+    } else {
+        None
+    };
+
+    section_card(tokens)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(svg_icon(IconName::Activity, 15.0, tokens.download))
+                        .child(
+                            div()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tokens.text_primary))
+                                .child("软件历史流量排行（按进程逐分钟归档）"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(tokens.text_muted))
+                        .child("点击任意软件查看其单进程流量曲线"),
+                ),
+        )
+        .child(list)
+        .when_some(curve_section, |d, sec| d.child(sec))
 }

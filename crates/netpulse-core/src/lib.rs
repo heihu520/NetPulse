@@ -16,11 +16,12 @@ pub use network::{
 };
 pub use ping::{LatencyStats, LatencyWindow, probe_ipv4_icmp};
 pub use settings::{
-    ActiveCollectors, ColorPalette, ColorPreset, DisplaySettings, FlyoutTrigger, HistorySettings,
-    LayoutDensity, ModuleItemConfig, MonitoringSettings, NetPulseSettings, NicSelectionMode,
-    ScaleMode, SpeedUnit, SystemSettings, TaskbarAnchor, TaskbarModuleKind, TaskbarSettings,
-    TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind,
-    TraySettings, WebDavSettings, WindowBackdropMode,
+    ActiveCollectors, ColorPalette, ColorPreset, DisplaySettings, FloatingOrientation,
+    FlyoutTrigger, HistorySettings, LayoutDensity, ModuleItemConfig, MonitoringSettings,
+    NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, SystemSettings, TaskbarAnchor,
+    TaskbarHostMode, TaskbarModuleKind, TaskbarSettings, TaskbarStyle, TemperatureUnit, ThemeMode,
+    TouchGuardMode, TrayIconStyle, TrayMetricKind, TraySettings, VerticalAlign, WebDavSettings,
+    WindowBackdropMode,
 };
 pub use smooth::SmoothValue;
 pub use taskbar_model::{

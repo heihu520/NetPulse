@@ -12,7 +12,8 @@ pub use achievements::{
 pub use model::{
     CoverageInfo, DailySyncRecord, HardwareHistoryStats, HardwareSample, HeatmapDayRecord,
     HistoryRange, HistorySummary, MetricAvgMax, NetworkHistoryStats, NicSample, NicTrafficRow,
-    PeriodBucketRow, PeriodGranularity, QuarterHeatmapData, RetentionPolicy, SecondSample,
+    PeriodBucketRow, PeriodGranularity, ProcessSample, ProcessTrafficPoint, ProcessTrafficRow,
+    QuarterHeatmapData, RetentionPolicy, SecondSample,
 };
 pub use ring::SecondRing;
 pub use store::{HistoryError, HistoryStore, Result};
@@ -48,6 +49,7 @@ mod tests {
                 tx_bps: tx,
                 rx_bps: rx,
             }],
+            processes: Vec::new(),
             total_tx_bytes: tx,
             total_rx_bytes: rx,
             total_tx_bps: tx,
@@ -123,6 +125,64 @@ mod tests {
         assert_eq!(today_year.periods[0].period, "2026");
         assert_eq!(today_year.periods[0].total_bytes, 42_000);
         assert_eq!(today_year.periods[0].day_count, 2);
+    }
+
+    #[test]
+    fn per_process_minute_and_daily_traffic_recording_and_series() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("proc_history.db");
+        let mut store = HistoryStore::open(&db, RetentionPolicy::default()).unwrap();
+        let tz = 8 * 3600;
+        let base_ts = 1_796_600_040i64; // aligned to minute boundary
+
+        let mut s1 = sample_at(base_ts, tz, 3_000, 10_000, Some(20.0), Some(50.0));
+        s1.processes = vec![
+            ProcessSample {
+                exe_name: "mihomo.exe".into(),
+                display_name: "Mihomo Proxy".into(),
+                tx_bytes: 2_000,
+                rx_bytes: 8_000,
+                tx_bps: 2_000,
+                rx_bps: 8_000,
+            },
+            ProcessSample {
+                exe_name: "chrome.exe".into(),
+                display_name: "Google Chrome".into(),
+                tx_bytes: 1_000,
+                rx_bytes: 2_000,
+                tx_bps: 1_000,
+                rx_bps: 2_000,
+            },
+        ];
+        store.record(s1).unwrap();
+
+        let mut s2 = sample_at(base_ts + 60, tz, 5_000, 20_000, Some(25.0), Some(52.0));
+        s2.processes = vec![ProcessSample {
+            exe_name: "mihomo.exe".into(),
+            display_name: "Mihomo Proxy".into(),
+            tx_bytes: 5_000,
+            rx_bytes: 20_000,
+            tx_bps: 5_000,
+            rx_bps: 20_000,
+        }];
+        store.record(s2).unwrap();
+        store.flush().unwrap();
+
+        let summary = store
+            .query_summary(&HistoryRange::Today, PeriodGranularity::Day, base_ts + 60, tz)
+            .unwrap();
+        assert_eq!(summary.per_process.len(), 2);
+        assert_eq!(summary.per_process[0].exe_name, "mihomo.exe");
+        assert_eq!(summary.per_process[0].total_bytes, 35_000);
+        assert_eq!(summary.per_process[1].exe_name, "chrome.exe");
+        assert_eq!(summary.per_process[1].total_bytes, 3_000);
+
+        let series = store
+            .query_process_traffic_series("mihomo.exe", &HistoryRange::Today, base_ts + 60, tz)
+            .unwrap();
+        assert_eq!(series.len(), 2);
+        assert_eq!(series[0].total_bytes, 10_000);
+        assert_eq!(series[1].total_bytes, 25_000);
     }
 
     #[test]

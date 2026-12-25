@@ -33,8 +33,8 @@ use netpulse_core::{
 };
 use netpulse_history::{
     AchievementItem, AchievementSnapshot, HardwareSample, HistoryRange, HistoryStore,
-    HistorySummary, NicSample, PeriodGranularity, QuarterHeatmapData, RetentionPolicy,
-    SecondSample,
+    HistorySummary, NicSample, PeriodGranularity, ProcessSample, ProcessTrafficPoint,
+    QuarterHeatmapData, RetentionPolicy, SecondSample,
 };
 
 use crate::diagnostics::DiagnosticsState;
@@ -235,6 +235,10 @@ enum DbCommand {
         range: HistoryRange,
         granularity: PeriodGranularity,
     },
+    QueryProcessSeries {
+        exe_name: String,
+        range: HistoryRange,
+    },
     QueryHeatmap {
         year: i32,
         quarter: u8,
@@ -288,6 +292,7 @@ pub struct AppRuntime {
     pub db_result_gen: AtomicU64,
     /// Latest async history summary, heatmap, and floating panel 28-day caches.
     pub history_cache: RwLock<Option<Arc<HistorySummary>>>,
+    pub process_series_cache: RwLock<(String, Vec<ProcessTrafficPoint>)>,
     pub heatmap_cache: RwLock<Option<Arc<QuarterHeatmapData>>>,
     pub achievements_cache: RwLock<Option<Arc<AchievementSnapshot>>>,
     pub flyout_summary_cache: RwLock<Option<Arc<HistorySummary>>>,
@@ -355,6 +360,7 @@ impl AppRuntime {
             settings_gen: AtomicU64::new(1),
             db_result_gen: AtomicU64::new(1),
             history_cache: RwLock::new(None),
+            process_series_cache: RwLock::new((String::new(), Vec::new())),
             heatmap_cache: RwLock::new(None),
             achievements_cache: RwLock::new(None),
             flyout_summary_cache: RwLock::new(None),
@@ -575,6 +581,12 @@ impl AppRuntime {
             .try_send(DbCommand::QuerySummary { range, granularity });
     }
 
+    pub fn request_process_series(&self, exe_name: String, range: HistoryRange) {
+        let _ = self
+            .db_tx
+            .try_send(DbCommand::QueryProcessSeries { exe_name, range });
+    }
+
     pub fn request_heatmap_query(&self, year: i32, quarter: u8) {
         let _ = self.db_tx.try_send(DbCommand::QueryHeatmap { year, quarter });
     }
@@ -751,6 +763,19 @@ impl AppRuntime {
                             rt.diagnostics
                                 .last_db_query_us
                                 .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        }
+                        DbCommand::QueryProcessSeries { exe_name, range } => {
+                            let now_utc = Utc::now().timestamp();
+                            let tz = Local::now().offset().local_minus_utc();
+                            match store.query_process_traffic_series(&exe_name, &range, now_utc, tz) {
+                                Ok(pts) => {
+                                    *rt.process_series_cache.write().unwrap() = (exe_name, pts);
+                                    rt.db_result_gen.fetch_add(1, Ordering::Release);
+                                }
+                                Err(e) => rt
+                                    .diagnostics
+                                    .warn(&format!("db query_process_series error: {e}")),
+                            }
                         }
                         DbCommand::QueryHeatmap { year, quarter } => {
                             match store.query_quarter_heatmap(year, quarter) {
@@ -996,8 +1021,15 @@ impl AppRuntime {
                         }
                     }
 
-                    // Collect Top processes when Tray or Main window is open (0% CPU when hidden in tray)
-                    if main_open || (tray_open && settings.tray.show_top_processes) {
+                    let (cur_tx_bps, cur_rx_bps) = {
+                        let l = rt.live.read().unwrap();
+                        (l.network.tx_bps, l.network.rx_bps)
+                    };
+                    let has_net_activity = cur_tx_bps.saturating_add(cur_rx_bps) > 0;
+                    // Collect process telemetry whenever UI/tray is open OR network traffic is
+                    // flowing so per-process minute history (Issue #3) is accurately recorded 24/7.
+                    if main_open || (tray_open && settings.tray.show_top_processes) || has_net_activity
+                    {
                         let rows = proc_tracker.sample(logical_cpus, None);
                         if tray_open && settings.tray.show_top_processes {
                             let mut by_cpu: Vec<TopProcessItem> = rows
@@ -1028,11 +1060,7 @@ impl AppRuntime {
                             let top_mem = by_cpu.into_iter().take(3).collect();
                             *rt.top_procs.write().unwrap() = (top_cpu, top_mem);
                         }
-                        if main_open {
-                            let (cur_tx_bps, cur_rx_bps) = {
-                                let l = rt.live.read().unwrap();
-                                (l.network.tx_bps, l.network.rx_bps)
-                            };
+                        if main_open || has_net_activity {
                             let top_net = proc_net_tracker.sample(&rows, cur_tx_bps, cur_rx_bps);
                             *rt.top_net_procs.write().unwrap() = top_net;
                         }
@@ -1314,6 +1342,23 @@ impl AppRuntime {
                                 rx_bps: a.rx_bps,
                             })
                             .collect(),
+                        processes: if net_agg.tx_bytes_delta > 0 || net_agg.rx_bytes_delta > 0 {
+                            let procs = rt.top_net_procs.read().unwrap();
+                            procs
+                                .iter()
+                                .filter(|p| p.total_bps > 0 && !p.exe_name.is_empty())
+                                .map(|p| ProcessSample {
+                                    exe_name: p.exe_name.clone(),
+                                    display_name: p.name.clone(),
+                                    tx_bytes: (p.tx_bps as f64 * dt).round() as u64,
+                                    rx_bytes: (p.rx_bps as f64 * dt).round() as u64,
+                                    tx_bps: p.tx_bps,
+                                    rx_bps: p.rx_bps,
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
                         total_tx_bytes: net_agg.tx_bytes_delta,
                         total_rx_bytes: net_agg.rx_bytes_delta,
                         total_tx_bps: net_agg.tx_bps,

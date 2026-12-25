@@ -11,10 +11,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
-    AlertLevel, ColorPalette, ColorPreset, FlyoutTrigger, LayoutDensity, NetPulseSettings,
-    NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TaskbarModuleKind, TaskbarStyle,
-    TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind, WindowBackdropMode,
-    build_taskbar_layout, compact_speed_unit, format_bytes, format_bytes_parts, format_speed,
+    AlertLevel, ColorPalette, ColorPreset, FloatingOrientation, FlyoutTrigger, LayoutDensity,
+    NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TaskbarHostMode,
+    TaskbarModuleKind, TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle,
+    TrayMetricKind, VerticalAlign, WindowBackdropMode, build_taskbar_layout, compact_speed_unit,
+    format_bytes, format_bytes_parts, format_speed,
 };
 
 use crate::design::{
@@ -2891,14 +2892,67 @@ fn render_tab_taskbar(
         ));
     }
 
+    let mut host_mode_seg = segmented_group(tokens);
+    for hm in TaskbarHostMode::ALL {
+        host_mode_seg = host_mode_seg.child(seg_item(
+            ("tb-host-mode", hm as usize),
+            hm.label_zh(),
+            settings.taskbar.host_mode == hm,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.taskbar.host_mode = hm;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut vert_align_seg = segmented_group(tokens);
+    for va in VerticalAlign::ALL {
+        vert_align_seg = vert_align_seg.child(seg_item(
+            ("tb-vert-align", va as usize),
+            va.label_zh(),
+            settings.taskbar.vertical_align == va,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.taskbar.vertical_align = va;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut float_orient_seg = segmented_group(tokens);
+    for fo in FloatingOrientation::ALL {
+        float_orient_seg = float_orient_seg.child(seg_item(
+            ("fl-orient", fo as usize),
+            fo.label_zh(),
+            settings.taskbar.floating_orientation == fo,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.taskbar.floating_orientation = fo;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let show_floating_opts = matches!(
+        settings.taskbar.host_mode,
+        TaskbarHostMode::Floating | TaskbarHostMode::Both
+    );
+
     div()
         .flex()
         .flex_col()
         .gap(px(8.0))
         .child(argus_setting_card(
             IconName::PanelBottom,
-            "显示任务栏监控组件",
-            "在 Windows 任务栏嵌入实时系统与双通道网速监控",
+            "显示监控组件",
+            "总开关：控制任务栏内嵌监控或桌面悬浮窗的显示",
             toggle_switch(
                 "sw-tb-en",
                 settings.taskbar.enabled,
@@ -2913,8 +2967,93 @@ fn render_tab_taskbar(
             tokens,
         ))
         .child(argus_setting_card(
+            IconName::AppWindow,
+            "显示载体模式",
+            "小屏窗口较多时可切换至「桌面悬浮窗」（支持自由拖动与边缘吸附）",
+            host_mode_seg,
+            tokens,
+        ))
+        .when(show_floating_opts, |d| {
+            d.child(argus_setting_card(
+                IconName::Layers,
+                "悬浮窗形态",
+                "横向胶囊或纵向卡片布局，完整继承全部 11 套主题与配色",
+                float_orient_seg,
+                tokens,
+            ))
+            .child(argus_setting_card(
+                IconName::Pin,
+                "屏幕边缘磁吸",
+                "拖动至屏幕四边 18px 内自动贴边对齐",
+                toggle_switch(
+                    "sw-fl-snap",
+                    settings.taskbar.floating_edge_snap,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.floating_edge_snap = !s.taskbar.floating_edge_snap;
+                        });
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ))
+            .child(argus_setting_card(
+                IconName::Eye,
+                "贴边自动半隐藏（悬停滑出）",
+                "悬浮窗吸附在屏幕边缘时自动收起为细条，鼠标靠近丝滑滑出",
+                toggle_switch(
+                    "sw-fl-autohide",
+                    settings.taskbar.floating_auto_hide,
+                    tokens,
+                    cx.listener(|this, _, _, cx| {
+                        this.runtime.update_settings(|s| {
+                            s.taskbar.floating_auto_hide = !s.taskbar.floating_auto_hide;
+                        });
+                        cx.notify();
+                    }),
+                ),
+                tokens,
+            ))
+            .child(argus_setting_card(
+                IconName::Lock,
+                "锁定悬浮窗位置",
+                "开启后防止误拖动悬浮窗；右键悬浮窗可快速呼出主界面",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(fluent_button(
+                        "btn-fl-reset",
+                        "重置位置",
+                        false,
+                        false,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            this.runtime.update_settings(|s| {
+                                s.taskbar.floating_x_dip = -1;
+                                s.taskbar.floating_y_dip = -1;
+                            });
+                            cx.notify();
+                        }),
+                    ))
+                    .child(toggle_switch(
+                        "sw-fl-lock",
+                        settings.taskbar.floating_lock_position,
+                        tokens,
+                        cx.listener(|this, _, _, cx| {
+                            this.runtime.update_settings(|s| {
+                                s.taskbar.floating_lock_position = !s.taskbar.floating_lock_position;
+                            });
+                            cx.notify();
+                        }),
+                    )),
+                tokens,
+            ))
+        })
+        .child(argus_setting_card(
             IconName::Lock,
-            "锁定组件位置",
+            "锁定任务栏组件位置",
             "防止日常点击任务栏时误拖动监控条（默认开启）",
             toggle_switch(
                 "sw-tb-lock",
@@ -2948,6 +3087,13 @@ fn render_tab_taskbar(
             "任务栏停靠位置",
             "默认停靠任务栏左侧（开始菜单旁），也可切换至系统托盘左侧",
             anchor_seg,
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::LayoutGrid,
+            "垂直任务栏水平对齐",
+            "宽垂直任务栏下可选择靠左或靠右，避免与居中排列的应用图标重叠",
+            vert_align_seg,
             tokens,
         ))
         .child(argus_setting_card(
@@ -4037,6 +4183,33 @@ fn render_tab_data(
             "历史明细保留周期",
             "按天/月/年汇总永久保留，修改选项不会自动删除已有数据",
             ret_seg,
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::HardDrive,
+            "绿色便携模式（随程序目录保存）",
+            "开启后在程序目录生成 portable.flag 并将配置与历史库存入 ./data（应对 C 盘还原精灵，重启生效）",
+            toggle_switch(
+                "sw-portable-mode",
+                crate::system_integration::is_portable_mode(),
+                tokens,
+                cx.listener(|this, _, _, cx| {
+                    let next = !crate::system_integration::is_portable_mode();
+                    match crate::system_integration::set_portable_mode(next) {
+                        Ok(dir) => {
+                            this.status_toast = Some(if next {
+                                format!("已开启便携模式并迁移配置至 {}（重启程序生效）", dir.display())
+                            } else {
+                                format!("已切换回标准目录 {}（重启程序生效）", dir.display())
+                            });
+                        }
+                        Err(e) => {
+                            this.status_toast = Some(format!("切换便携模式失败：{e}"));
+                        }
+                    }
+                    cx.notify();
+                }),
+            ),
             tokens,
         ))
         .child(argus_setting_card(

@@ -71,23 +71,84 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
+/// Returns true when green portable mode (`portable.flag` beside `NetPulse.exe`) is active.
+pub fn is_portable_mode() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("portable.flag").exists()))
+        .unwrap_or(false)
+}
+
+/// Returns the portable `./data` path beside `NetPulse.exe`, if resolvable.
+pub fn portable_data_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("data")))
+}
+
+/// Returns the standard `%LOCALAPPDATA%\NetPulse` directory.
+pub fn standard_data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("NetPulse")
+}
+
+/// Toggles portable mode by creating/removing `portable.flag` beside `NetPulse.exe` and
+/// copying existing `settings.json` / `history.db` so no configuration or history is lost.
+/// Takes full effect for the SQLite database on next restart (settings sync immediately).
+pub fn set_portable_mode(enabled: bool) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
+    let exe_dir = exe
+        .parent()
+        .ok_or_else(|| "无法解析程序所在目录".to_string())?;
+    let flag_path = exe_dir.join("portable.flag");
+    let portable_dir = exe_dir.join("data");
+    let std_dir = standard_data_dir();
+
+    if enabled {
+        std::fs::create_dir_all(&portable_dir)
+            .map_err(|e| format!("无法创建便携数据目录（请检查目录写入权限）: {e}"))?;
+        std::fs::write(&flag_path, "portable=1\n")
+            .map_err(|e| format!("无法写入 portable.flag（程序目录可能只读）: {e}"))?;
+        for fname in ["settings.json", "history.db", "history.db-wal", "history.db-shm"] {
+            let src = std_dir.join(fname);
+            let dst = portable_dir.join(fname);
+            if src.exists() && !dst.exists() {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+        Ok(portable_dir)
+    } else {
+        if flag_path.exists() {
+            std::fs::remove_file(&flag_path)
+                .map_err(|e| format!("无法移除 portable.flag: {e}"))?;
+        }
+        std::fs::create_dir_all(&std_dir)
+            .map_err(|e| format!("无法创建标准数据目录: {e}"))?;
+        for fname in ["settings.json", "history.db"] {
+            let src = portable_dir.join(fname);
+            let dst = std_dir.join(fname);
+            if src.exists() && !dst.exists() {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+        Ok(std_dir)
+    }
+}
+
 /// Resolves NetPulse data directory.
 /// If a `portable.flag` file exists next to `NetPulse.exe` (green portable mode),
 /// stores config and SQLite history in `./data` alongside the executable.
 /// Otherwise uses `%LOCALAPPDATA%\NetPulse`.
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-        && dir.join("portable.flag").exists()
+    if is_portable_mode()
+        && let Some(data) = portable_data_dir()
     {
-        let data = dir.join("data");
         let _ = std::fs::create_dir_all(&data);
         return data;
     }
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let data = base.join("NetPulse");
+    let data = standard_data_dir();
     let _ = std::fs::create_dir_all(&data);
     data
 }

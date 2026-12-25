@@ -20,6 +20,9 @@ use windows::Win32::System::Threading::{
 /// Single entry in the live per-process network speed ranking.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessNetItem {
+    /// Normalized executable name (e.g. `chrome.exe`, `mihomo.exe`).
+    pub exe_name: String,
+    /// Friendly application display name or executable name.
     pub name: String,
     pub connections: u32,
     pub rx_bps: u64,
@@ -64,23 +67,24 @@ impl ProcessNetTracker {
             }
         }
 
-        // Map PID -> friendly process name
-        let mut pid_names: HashMap<u32, String> = HashMap::new();
+        // Map PID -> (normalized exe_name, friendly display name)
+        let mut pid_names: HashMap<u32, (String, String)> = HashMap::new();
         for r in proc_rows {
             if conn_counts.contains_key(&r.pid) {
+                let exe = r.name.trim().to_ascii_lowercase();
                 let label = r
                     .description
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&r.name)
                     .to_string();
-                pid_names.insert(r.pid, label);
+                pid_names.insert(r.pid, (exe, label));
             }
         }
 
         // 2. Sample I/O transfer deltas for socket-bearing processes
         let mut next_io: HashMap<u32, (u64, u64)> = HashMap::with_capacity(conn_counts.len());
-        let mut raw_entries: Vec<(u32, String, u32, f64, f64)> = Vec::new();
+        let mut raw_entries: Vec<(u32, String, String, u32, f64, f64)> = Vec::new();
         let mut sum_rx = 0.0f64;
         let mut sum_tx = 0.0f64;
 
@@ -97,16 +101,16 @@ impl ProcessNetTracker {
             } else {
                 (0.0, 0.0)
             };
-            let name = pid_names
+            let (exe_name, name) = pid_names
                 .remove(&pid)
-                .unwrap_or_else(|| format!("PID {pid}"));
+                .unwrap_or_else(|| (format!("pid-{pid}"), format!("PID {pid}")));
             sum_rx += d_rx;
             sum_tx += d_tx;
-            raw_entries.push((pid, name, cnt, d_rx, d_tx));
+            raw_entries.push((pid, exe_name, name, cnt, d_rx, d_tx));
         }
         self.prev_io = next_io;
 
-        // 3. Group by process name (e.g. Chrome/Edge multi-process) and normalize against real NIC rates
+        // 3. Group by normalized exe_name (e.g. Chrome/Edge/Node multi-process) and normalize against real NIC rates
         let rx_scale = if sum_rx > 1.0 && sys_rx_bps > 0 {
             (sys_rx_bps as f64 / sum_rx).min(1.0)
         } else if sys_rx_bps == 0 {
@@ -123,10 +127,11 @@ impl ProcessNetTracker {
         };
 
         let mut grouped: HashMap<String, ProcessNetItem> = HashMap::new();
-        for (_pid, name, cnt, d_rx, d_tx) in raw_entries {
+        for (_pid, exe_name, name, cnt, d_rx, d_tx) in raw_entries {
             let rx = (d_rx * rx_scale).round() as u64;
             let tx = (d_tx * tx_scale).round() as u64;
-            let entry = grouped.entry(name.clone()).or_insert_with(|| ProcessNetItem {
+            let entry = grouped.entry(exe_name.clone()).or_insert_with(|| ProcessNetItem {
+                exe_name,
                 name,
                 connections: 0,
                 rx_bps: 0,
@@ -146,7 +151,7 @@ impl ProcessNetTracker {
                 .then_with(|| b.connections.cmp(&a.connections))
                 .then_with(|| a.name.cmp(&b.name))
         });
-        list.truncate(8);
+        list.truncate(16);
         list
     }
 }

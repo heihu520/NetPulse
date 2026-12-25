@@ -691,11 +691,80 @@ pub enum FlyoutTrigger {
     SingleClick,
 }
 
+/// Where NetPulse displays its live monitor overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskbarHostMode {
+    /// Embedded on the Windows taskbar (default).
+    #[default]
+    Taskbar,
+    /// Standalone draggable floating desktop widget with screen-edge magnetic snap (Issue #2).
+    Floating,
+    /// Display both taskbar monitor and floating desktop widget simultaneously.
+    Both,
+}
+
+impl TaskbarHostMode {
+    pub const ALL: [Self; 3] = [Self::Taskbar, Self::Floating, Self::Both];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Taskbar => "任务栏模式",
+            Self::Floating => "桌面悬浮窗",
+            Self::Both => "双显模式",
+        }
+    }
+}
+
+/// Horizontal alignment inside a wide vertical Windows taskbar (Issue #1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum VerticalAlign {
+    Left,
+    Center,
+    #[default]
+    Right,
+}
+
+impl VerticalAlign {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Left => "靠左",
+            Self::Center => "居中",
+            Self::Right => "靠右",
+        }
+    }
+}
+
+/// Orientation for the standalone desktop floating widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FloatingOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl FloatingOrientation {
+    pub const ALL: [Self; 2] = [Self::Horizontal, Self::Vertical];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Horizontal => "横向胶囊",
+            Self::Vertical => "纵向卡片",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskbarSettings {
     pub enabled: bool,
+    pub host_mode: TaskbarHostMode,
     pub anchor: TaskbarAnchor,
+    pub vertical_align: VerticalAlign,
     pub offset_x_dip: i32,
     pub lock_position: bool,
     pub mouse_passthrough: bool,
@@ -705,13 +774,22 @@ pub struct TaskbarSettings {
     pub multi_display: bool,
     pub adapt_auto_hide: bool,
     pub hide_in_fullscreen: bool,
+    // Floating desktop widget settings (Issue #2)
+    pub floating_orientation: FloatingOrientation,
+    pub floating_x_dip: i32,
+    pub floating_y_dip: i32,
+    pub floating_edge_snap: bool,
+    pub floating_auto_hide: bool,
+    pub floating_lock_position: bool,
 }
 
 impl Default for TaskbarSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            host_mode: TaskbarHostMode::Taskbar,
             anchor: TaskbarAnchor::StartLeft,
+            vertical_align: VerticalAlign::Right,
             offset_x_dip: 0,
             lock_position: true,
             mouse_passthrough: false,
@@ -721,6 +799,12 @@ impl Default for TaskbarSettings {
             multi_display: false,
             adapt_auto_hide: true,
             hide_in_fullscreen: true,
+            floating_orientation: FloatingOrientation::Horizontal,
+            floating_x_dip: -1,
+            floating_y_dip: -1,
+            floating_edge_snap: true,
+            floating_auto_hide: false,
+            floating_lock_position: false,
         }
     }
 }

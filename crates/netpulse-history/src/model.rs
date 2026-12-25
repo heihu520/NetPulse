@@ -38,9 +38,27 @@ pub struct NicSample {
     pub rx_bps: u64,
 }
 
+/// Per-process network traffic delta for a single sampling tick (Issue #3).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProcessSample {
+    /// Normalized executable name (e.g. `chrome.exe`, `mihomo.exe`).
+    pub exe_name: String,
+    /// Human-readable application name / description.
+    pub display_name: String,
+    /// Upload bytes transferred during this sample interval.
+    pub tx_bytes: u64,
+    /// Download bytes transferred during this sample interval.
+    pub rx_bytes: u64,
+    /// Upload speed in bytes/sec.
+    pub tx_bps: u64,
+    /// Download speed in bytes/sec.
+    pub rx_bps: u64,
+}
+
 /// One full second-level sample ingested into the history engine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct SecondSample {
     /// UTC wall-clock timestamp in Unix seconds.
     pub timestamp_utc: i64,
@@ -52,6 +70,9 @@ pub struct SecondSample {
     pub hardware: HardwareSample,
     /// Active monitored network interface samples (already deduplicated).
     pub nics: Vec<NicSample>,
+    /// Per-process network traffic deltas for this tick (optional).
+    #[serde(default)]
+    pub processes: Vec<ProcessSample>,
     /// Aggregated active upload bytes for this tick (deduplicated).
     pub total_tx_bytes: u64,
     /// Aggregated active download bytes for this tick (deduplicated).
@@ -218,6 +239,34 @@ pub struct CoverageInfo {
     pub session_count: u32,
 }
 
+/// Per-process traffic ranking row over a queried range (Issue #3).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProcessTrafficRow {
+    pub exe_name: String,
+    pub display_name: String,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub total_bytes: u64,
+    pub max_tx_bps: u64,
+    pub max_rx_bps: u64,
+    pub sample_seconds: u64,
+}
+
+/// Single time-series bucket for one executable's traffic curve (minute or day).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProcessTrafficPoint {
+    /// Display label (`HH:MM` for minute buckets, `MM-DD` for daily buckets).
+    pub label: String,
+    pub timestamp_utc: i64,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub total_bytes: u64,
+    pub max_tx_bps: u64,
+    pub max_rx_bps: u64,
+}
+
 /// Complete response payload for a history query.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,6 +275,8 @@ pub struct HistorySummary {
     pub network: NetworkHistoryStats,
     pub hardware: HardwareHistoryStats,
     pub per_nic: Vec<NicTrafficRow>,
+    #[serde(default)]
+    pub per_process: Vec<ProcessTrafficRow>,
     pub periods: Vec<PeriodBucketRow>,
     pub coverage: CoverageInfo,
 }

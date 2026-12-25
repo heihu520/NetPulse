@@ -14,7 +14,7 @@ use thiserror::Error;
 use crate::model::{
     CoverageInfo, HardwareHistoryStats, HeatmapDayRecord, HistoryRange, HistorySummary,
     MetricAvgMax, NetworkHistoryStats, NicTrafficRow, PeriodBucketRow, PeriodGranularity,
-    QuarterHeatmapData, RetentionPolicy, SecondSample,
+    ProcessTrafficPoint, ProcessTrafficRow, QuarterHeatmapData, RetentionPolicy, SecondSample,
 };
 use crate::ring::SecondRing;
 use crate::schema::init_schema;
@@ -64,6 +64,16 @@ struct PendingNic {
     rx_bps_max: u64,
 }
 
+#[derive(Debug, Default, Clone)]
+struct PendingProcess {
+    display_name: String,
+    sample_seconds: u64,
+    tx_bytes: u64,
+    rx_bytes: u64,
+    tx_bps_max: u64,
+    rx_bps_max: u64,
+}
+
 #[derive(Debug, Clone)]
 struct PendingMinute {
     minute_ts_utc: i64,
@@ -91,6 +101,7 @@ struct PendingMinute {
     ping_ms: MetricAccum,
     battery: MetricAccum,
     nics: HashMap<String, PendingNic>,
+    procs: HashMap<String, PendingProcess>,
 }
 
 impl PendingMinute {
@@ -123,6 +134,7 @@ impl PendingMinute {
             ping_ms: MetricAccum::default(),
             battery: MetricAccum::default(),
             nics: HashMap::new(),
+            procs: HashMap::new(),
         }
     }
 
@@ -165,6 +177,27 @@ impl PendingMinute {
             entry.rx_bps_sum += (nic.rx_bps as f64) * (sec as f64);
             entry.tx_bps_max = entry.tx_bps_max.max(nic.tx_bps);
             entry.rx_bps_max = entry.rx_bps_max.max(nic.rx_bps);
+        }
+
+        for proc_s in &sample.processes {
+            if proc_s.exe_name.is_empty() || (proc_s.tx_bytes == 0 && proc_s.rx_bytes == 0) {
+                continue;
+            }
+            let entry = self
+                .procs
+                .entry(proc_s.exe_name.clone())
+                .or_insert_with(|| PendingProcess {
+                    display_name: proc_s.display_name.clone(),
+                    ..Default::default()
+                });
+            if !proc_s.display_name.is_empty() {
+                entry.display_name = proc_s.display_name.clone();
+            }
+            entry.sample_seconds += sec;
+            entry.tx_bytes = entry.tx_bytes.saturating_add(proc_s.tx_bytes);
+            entry.rx_bytes = entry.rx_bytes.saturating_add(proc_s.rx_bytes);
+            entry.tx_bps_max = entry.tx_bps_max.max(proc_s.tx_bps);
+            entry.rx_bps_max = entry.rx_bps_max.max(proc_s.rx_bps);
         }
     }
 }
@@ -280,6 +313,9 @@ impl HistoryStore {
         for (guid, nic) in &pending.nics {
             upsert_nic_daily(&tx, &pending, guid, nic)?;
         }
+        for (exe, proc_p) in &pending.procs {
+            upsert_process_traffic(&tx, &pending, exe, proc_p)?;
+        }
 
         self.session_covered_seconds += pending.sample_seconds;
         if let Some(id) = self.session_id {
@@ -312,10 +348,15 @@ impl HistoryStore {
         let tx = self.conn.transaction()?;
         let deleted_min = if self.policy.minute_retention_days > 0 {
             let min_cutoff = now_utc - (self.policy.minute_retention_days as i64) * 86_400;
-            tx.execute(
+            let n1 = tx.execute(
                 "DELETE FROM metrics_minute WHERE bucket_ts_utc < ?1",
                 params![min_cutoff],
-            )?
+            )?;
+            let _ = tx.execute(
+                "DELETE FROM process_traffic_1m WHERE bucket_ts_utc < ?1",
+                params![min_cutoff],
+            )?;
+            n1
         } else {
             0
         };
@@ -742,11 +783,47 @@ impl HistoryStore {
             _ => 0,
         });
 
+        // Per-process traffic ranking for the queried range (Top 25 executables)
+        let proc_sql = format!(
+            "SELECT
+                exe_name,
+                MAX(display_name),
+                COALESCE(SUM(tx_bytes), 0),
+                COALESCE(SUM(rx_bytes), 0),
+                COALESCE(MAX(tx_bps_max), 0),
+                COALESCE(MAX(rx_bps_max), 0),
+                COALESCE(SUM(sample_seconds), 0)
+             FROM process_traffic_1d {where_clause}
+             GROUP BY exe_name
+             ORDER BY (SUM(tx_bytes) + SUM(rx_bytes)) DESC
+             LIMIT 25"
+        );
+        let mut proc_stmt = self.conn.prepare(&proc_sql)?;
+        let per_process = proc_stmt
+            .query_map(rusqlite::params_from_iter(bind_params.iter()), |r| {
+                let exe_name: String = r.get(0)?;
+                let display_name: String = r.get(1)?;
+                let tx_bytes = r.get::<_, i64>(2)?.max(0) as u64;
+                let rx_bytes = r.get::<_, i64>(3)?.max(0) as u64;
+                Ok(ProcessTrafficRow {
+                    exe_name,
+                    display_name,
+                    tx_bytes,
+                    rx_bytes,
+                    total_bytes: tx_bytes.saturating_add(rx_bytes),
+                    max_tx_bps: r.get::<_, i64>(4)?.max(0) as u64,
+                    max_rx_bps: r.get::<_, i64>(5)?.max(0) as u64,
+                    sample_seconds: r.get::<_, i64>(6)?.max(0) as u64,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
         Ok(HistorySummary {
             range_label: label,
             network,
             hardware,
             per_nic,
+            per_process,
             periods,
             coverage: CoverageInfo {
                 first_sample_utc: first_ts,
@@ -756,6 +833,99 @@ impl HistoryStore {
                 session_count,
             },
         })
+    }
+
+    /// Queries the per-minute (for Today/Yesterday) or per-day (for multi-day ranges)
+    /// traffic time-series for a single executable (`exe_name`, Issue #3).
+    pub fn query_process_traffic_series(
+        &mut self,
+        exe_name: &str,
+        range: &HistoryRange,
+        now_utc: i64,
+        tz_offset_sec: i32,
+    ) -> Result<Vec<ProcessTrafficPoint>> {
+        self.flush()?;
+        if exe_name.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let (start_date, end_date, _, _) = resolve_date_bounds(range, now_utc, tz_offset_sec)?;
+        let use_minute = matches!(range, HistoryRange::Today | HistoryRange::Yesterday);
+        let offset = FixedOffset::east_opt(tz_offset_sec)
+            .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC offset"));
+
+        if use_minute {
+            let s = start_date.unwrap_or_default();
+            let e = end_date.unwrap_or_else(|| s.clone());
+            let mut stmt = self.conn.prepare(
+                "SELECT bucket_ts_utc, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max
+                 FROM process_traffic_1m
+                 WHERE exe_name = ?1 AND local_date >= ?2 AND local_date <= ?3
+                 ORDER BY bucket_ts_utc ASC
+                 LIMIT 1440",
+            )?;
+            let rows = stmt
+                .query_map(params![exe_name, s, e], |r| {
+                    let ts = r.get::<_, i64>(0)?;
+                    let tx = r.get::<_, i64>(1)?.max(0) as u64;
+                    let rx = r.get::<_, i64>(2)?.max(0) as u64;
+                    let dt = DateTime::<Utc>::from_timestamp(ts, 0)
+                        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+                        .with_timezone(&offset);
+                    Ok(ProcessTrafficPoint {
+                        label: dt.format("%H:%M").to_string(),
+                        timestamp_utc: ts,
+                        tx_bytes: tx,
+                        rx_bytes: rx,
+                        total_bytes: tx.saturating_add(rx),
+                        max_tx_bps: r.get::<_, i64>(3)?.max(0) as u64,
+                        max_rx_bps: r.get::<_, i64>(4)?.max(0) as u64,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        } else {
+            let (sql, mut binds): (String, Vec<String>) = match (start_date, end_date) {
+                (Some(s), Some(e)) => (
+                    "SELECT local_date, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max
+                     FROM process_traffic_1d
+                     WHERE exe_name = ?1 AND local_date >= ?2 AND local_date <= ?3
+                     ORDER BY local_date ASC"
+                        .into(),
+                    vec![exe_name.to_string(), s, e],
+                ),
+                _ => (
+                    "SELECT local_date, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max
+                     FROM process_traffic_1d
+                     WHERE exe_name = ?1
+                     ORDER BY local_date ASC"
+                        .into(),
+                    vec![exe_name.to_string()],
+                ),
+            };
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(binds.drain(..)), |r| {
+                    let date: String = r.get(0)?;
+                    let tx = r.get::<_, i64>(1)?.max(0) as u64;
+                    let rx = r.get::<_, i64>(2)?.max(0) as u64;
+                    let short_label = if date.len() >= 10 {
+                        date[5..10].to_string()
+                    } else {
+                        date
+                    };
+                    Ok(ProcessTrafficPoint {
+                        label: short_label,
+                        timestamp_utc: 0,
+                        tx_bytes: tx,
+                        rx_bytes: rx,
+                        total_bytes: tx.saturating_add(rx),
+                        max_tx_bps: r.get::<_, i64>(3)?.max(0) as u64,
+                        max_rx_bps: r.get::<_, i64>(4)?.max(0) as u64,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        }
     }
 
     /// Queries real daily traffic & hardware records for a given calendar quarter
@@ -1644,6 +1814,65 @@ fn upsert_nic_daily(
             nic.rx_bps_sum,
             nic.tx_bps_max as i64,
             nic.rx_bps_max as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_process_traffic(
+    tx: &rusqlite::Transaction<'_>,
+    p: &PendingMinute,
+    exe_name: &str,
+    proc_p: &PendingProcess,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO process_traffic_1m(
+            bucket_ts_utc, local_date, local_month, exe_name, display_name,
+            sample_seconds, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max
+        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        ON CONFLICT(bucket_ts_utc, exe_name) DO UPDATE SET
+            display_name = excluded.display_name,
+            sample_seconds = sample_seconds + excluded.sample_seconds,
+            tx_bytes = tx_bytes + excluded.tx_bytes,
+            rx_bytes = rx_bytes + excluded.rx_bytes,
+            tx_bps_max = MAX(tx_bps_max, excluded.tx_bps_max),
+            rx_bps_max = MAX(rx_bps_max, excluded.rx_bps_max)",
+        params![
+            p.minute_ts_utc,
+            p.local_date,
+            p.local_month,
+            exe_name,
+            proc_p.display_name,
+            proc_p.sample_seconds as i64,
+            proc_p.tx_bytes as i64,
+            proc_p.rx_bytes as i64,
+            proc_p.tx_bps_max as i64,
+            proc_p.rx_bps_max as i64,
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO process_traffic_1d(
+            local_date, local_month, local_year, exe_name, display_name,
+            sample_seconds, tx_bytes, rx_bytes, tx_bps_max, rx_bps_max
+        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        ON CONFLICT(local_date, exe_name) DO UPDATE SET
+            display_name = excluded.display_name,
+            sample_seconds = sample_seconds + excluded.sample_seconds,
+            tx_bytes = tx_bytes + excluded.tx_bytes,
+            rx_bytes = rx_bytes + excluded.rx_bytes,
+            tx_bps_max = MAX(tx_bps_max, excluded.tx_bps_max),
+            rx_bps_max = MAX(rx_bps_max, excluded.rx_bps_max)",
+        params![
+            p.local_date,
+            p.local_month,
+            p.local_year,
+            exe_name,
+            proc_p.display_name,
+            proc_p.sample_seconds as i64,
+            proc_p.tx_bytes as i64,
+            proc_p.rx_bytes as i64,
+            proc_p.tx_bps_max as i64,
+            proc_p.rx_bps_max as i64,
         ],
     )?;
     Ok(())

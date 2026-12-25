@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, Result};
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 pub fn configure_connection(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -164,6 +164,40 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             unlocked_at_utc INTEGER NOT NULL,
             unlocked_date TEXT NOT NULL
         );
+
+        -- Per-process minute-level network traffic history (Issue #3: per-exe curves & attribution).
+        CREATE TABLE IF NOT EXISTS process_traffic_1m (
+            bucket_ts_utc INTEGER NOT NULL,
+            local_date TEXT NOT NULL,
+            local_month TEXT NOT NULL,
+            exe_name TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            sample_seconds INTEGER NOT NULL,
+            tx_bytes INTEGER NOT NULL,
+            rx_bytes INTEGER NOT NULL,
+            tx_bps_max INTEGER NOT NULL,
+            rx_bps_max INTEGER NOT NULL,
+            PRIMARY KEY (bucket_ts_utc, exe_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_proc_1m_date ON process_traffic_1m(local_date, exe_name);
+        CREATE INDEX IF NOT EXISTS idx_proc_1m_exe ON process_traffic_1m(exe_name, bucket_ts_utc);
+
+        -- Per-process daily permanent rollup for fast multi-month / all-time rankings.
+        CREATE TABLE IF NOT EXISTS process_traffic_1d (
+            local_date TEXT NOT NULL,
+            local_month TEXT NOT NULL,
+            local_year TEXT NOT NULL,
+            exe_name TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            sample_seconds INTEGER NOT NULL,
+            tx_bytes INTEGER NOT NULL,
+            rx_bytes INTEGER NOT NULL,
+            tx_bps_max INTEGER NOT NULL,
+            rx_bps_max INTEGER NOT NULL,
+            PRIMARY KEY (local_date, exe_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_proc_1d_month ON process_traffic_1d(local_month);
+        CREATE INDEX IF NOT EXISTS idx_proc_1d_exe ON process_traffic_1d(exe_name, local_date);
         ",
     )?;
     // Idempotent schema migration for existing v1 databases (zero data loss)
