@@ -11,11 +11,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use netpulse_core::{
-    AlertLevel, ColorPalette, ColorPreset, FloatingOrientation, FlyoutTrigger, LayoutDensity,
-    NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor, TaskbarHostMode,
-    TaskbarModuleKind, TaskbarStyle, TemperatureUnit, ThemeMode, TouchGuardMode, TrayIconStyle,
-    TrayMetricKind, VerticalAlign, WindowBackdropMode, build_taskbar_layout, compact_speed_unit,
-    format_bytes, format_bytes_parts, format_speed,
+    AlertLevel, ColorPalette, ColorPreset, DiskDisplayMode, FloatingOrientation, FlyoutTrigger,
+    LayoutDensity, NetPulseSettings, NicSelectionMode, ScaleMode, SpeedUnit, TaskbarAnchor,
+    TaskbarHostMode, TaskbarModuleKind, TaskbarStyle, TemperatureSource, TemperatureUnit,
+    ThemeMode, TouchGuardMode, TrayIconStyle, TrayMetricKind, VerticalAlign, WindowBackdropMode,
+    build_taskbar_layout, compact_speed_unit, format_bytes, format_bytes_parts, format_speed,
 };
 
 use crate::design::{
@@ -551,6 +551,7 @@ fn render_taskbar_preview(
 
         match &slot.content {
             netpulse_core::TaskbarSlotContent::Network {
+                is_disk,
                 upload_value,
                 upload_unit,
                 upload_ratio,
@@ -562,6 +563,7 @@ fn render_taskbar_preview(
                 alert,
                 ..
             } => {
+                let (top_sym, bot_sym) = if *is_disk { ("R", "W") } else { ("↑", "↓") };
                 let up_vc = if *alert != AlertLevel::Normal || plan.colored_numbers {
                     *upload_rgb
                 } else {
@@ -596,8 +598,8 @@ fn render_taskbar_preview(
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.0))
-                                .child(preview_net_line("↑", upload_value, upload_unit, *upload_rgb, up_vc, unit_ink, weight))
-                                .child(preview_net_line("↓", download_value, download_unit, *download_rgb, dn_vc, unit_ink, weight)),
+                                .child(preview_net_line(top_sym, upload_value, upload_unit, *upload_rgb, up_vc, unit_ink, weight))
+                                .child(preview_net_line(bot_sym, download_value, download_unit, *download_rgb, dn_vc, unit_ink, weight)),
                         )
                         .child(
                             div()
@@ -3594,6 +3596,71 @@ fn render_tab_monitoring(
         ));
     }
 
+    let mut disk_opts = div().flex().flex_wrap().gap_1().child(fluent_button(
+        "mon-disk-auto",
+        "自动 (汇总全部磁盘)",
+        settings.monitoring.selected_disk.is_empty(),
+        false,
+        tokens,
+        cx.listener(|this, _, _, cx| {
+            this.runtime.update_settings(|s| {
+                s.monitoring.selected_disk.clear();
+            });
+            cx.notify();
+        }),
+    ));
+    for (di, disk) in live.disks.iter().enumerate() {
+        let did = disk.info.index.to_string();
+        let active_sel = settings.monitoring.selected_disk == did;
+        let label = format!("磁盘 {} · {}", disk.info.index, disk.info.model);
+        disk_opts = disk_opts.child(fluent_button(
+            ("mon-disk", di),
+            &label,
+            active_sel,
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                let id = did.clone();
+                this.runtime.update_settings(|s| {
+                    s.monitoring.selected_disk = id;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut disk_mode_seg = segmented_group(tokens);
+    for dm in DiskDisplayMode::ALL {
+        disk_mode_seg = disk_mode_seg.child(seg_item(
+            ("mon-disk-mode", dm as usize),
+            dm.label_zh(),
+            settings.monitoring.disk_display_mode == dm,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.monitoring.disk_display_mode = dm;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut temp_src_seg = segmented_group(tokens);
+    for ts in TemperatureSource::ALL {
+        temp_src_seg = temp_src_seg.child(seg_item(
+            ("mon-temp-src", ts as usize),
+            ts.label_zh(),
+            settings.monitoring.temperature_source == ts,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                this.runtime.update_settings(|s| {
+                    s.monitoring.temperature_source = ts;
+                });
+                cx.notify();
+            }),
+        ));
+    }
+
     let mut sustain_seg = segmented_group(tokens);
     for (sec, lbl) in [(0u32, "立即"), (3, "3 秒"), (5, "5 秒"), (10, "10 秒")] {
         sustain_seg = sustain_seg.child(seg_item(
@@ -3637,6 +3704,29 @@ fn render_tab_monitoring(
                 tokens,
             ))
         })
+        .when(!live.disks.is_empty(), |d| {
+            d.child(argus_setting_block(
+                IconName::HardDrive,
+                "主监控磁盘（任务栏 / 悬浮窗 / 总览）",
+                "未手动指定时自动汇总全部物理盘读写速率并取最活跃盘活动率；也可手动锁定指定物理盘",
+                disk_opts,
+                tokens,
+            ))
+        })
+        .child(argus_setting_card(
+            IconName::HardDrive,
+            "任务栏磁盘展示模式",
+            "读写速率 (R/W) 可直观观察实时读/写带宽，也可切换为传统活动率 (%)",
+            disk_mode_seg,
+            tokens,
+        ))
+        .child(argus_setting_card(
+            IconName::Gauge,
+            "任务栏温度来源",
+            "自动回退顺序：CPU → GPU → 磁盘（无管理员权限读不到 CPU 温度时自动显示 GPU/磁盘温度）",
+            temp_src_seg,
+            tokens,
+        ))
         .child(argus_setting_card(
             IconName::Gauge,
             "温度单位",

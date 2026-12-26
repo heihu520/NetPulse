@@ -796,7 +796,7 @@ impl HistoryStore {
              FROM process_traffic_1d {where_clause}
              GROUP BY exe_name
              ORDER BY (SUM(tx_bytes) + SUM(rx_bytes)) DESC
-             LIMIT 25"
+             LIMIT 200"
         );
         let mut proc_stmt = self.conn.prepare(&proc_sql)?;
         let per_process = proc_stmt

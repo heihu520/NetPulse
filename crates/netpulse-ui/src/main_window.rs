@@ -288,6 +288,7 @@ pub struct NetPulseWindow {
     pub trend_days: usize,
     pub hovered_trend_idx: Option<usize>,
     pub selected_process_exe: Option<String>,
+    pub process_page: usize,
     pub achievement_status_filter: AchievementStatusFilter,
     pub achievement_category_filter: Option<AchievementCategory>,
     pub celebration: Option<CelebrationState>,
@@ -394,6 +395,7 @@ impl NetPulseWindow {
             trend_days: 14,
             hovered_trend_idx: None,
             selected_process_exe: None,
+            process_page: 0,
             achievement_status_filter: AchievementStatusFilter::All,
             achievement_category_filter: None,
             celebration: None,
@@ -1984,13 +1986,14 @@ impl NetPulseWindow {
         }
 
         // 4. Disk cards ("磁盘 0", "磁盘 1", ...)
-        for disk in &live.disks {
+        let multi_disk = live.disks.len() > 1;
+        for (disk_idx, disk) in live.disks.iter().enumerate() {
             let (val, na) = match disk.active {
                 Some(v) => (format!("{v:.0}"), false),
                 None => ("N/A".into(), true),
             };
             let (dt_v, dt_u) = fmt_temp_parts(disk.temperature, settings.monitoring.temperature_unit);
-            grid = grid.child(hardware_card(
+            let mut card = hardware_card(
                 "◫",
                 &format!("磁盘 {}", disk.info.index),
                 disk.info.model.clone(),
@@ -2017,7 +2020,61 @@ impl NetPulseWindow {
                     ),
                 ],
                 tokens,
-            ));
+            );
+            if multi_disk {
+                let disk_id = disk.info.index.to_string();
+                let is_pinned = settings.monitoring.selected_disk == disk_id;
+                let badge_text = if is_pinned {
+                    "● 主监控中"
+                } else {
+                    "设为主监控"
+                };
+                let badge_bg = if is_pinned {
+                    if tokens.dark { 0x05966936 } else { 0x05966920 }
+                } else {
+                    tokens.surface_subtle_rgba
+                };
+                let badge_fg = if is_pinned {
+                    tokens.accent
+                } else {
+                    tokens.text_muted
+                };
+                let badge_border = if is_pinned {
+                    0x10B98166
+                } else {
+                    tokens.border_subtle_rgba
+                };
+                card = card.relative().child(
+                    div()
+                        .id(("hw-disk-pin", disk_idx))
+                        .absolute()
+                        .top(px(12.0))
+                        .right(px(14.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(badge_bg))
+                        .border_1()
+                        .border_color(rgba(badge_border))
+                        .cursor_pointer()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(badge_fg))
+                        .child(badge_text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = disk_id.clone();
+                            this.runtime.update_settings(|s| {
+                                if s.monitoring.selected_disk == id {
+                                    s.monitoring.selected_disk.clear();
+                                } else {
+                                    s.monitoring.selected_disk = id;
+                                }
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+            grid = grid.child(card);
         }
 
         // 5. Battery cards (never expose internal "standard" name)

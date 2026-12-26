@@ -919,6 +919,53 @@ pub enum ScaleMode {
     Fixed,
 }
 
+/// How the Disk module is presented on the taskbar / floating widget (Issue #1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DiskDisplayMode {
+    /// Dual-line live Read (`R`) & Write (`W`) throughput speeds (like TrayS / Network).
+    #[default]
+    ReadWriteSpeed,
+    /// Single-value Disk active percentage (`%`).
+    ActivityPct,
+}
+
+impl DiskDisplayMode {
+    pub const ALL: [Self; 2] = [Self::ReadWriteSpeed, Self::ActivityPct];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::ReadWriteSpeed => "读写速率 (R/W)",
+            Self::ActivityPct => "活动率 (%)",
+        }
+    }
+}
+
+/// Which hardware sensor feeds the taskbar / floating temperature module (Issue #1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TemperatureSource {
+    /// Prefer CPU temp; automatically fall back to GPU temp, then Disk temp when CPU sensor is N/A.
+    #[default]
+    Auto,
+    Cpu,
+    Gpu,
+    Disk,
+}
+
+impl TemperatureSource {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Cpu, Self::Gpu, Self::Disk];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Auto => "自动回退",
+            Self::Cpu => "CPU 温度",
+            Self::Gpu => "GPU 温度",
+            Self::Disk => "磁盘温度",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MonitoringSettings {
@@ -927,6 +974,8 @@ pub struct MonitoringSettings {
     pub selected_nics: Vec<String>,
     pub selected_gpu: String,
     pub selected_disk: String,
+    pub disk_display_mode: DiskDisplayMode,
+    pub temperature_source: TemperatureSource,
     pub temperature_unit: TemperatureUnit,
     pub speed_unit: SpeedUnit,
     pub upload_scale_mode: ScaleMode,
@@ -953,6 +1002,8 @@ impl Default for MonitoringSettings {
             selected_nics: Vec::new(),
             selected_gpu: String::new(),
             selected_disk: String::new(),
+            disk_display_mode: DiskDisplayMode::ReadWriteSpeed,
+            temperature_source: TemperatureSource::Auto,
             temperature_unit: TemperatureUnit::Celsius,
             speed_unit: SpeedUnit::BytesPerSec,
             upload_scale_mode: ScaleMode::Auto,

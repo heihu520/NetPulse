@@ -919,6 +919,8 @@ pub struct TaskbarPainter {
     today_smooth: SmoothValue,
     up_smooth: DampedValue,
     down_smooth: DampedValue,
+    disk_read_smooth: DampedValue,
+    disk_write_smooth: DampedValue,
     pixels: Vec<[f32; 4]>,
     bgra: Vec<u8>,
     scratch_dc: windows::Win32::Graphics::Gdi::HDC,
@@ -933,6 +935,8 @@ impl TaskbarPainter {
             today_smooth: SmoothValue::new(0.0, 0.24),
             up_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
             down_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
+            disk_read_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
+            disk_write_smooth: DampedValue::new(0.0, 0.14, 0.42, 0.0015, 0.004),
             pixels: Vec::new(),
             bgra: Vec::new(),
             scratch_dc,
@@ -965,14 +969,22 @@ impl TaskbarPainter {
                     animating |= self.today_smooth.advance(dt_secs);
                 }
                 TaskbarSlotContent::Network {
+                    is_disk,
                     upload_ratio,
                     download_ratio,
                     ..
                 } => {
-                    self.up_smooth.set_target(*upload_ratio as f64);
-                    self.down_smooth.set_target(*download_ratio as f64);
-                    animating |= self.up_smooth.advance(dt_secs);
-                    animating |= self.down_smooth.advance(dt_secs);
+                    if *is_disk {
+                        self.disk_read_smooth.set_target(*upload_ratio as f64);
+                        self.disk_write_smooth.set_target(*download_ratio as f64);
+                        animating |= self.disk_read_smooth.advance(dt_secs);
+                        animating |= self.disk_write_smooth.advance(dt_secs);
+                    } else {
+                        self.up_smooth.set_target(*upload_ratio as f64);
+                        self.down_smooth.set_target(*download_ratio as f64);
+                        animating |= self.up_smooth.advance(dt_secs);
+                        animating |= self.down_smooth.advance(dt_secs);
+                    }
                 }
             }
         }
@@ -1232,6 +1244,7 @@ impl TaskbarPainter {
                 //    - Calm real-sample numerals (no dizzying 120Hz slot-machine spinning!)
                 //    - Full-width 120Hz silky dual-wing bottom status graphic aligned flush with text!
                 TaskbarSlotContent::Network {
+                    is_disk,
                     upload_value,
                     upload_unit,
                     upload_rgb,
@@ -1259,10 +1272,17 @@ impl TaskbarPainter {
                     };
 
                     // 100% FIXED invariant columns sized for the widest possible 4-char value + widest unit
-                    // ("99.9 MB/s" or "99.9 Mbps"): arrow NEVER shifts and long numbers NEVER clip!
-                    let arrow_sz = 7.2 * scale;
-                    let arrow_gap = 1.8 * scale;
+                    // ("99.9 MB/s" or "99.9 Mbps"): arrow/tag NEVER shifts and long numbers NEVER clip!
+                    let arrow_sz = if *is_disk { 8.6 * scale } else { 7.2 * scale };
+                    let arrow_gap = if *is_disk { 2.6 * scale } else { 1.8 * scale };
                     let unit_gap = 1.6 * scale;
+                    let disk_tag_px = (7.6 * scale).clamp(7.0, 22.0);
+                    let (dt_lead, dt_asc, _) = if *is_disk {
+                        self.measure_font_metrics(disk_tag_px, title_w, false)
+                    } else {
+                        (0.0, 0.0, 0.0)
+                    };
+                    let dt_ink_h = (dt_asc - dt_lead).max(disk_tag_px * 0.70);
                     let unit_ref = match (speed_unit, *compact_units) {
                         (netpulse_core::SpeedUnit::BytesPerSec, true) => "M/s",
                         (netpulse_core::SpeedUnit::BytesPerSec, false) => "MB/s",
@@ -1298,16 +1318,37 @@ impl TaskbarPainter {
                     ];
 
                     for (is_up, row_y, arrow_cy, val_s, unit_s, ac, vc) in rows {
-                        draw_vector_arrow(
-                            &mut self.pixels,
-                            width,
-                            height,
-                            arrow_cx,
-                            arrow_cy,
-                            arrow_sz,
-                            is_up,
-                            ac,
-                        );
+                        if *is_disk {
+                            let tag = if is_up { "R" } else { "W" };
+                            let tag_y = (arrow_cy - dt_ink_h * 0.5) - dt_lead;
+                            self.draw_gdi_text(
+                                tag,
+                                base_x,
+                                tag_y,
+                                arrow_sz,
+                                disk_tag_px * 1.4,
+                                disk_tag_px,
+                                title_w,
+                                TextAlign::Center,
+                                false,
+                                false,
+                                ac,
+                                0.92,
+                                width,
+                                height,
+                            );
+                        } else {
+                            draw_vector_arrow(
+                                &mut self.pixels,
+                                width,
+                                height,
+                                arrow_cx,
+                                arrow_cy,
+                                arrow_sz,
+                                is_up,
+                                ac,
+                            );
+                        }
                         self.draw_gdi_text(
                             val_s,
                             num_left,
@@ -1345,6 +1386,17 @@ impl TaskbarPainter {
                     // Bottom dual-wing status graphic spans FLUSH with the text block above it (base_x .. base_x + content_w)
                     let cur_gw = content_w.clamp(graphic_w_px, sw - 4.0 * scale);
                     let gx = sx + (sw - cur_gw) * 0.5;
+                    let (left_ratio, right_ratio) = if *is_disk {
+                        (
+                            self.disk_read_smooth.value() as f32,
+                            self.disk_write_smooth.value() as f32,
+                        )
+                    } else {
+                        (
+                            self.up_smooth.value() as f32,
+                            self.down_smooth.value() as f32,
+                        )
+                    };
                     draw_dual_network_status_graphic(
                         &mut self.pixels,
                         width,
@@ -1354,8 +1406,8 @@ impl TaskbarPainter {
                         graphic_top,
                         cur_gw,
                         bot_ink_y,
-                        self.up_smooth.value() as f32,
-                        self.down_smooth.value() as f32,
+                        left_ratio,
+                        right_ratio,
                         up_c,
                         dn_c,
                         track_rgb,

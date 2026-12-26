@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 use crate::settings::{
-    NetPulseSettings, SpeedUnit, TaskbarModuleKind, TaskbarStyle, TemperatureUnit,
+    DiskDisplayMode, NetPulseSettings, SpeedUnit, TaskbarModuleKind, TaskbarStyle,
+    TemperatureSource, TemperatureUnit,
 };
 use crate::thresholds::AlertLevel;
 
@@ -20,10 +21,13 @@ pub struct TaskbarTelemetry {
     pub today_total_bytes: u64,
     pub cpu_usage: Option<f32>,
     pub cpu_temp_c: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
     pub memory_usage: Option<f32>,
     pub gpu_usage: Option<f32>,
     pub vram_usage: Option<f32>,
     pub disk_usage: Option<f32>,
+    pub disk_read_bps: u64,
+    pub disk_write_bps: u64,
     pub disk_temp_c: Option<f32>,
     pub battery_pct: Option<f32>,
     pub upload_bps: u64,
@@ -50,9 +54,10 @@ pub fn log_speed_ratio(bps: u64) -> f32 {
 
 #[derive(Debug, Clone)]
 pub enum TaskbarSlotContent {
-    /// Unified 3-tier network speed slot:
-    /// Upload (top) + Download (mid) + 35px dual-wing theme-matched status graphic (bottom).
+    /// Unified 3-tier dual-speed slot (Network Up/Down OR Disk Read/Write):
+    /// Top rate (Up / Read) + Middle rate (Down / Write) + 35px dual-wing theme status graphic.
     Network {
+        is_disk: bool,
         upload_value: String,
         upload_unit: &'static str,
         upload_bps: u64,
@@ -383,6 +388,7 @@ fn build_taskbar_layout_inner(
                     net_width,
                     true,
                     TaskbarSlotContent::Network {
+                        is_disk: false,
                         upload_value: up_v,
                         upload_unit: up_u,
                         upload_bps: data.upload_bps,
@@ -462,16 +468,34 @@ fn build_taskbar_layout_inner(
                 hist_of(TaskbarModuleKind::Gpu),
             )
             .map(|c| (hw_width, false, c)),
-            TaskbarModuleKind::CpuTemp => build_temp_slot(
-                "温度",
-                data.cpu_temp_c,
-                settings.monitoring.temperature_unit,
-                resolve_accent(palette.cpu_temp, alert),
-                alert,
-                hide_na,
-                hist_of(TaskbarModuleKind::CpuTemp),
-            )
-            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::CpuTemp => {
+                let (temp_title, temp_val) = match settings.monitoring.temperature_source {
+                    TemperatureSource::Cpu => ("CPU温度", data.cpu_temp_c),
+                    TemperatureSource::Gpu => ("GPU温度", data.gpu_temp_c),
+                    TemperatureSource::Disk => ("磁盘温度", data.disk_temp_c),
+                    TemperatureSource::Auto => {
+                        if data.cpu_temp_c.is_some() {
+                            ("CPU温度", data.cpu_temp_c)
+                        } else if data.gpu_temp_c.is_some() {
+                            ("GPU温度", data.gpu_temp_c)
+                        } else if data.disk_temp_c.is_some() {
+                            ("磁盘温度", data.disk_temp_c)
+                        } else {
+                            ("CPU温度", None)
+                        }
+                    }
+                };
+                build_temp_slot(
+                    temp_title,
+                    temp_val,
+                    settings.monitoring.temperature_unit,
+                    resolve_accent(palette.cpu_temp, alert),
+                    alert,
+                    hide_na,
+                    hist_of(TaskbarModuleKind::CpuTemp),
+                )
+                .map(|c| (hw_width.max(48.0), false, c))
+            }
             TaskbarModuleKind::Vram => build_pct_slot(
                 "显存",
                 data.vram_usage,
@@ -481,15 +505,45 @@ fn build_taskbar_layout_inner(
                 hist_of(TaskbarModuleKind::Vram),
             )
             .map(|c| (hw_width, false, c)),
-            TaskbarModuleKind::Disk => build_pct_slot(
-                "磁盘",
-                data.disk_usage,
-                resolve_accent(palette.disk, alert),
-                alert,
-                hide_na,
-                hist_of(TaskbarModuleKind::Disk),
-            )
-            .map(|c| (hw_width, false, c)),
+            TaskbarModuleKind::Disk => match settings.monitoring.disk_display_mode {
+                DiskDisplayMode::ReadWriteSpeed => {
+                    let (r_v, r_u) =
+                        format_taskbar_speed(data.disk_read_bps, SpeedUnit::BytesPerSec, compact);
+                    let (w_v, w_u) =
+                        format_taskbar_speed(data.disk_write_bps, SpeedUnit::BytesPerSec, compact);
+                    Some((
+                        net_width,
+                        false,
+                        TaskbarSlotContent::Network {
+                            is_disk: true,
+                            upload_value: r_v,
+                            upload_unit: r_u,
+                            upload_bps: data.disk_read_bps,
+                            upload_ratio: log_speed_ratio(data.disk_read_bps),
+                            upload_rgb: resolve_accent(palette.disk, alert),
+                            download_value: w_v,
+                            download_unit: w_u,
+                            download_bps: data.disk_write_bps,
+                            download_ratio: log_speed_ratio(data.disk_write_bps),
+                            download_rgb: resolve_accent(palette.cpu_temp, alert),
+                            speed_unit: SpeedUnit::BytesPerSec,
+                            compact_units: compact,
+                            up_history: Vec::new(),
+                            down_history: Vec::new(),
+                            alert,
+                        },
+                    ))
+                }
+                DiskDisplayMode::ActivityPct => build_pct_slot(
+                    "磁盘",
+                    data.disk_usage,
+                    resolve_accent(palette.disk, alert),
+                    alert,
+                    hide_na,
+                    hist_of(TaskbarModuleKind::Disk),
+                )
+                .map(|c| (hw_width, false, c)),
+            },
             TaskbarModuleKind::Battery => build_pct_slot(
                 "电池",
                 data.battery_pct,

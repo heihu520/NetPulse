@@ -136,10 +136,12 @@ pub fn spawn_taskbar_monitor(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayComma
 
 unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayCommand>) {
     let hinstance = GetModuleHandleW(None).unwrap_or_default();
+    let arrow_cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
     let wc_tb = WNDCLASSW {
         style: CS_DBLCLKS,
         lpfnWndProc: Some(taskbar_wnd_proc),
         hInstance: hinstance.into(),
+        hCursor: arrow_cursor,
         lpszClassName: TASKBAR_CLASS_NAME,
         ..Default::default()
     };
@@ -149,6 +151,7 @@ unsafe fn run_taskbar_loop(runtime: Arc<AppRuntime>, tray_tx: Sender<TrayCommand
         style: CS_DBLCLKS,
         lpfnWndProc: Some(floating_wnd_proc),
         hInstance: hinstance.into(),
+        hCursor: arrow_cursor,
         lpszClassName: FLOATING_CLASS_NAME,
         ..Default::default()
     };
@@ -500,6 +503,12 @@ unsafe extern "system" fn taskbar_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            if let Ok(cur) = LoadCursorW(None, IDC_ARROW) {
+                SetCursor(Some(cur));
+            }
+            LRESULT(1)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -606,6 +615,12 @@ unsafe extern "system" fn floating_wnd_proc(
         WM_RBUTTONUP => {
             let _ = state.tray_tx.send(TrayCommand::OpenOverview);
             LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if let Ok(cur) = LoadCursorW(None, IDC_ARROW) {
+                SetCursor(Some(cur));
+            }
+            LRESULT(1)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => LRESULT(0),

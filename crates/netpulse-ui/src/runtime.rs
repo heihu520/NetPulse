@@ -196,10 +196,13 @@ impl LiveTelemetry {
             today_total_bytes: self.today_tx_bytes.saturating_add(self.today_rx_bytes),
             cpu_usage: Some(self.cpu_usage),
             cpu_temp_c: self.cpu_temp_c,
+            gpu_temp_c: self.active_gpu_temp_c,
             memory_usage: Some(self.mem_usage_pct),
             gpu_usage: self.active_gpu_usage,
             vram_usage: self.active_vram_usage,
             disk_usage: self.active_disk_usage,
+            disk_read_bps: self.active_disk_read_bps,
+            disk_write_bps: self.active_disk_write_bps,
             disk_temp_c: self.active_disk_temp_c,
             battery_pct: self.battery_pct,
             upload_bps: self.network.tx_bps,
@@ -1284,17 +1287,35 @@ impl AppRuntime {
                         (String::new(), String::new(), None, None, None, None, 0, 0, false)
                     };
 
-                    let chosen_disk = if !settings.monitoring.selected_disk.is_empty() {
-                        hw.disks
-                            .iter()
-                            .find(|d| d.info.index.to_string() == settings.monitoring.selected_disk)
-                            .or_else(|| hw.disks.first())
-                    } else {
-                        hw.disks.first()
-                    };
                     let (disk_usage, disk_temp, disk_read, disk_write) =
-                        if let Some(d) = chosen_disk {
-                            (d.active, d.temperature, d.read.unwrap_or(0), d.write.unwrap_or(0))
+                        if !settings.monitoring.selected_disk.is_empty() {
+                            if let Some(d) = hw
+                                .disks
+                                .iter()
+                                .find(|d| d.info.index.to_string() == settings.monitoring.selected_disk)
+                                .or_else(|| hw.disks.first())
+                            {
+                                (d.active, d.temperature, d.read.unwrap_or(0), d.write.unwrap_or(0))
+                            } else {
+                                (None, None, 0, 0)
+                            }
+                        } else if !hw.disks.is_empty() {
+                            // Auto mode: aggregate total R/W across ALL physical disks and pick peak active %
+                            let mut max_act: Option<f32> = None;
+                            let mut max_tmp: Option<f32> = None;
+                            let mut sum_r: u64 = 0;
+                            let mut sum_w: u64 = 0;
+                            for d in &hw.disks {
+                                if let Some(a) = d.active {
+                                    max_act = Some(max_act.map_or(a, |m| m.max(a)));
+                                }
+                                if let Some(t) = d.temperature {
+                                    max_tmp = Some(max_tmp.map_or(t, |m| m.max(t)));
+                                }
+                                sum_r = sum_r.saturating_add(d.read.unwrap_or(0));
+                                sum_w = sum_w.saturating_add(d.write.unwrap_or(0));
+                            }
+                            (max_act, max_tmp, sum_r, sum_w)
                         } else {
                             (None, None, 0, 0)
                         };
@@ -1344,18 +1365,61 @@ impl AppRuntime {
                             .collect(),
                         processes: if net_agg.tx_bytes_delta > 0 || net_agg.rx_bytes_delta > 0 {
                             let procs = rt.top_net_procs.read().unwrap();
-                            procs
+                            let raw_tx_sum: f64 = procs
                                 .iter()
                                 .filter(|p| p.total_bps > 0 && !p.exe_name.is_empty())
-                                .map(|p| ProcessSample {
-                                    exe_name: p.exe_name.clone(),
-                                    display_name: p.name.clone(),
-                                    tx_bytes: (p.tx_bps as f64 * dt).round() as u64,
-                                    rx_bytes: (p.rx_bps as f64 * dt).round() as u64,
-                                    tx_bps: p.tx_bps,
-                                    rx_bps: p.rx_bps,
+                                .map(|p| p.tx_bps as f64 * dt)
+                                .sum();
+                            let raw_rx_sum: f64 = procs
+                                .iter()
+                                .filter(|p| p.total_bps > 0 && !p.exe_name.is_empty())
+                                .map(|p| p.rx_bps as f64 * dt)
+                                .sum();
+                            let tx_cap_scale = if raw_tx_sum > net_agg.tx_bytes_delta as f64 && raw_tx_sum > 0.0 {
+                                net_agg.tx_bytes_delta as f64 / raw_tx_sum
+                            } else {
+                                1.0
+                            };
+                            let rx_cap_scale = if raw_rx_sum > net_agg.rx_bytes_delta as f64 && raw_rx_sum > 0.0 {
+                                net_agg.rx_bytes_delta as f64 / raw_rx_sum
+                            } else {
+                                1.0
+                            };
+                            let mut attributed_tx = 0u64;
+                            let mut attributed_rx = 0u64;
+                            let mut list: Vec<ProcessSample> = procs
+                                .iter()
+                                .filter(|p| p.total_bps > 0 && !p.exe_name.is_empty())
+                                .map(|p| {
+                                    let tx_b = (p.tx_bps as f64 * dt * tx_cap_scale).round() as u64;
+                                    let rx_b = (p.rx_bps as f64 * dt * rx_cap_scale).round() as u64;
+                                    attributed_tx = attributed_tx.saturating_add(tx_b);
+                                    attributed_rx = attributed_rx.saturating_add(rx_b);
+                                    ProcessSample {
+                                        exe_name: p.exe_name.clone(),
+                                        display_name: p.name.clone(),
+                                        tx_bytes: tx_b,
+                                        rx_bytes: rx_b,
+                                        tx_bps: p.tx_bps,
+                                        rx_bps: p.rx_bps,
+                                    }
                                 })
-                                .collect()
+                                .collect();
+                            // Account for any remaining NIC bytes (e.g. elevated VPN/TUN services or
+                            // kernel traffic that non-admin OpenProcess cannot inspect) so totals match 100%.
+                            let rem_tx = net_agg.tx_bytes_delta.saturating_sub(attributed_tx);
+                            let rem_rx = net_agg.rx_bytes_delta.saturating_sub(attributed_rx);
+                            if rem_tx > 0 || rem_rx > 0 {
+                                list.push(ProcessSample {
+                                    exe_name: "_system_other".into(),
+                                    display_name: "系统服务 / 提权进程 / 其他".into(),
+                                    tx_bytes: rem_tx,
+                                    rx_bytes: rem_rx,
+                                    tx_bps: ((rem_tx as f64) / dt.max(0.1)).round() as u64,
+                                    rx_bps: ((rem_rx as f64) / dt.max(0.1)).round() as u64,
+                                });
+                            }
+                            list
                         } else {
                             Vec::new()
                         },

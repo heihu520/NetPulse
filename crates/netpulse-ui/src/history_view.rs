@@ -2078,13 +2078,15 @@ fn render_trend_chart(
     card
 }
 
-/// Per-process historical traffic ranking & single-exe minute/day traffic curve (Issue #3).
+/// Per-process historical traffic ranking (paginated, aligned columns) & single-exe minute/day curve (Issue #3).
 fn render_process_traffic_history(
     this: &NetPulseWindow,
     summary: &HistorySummary,
     tokens: &DesignTokens,
     cx: &mut Context<NetPulseWindow>,
 ) -> impl IntoElement {
+    const PAGE_SIZE: usize = 8;
+
     let total_proc_bytes: u64 = summary
         .per_process
         .iter()
@@ -2092,7 +2094,17 @@ fn render_process_traffic_history(
         .sum::<u64>()
         .max(1);
 
-    let mut list = div().flex().flex_col().gap(px(8.0));
+    let total_count = summary.per_process.len();
+    let total_pages = total_count.div_ceil(PAGE_SIZE).max(1);
+    let cur_page = this.process_page.min(total_pages - 1);
+    let start_idx = cur_page * PAGE_SIZE;
+    let page_slice = if start_idx < total_count {
+        &summary.per_process[start_idx..(start_idx + PAGE_SIZE).min(total_count)]
+    } else {
+        &[]
+    };
+
+    let mut list = div().flex().flex_col().gap(px(5.0));
     if summary.per_process.is_empty() {
         list = list.child(
             div()
@@ -2102,24 +2114,44 @@ fn render_process_traffic_history(
                 .child("当前时间范围内暂无分软件流量记录；联网运行 1 分钟后将自动按进程逐分钟归档"),
         );
     } else {
-        for (idx, p) in summary.per_process.iter().take(12).enumerate() {
+        for (offset, p) in page_slice.iter().enumerate() {
+            let rank = start_idx + offset + 1;
             let pct = (p.total_bytes as f32 / total_proc_bytes as f32).clamp(0.0, 1.0);
             let is_selected = this
                 .selected_process_exe
                 .as_deref()
                 .is_some_and(|e| e.eq_ignore_ascii_case(&p.exe_name));
             let exe_click = p.exe_name.clone();
-            let title_label = if p.display_name.eq_ignore_ascii_case(&p.exe_name)
-                || p.display_name.is_empty()
-            {
-                p.exe_name.clone()
+
+            // Clean friendly title + subtle secondary exe tag (hide internal `_system_other`)
+            let (primary_name, exe_badge): (String, Option<String>) =
+                if p.exe_name.eq_ignore_ascii_case("_system_other") {
+                    ("系统服务与提权进程".to_string(), None)
+                } else if p.exe_name.eq_ignore_ascii_case("system") {
+                    ("Windows 系统内核".to_string(), Some("System".to_string()))
+                } else if p.display_name.is_empty()
+                    || p.display_name.eq_ignore_ascii_case(&p.exe_name)
+                {
+                    (p.exe_name.clone(), None)
+                } else {
+                    (p.display_name.clone(), Some(p.exe_name.clone()))
+                };
+
+            let rank_color = match rank {
+                1 => tokens.accent,
+                2 => tokens.download,
+                3 => tokens.mem,
+                _ => tokens.text_muted,
+            };
+            let rank_bg = if rank <= 3 {
+                if tokens.dark { 0xFFFFFF12 } else { 0x0F172A0D }
             } else {
-                format!("{} ({})", p.display_name, p.exe_name)
+                0x00000000
             };
 
             list = list.child(
                 div()
-                    .id(("hist-proc-row", idx))
+                    .id(("hist-proc-row", rank))
                     .cursor_pointer()
                     .px(px(10.0))
                     .py(px(7.0))
@@ -2138,7 +2170,7 @@ fn render_process_traffic_history(
                     }))
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .child(
                         div()
                             .flex()
@@ -2147,15 +2179,55 @@ fn render_process_traffic_history(
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(if is_selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(rgb(tokens.text_primary))
-                                    .truncate()
-                                    .child(title_label),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .w(px(20.0))
+                                            .h(px(18.0))
+                                            .rounded(px(5.0))
+                                            .bg(rgba(rank_bg))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_shrink_0()
+                                            .text_size(px(10.5))
+                                            .font_weight(if rank <= 3 {
+                                                FontWeight::BOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(rgb(rank_color))
+                                            .child(format!("{rank}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(if is_selected || rank <= 3 {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(rgb(tokens.text_primary))
+                                            .truncate()
+                                            .child(primary_name),
+                                    )
+                                    .when_some(exe_badge, |d, badge| {
+                                        d.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.5))
+                                                .rounded(px(4.0))
+                                                .bg(rgba(tokens.seg_bg_rgba))
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(tokens.text_muted))
+                                                .flex_shrink_0()
+                                                .child(badge),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -2165,32 +2237,44 @@ fn render_process_traffic_history(
                                     .flex_shrink_0()
                                     .child(
                                         div()
+                                            .w(px(76.0))
+                                            .text_right()
                                             .text_size(px(11.0))
                                             .text_color(rgb(tokens.upload))
                                             .child(format!("↑ {}", format_bytes(p.tx_bytes))),
                                     )
                                     .child(
                                         div()
+                                            .w(px(80.0))
+                                            .text_right()
                                             .text_size(px(11.0))
                                             .text_color(rgb(tokens.download))
                                             .child(format!("↓ {}", format_bytes(p.rx_bytes))),
                                     )
                                     .child(
                                         div()
-                                            .min_w(px(72.0))
+                                            .w(px(68.0))
                                             .text_right()
                                             .text_size(px(12.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(tokens.text_primary))
-                                            .child(format!(
-                                                "{} ({:.0}%)",
-                                                format_bytes(p.total_bytes),
-                                                pct * 100.0
-                                            )),
+                                            .child(format_bytes(p.total_bytes)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(36.0))
+                                            .text_right()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(tokens.text_muted))
+                                            .child(format!("{:.0}%", pct * 100.0)),
                                     ),
                             ),
                     )
-                    .child(progress_bar(pct, tokens.download, 3.5, tokens)),
+                    .child(
+                        div()
+                            .pl(px(28.0))
+                            .child(progress_bar(pct, tokens.download, 3.0, tokens)),
+                    ),
             );
         }
     }
@@ -2207,10 +2291,15 @@ fn render_process_traffic_history(
         } else {
             "按日曲线"
         };
+        let sel_label = if sel_exe.eq_ignore_ascii_case("_system_other") {
+            "系统服务与提权进程"
+        } else {
+            sel_exe.as_str()
+        };
 
         let mut bars = div()
             .w_full()
-            .h(px(92.0))
+            .h(px(86.0))
             .px(px(6.0))
             .pt(px(8.0))
             .pb(px(4.0))
@@ -2235,13 +2324,12 @@ fn render_process_traffic_history(
                     .child("该软件在当前时间范围内暂无明细数据"),
             );
         } else {
-            // Downsample evenly to <= 60 bars so wide minute curves stay crisp and legible
             let max_bars = 60usize;
             let step = (pts.len() + max_bars - 1) / max_bars;
             for chunk in pts.chunks(step.max(1)) {
                 let sum_b: u64 = chunk.iter().map(|p| p.total_bytes).sum();
                 let avg_b = sum_b / chunk.len().max(1) as u64;
-                let h = ((avg_b as f32 / max_bytes as f32) * 74.0).clamp(3.0, 74.0);
+                let h = ((avg_b as f32 / max_bytes as f32) * 68.0).clamp(3.0, 68.0);
                 bars = bars.child(
                     div()
                         .flex_1()
@@ -2257,9 +2345,9 @@ fn render_process_traffic_history(
 
         Some(
             div()
-                .mt(px(10.0))
-                .pt(px(10.0))
-                .border_t_1()
+                .mb(px(8.0))
+                .pb(px(10.0))
+                .border_b_1()
                 .border_color(rgba(tokens.border_subtle_rgba))
                 .flex()
                 .flex_col()
@@ -2274,17 +2362,40 @@ fn render_process_traffic_history(
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(tokens.text_primary))
-                                .child(format!("{sel_exe} · {gran_tag}")),
+                                .child(format!("{sel_label} · {gran_tag}")),
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(tokens.text_muted))
-                                .child(format!(
-                                    "合计 {} · 峰值 {}/桶",
-                                    format_bytes(total_sel),
-                                    format_bytes(max_bytes)
-                                )),
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(tokens.text_muted))
+                                        .child(format!(
+                                            "合计 {} · 峰值 {}/桶",
+                                            format_bytes(total_sel),
+                                            format_bytes(max_bytes)
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("hist-proc-close-curve")
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgba(tokens.seg_bg_rgba))
+                                        .hover(|s| s.bg(rgba(tokens.hover_bg_rgba)))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(tokens.text_secondary))
+                                        .child("收起曲线")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.selected_process_exe = None;
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 .child(bars)
@@ -2299,6 +2410,74 @@ fn render_process_traffic_history(
                             .child(last_lbl),
                     )
                 }),
+        )
+    } else {
+        None
+    };
+
+    // Clean translucent pagination footer when more than 1 page
+    let pager = if total_pages > 1 {
+        let mut pg_group = segmented_group(tokens).child(seg_item(
+            "hist-proc-prev",
+            "‹ 上一页",
+            false,
+            tokens,
+            cx.listener(|this, _, _, cx| {
+                this.process_page = this.process_page.saturating_sub(1);
+                cx.notify();
+            }),
+        ));
+
+        // Show up to 5 page numbers centered around current page
+        let win_start = cur_page.saturating_sub(2).min(total_pages.saturating_sub(5));
+        let win_end = (win_start + 5).min(total_pages);
+        for p_idx in win_start..win_end {
+            pg_group = pg_group.child(seg_item(
+                ("hist-proc-pg", p_idx),
+                &format!("{}", p_idx + 1),
+                p_idx == cur_page,
+                tokens,
+                cx.listener(move |this, _, _, cx| {
+                    this.process_page = p_idx;
+                    cx.notify();
+                }),
+            ));
+        }
+
+        pg_group = pg_group.child(seg_item(
+            "hist-proc-next",
+            "下一页 ›",
+            false,
+            tokens,
+            cx.listener(move |this, _, _, cx| {
+                if this.process_page + 1 < total_pages {
+                    this.process_page += 1;
+                }
+                cx.notify();
+            }),
+        ));
+
+        Some(
+            div()
+                .mt(px(4.0))
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rgba(tokens.border_subtle_rgba))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(tokens.text_muted))
+                        .child(format!(
+                            "第 {} / {} 页 · 共 {} 个程序",
+                            cur_page + 1,
+                            total_pages,
+                            total_count
+                        )),
+                )
+                .child(pg_group),
         )
     } else {
         None
@@ -2331,9 +2510,20 @@ fn render_process_traffic_history(
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(tokens.text_muted))
-                        .child("点击任意软件查看其单进程流量曲线"),
+                        .child(if summary.per_process.is_empty() {
+                            "点击任意程序查看单进程流量曲线".to_string()
+                        } else {
+                            let proc_sum: u64 =
+                                summary.per_process.iter().map(|p| p.total_bytes).sum();
+                            format!(
+                                "已按进程归档 {} / 网卡总计 {} · 点击程序看曲线",
+                                format_bytes(proc_sum),
+                                format_bytes(summary.network.total_bytes)
+                            )
+                        }),
                 ),
         )
-        .child(list)
         .when_some(curve_section, |d, sec| d.child(sec))
+        .child(list)
+        .when_some(pager, |d, p| d.child(p))
 }
